@@ -191,56 +191,45 @@ fn run(args: &[OsString]) -> Result<Output, Refusal> {
     section(&mut head, definitions.as_deref())?;
     section(&mut head, element.as_deref())?;
     if with_grids {
-        let grids = printed(
-            crate::grid_cmd::views_json(&inspection.grids).and_then(|grids| {
-                let axes = steel::engine::snap::member_snap_axes(&inspection.members)
-                    .map_err(|_| invalid("member snap reference limit exceeded"))?;
-                let axes = axes
-                    .iter()
-                    .map(|axis| {
-                        let points = axis
-                            .points_mm
-                            .iter()
-                            .map(|point| {
-                                point
-                                    .iter()
-                                    .map(|v| crate::plate_cmd::num(*v))
-                                    .collect::<Result<Vec<_>, _>>()
-                                    .map(Json::Array)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        Ok(Json::object([
-                            ("element_id", Json::text(axis.element_id.to_string())),
-                            ("points_mm", Json::Array(points)),
-                        ]))
-                    })
-                    .collect::<Result<Vec<_>, Refusal>>()?;
-                let part_classes = inspection
-                    .elements
-                    .iter()
-                    .filter_map(|(id, meta)| {
-                        (!meta.deactivated)
-                            .then_some(meta.class)
-                            .flatten()
-                            .map(|class| {
-                                Json::object([
-                                    ("element_id", Json::text(id.to_string())),
-                                    ("class", Json::Number(class.to_string())),
-                                ])
-                            })
-                    })
-                    .collect::<Vec<_>>();
-                Ok(Json::object([
-                    ("outcome", Json::text("grids")),
-                    ("grids", grids),
-                    ("member_axes", Json::Array(axes)),
-                    ("part_classes", Json::Array(part_classes)),
-                ]))
-            }),
-        );
+        let grids = printed(beamcraft_commands::view::guides(&inspection).and_then(render_guides));
         section(&mut head, Some(&grids))?;
     }
     Ok(Output::Framed { head, bundle })
+}
+
+fn render_guides(guides: beamcraft_commands::view::ViewGuides) -> Result<Json, Refusal> {
+    let grids = crate::grid_cmd::grid_views_json(&guides.grids)?;
+    let member_axes = guides
+        .member_axes
+        .into_iter()
+        .map(|axis| {
+            let points = axis
+                .points
+                .into_iter()
+                .map(crate::plate_cmd::triple)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Json::object([
+                ("element_id", Json::text(axis.id.to_string())),
+                ("points_mm", Json::Array(points)),
+            ]))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let part_classes = guides
+        .classes
+        .into_iter()
+        .map(|record| {
+            Json::object([
+                ("element_id", Json::text(record.id.to_string())),
+                ("class", Json::Number(record.class.to_string())),
+            ])
+        })
+        .collect();
+    Ok(Json::object([
+        ("outcome", Json::text("grids")),
+        ("grids", grids),
+        ("member_axes", Json::Array(member_axes)),
+        ("part_classes", Json::Array(part_classes)),
+    ]))
 }
 
 fn worker_refusal(error: beamcraft_commands::worker::Failure) -> Output {
@@ -273,7 +262,7 @@ fn worker_refusal(error: beamcraft_commands::worker::Failure) -> Output {
 }
 
 fn run_store(store: &str, out: &str) -> Result<Output, Refusal> {
-    let beamcraft_commands::worker::StoreView { bundle, facts } =
+    let beamcraft_commands::worker::StoreView { bundle, facts, .. } =
         match beamcraft_commands::worker::store_view(store, None) {
             Ok(view) => view,
             Err(error) => return Ok(worker_refusal(error)),

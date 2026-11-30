@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-const MAGIC: [u8; 8] = *b"BCWORK01";
+const MAGIC: [u8; 8] = *b"BCWORK02";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 4 * 1024 * 1024;
 
@@ -22,6 +22,7 @@ const MAX_REPLY_METADATA: usize = 4 * 1024 * 1024;
 enum Request {
     StoreView {
         store: String,
+        include_guides: bool,
     },
     ForeignView {
         source: String,
@@ -31,7 +32,10 @@ enum Request {
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
-    StoreView(StoreViewFacts),
+    StoreView {
+        facts: StoreViewFacts,
+        guides: Option<crate::view::ViewGuides>,
+    },
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -222,27 +226,47 @@ pub struct StoreView {
     pub bundle: Vec<u8>,
     /// Summary of the revision and snapshot.
     pub facts: StoreViewFacts,
+    /// Optional native viewport guides from the same inspection.
+    pub guides: Option<crate::view::ViewGuides>,
 }
 
 /// Loads a verified store snapshot in the installed worker.
 pub fn store_view(store: &str, control: Option<&Control>) -> Result<StoreView, Failure> {
+    store_view_at(&worker::sibling_worker()?, store, false, control)
+}
+
+/// Reads a store from a specific worker installation, optionally including viewport guides.
+pub fn store_view_at(
+    executable: &Path,
+    store: &str,
+    include_guides: bool,
+    control: Option<&Control>,
+) -> Result<StoreView, Failure> {
     if store.len() > MAX_REQUEST {
         return Err(request_limit());
     }
     let (reply, bundle) = exchange(
-        &worker::sibling_worker()?,
+        executable,
         Request::StoreView {
             store: store.to_owned(),
+            include_guides,
         },
         control,
     )?;
-    let Reply::StoreView(facts) = reply else {
+    let Reply::StoreView { facts, guides } = reply else {
         return Err(malformed());
     };
-    Ok(StoreView { bundle, facts })
+    Ok(StoreView {
+        bundle,
+        facts,
+        guides,
+    })
 }
 
-fn build_store_view(store: &str) -> Result<(Reply, Vec<u8>), session::Refusal> {
+fn build_store_view(
+    store: &str,
+    include_guides: bool,
+) -> Result<(Reply, Vec<u8>), session::Refusal> {
     steel::layer::install();
     let inspection = crate::view::inspect_store(store)?;
     let bundle = crate::view::bundle(&inspection)?;
@@ -257,7 +281,10 @@ fn build_store_view(store: &str) -> Result<(Reply, Vec<u8>), session::Refusal> {
             .map(|plate| plate.authored.id.to_string())
             .collect(),
     };
-    Ok((Reply::StoreView(facts), bundle))
+    let guides = include_guides
+        .then(|| crate::view::guides(&inspection))
+        .transpose()?;
+    Ok((Reply::StoreView { facts, guides }, bundle))
 }
 
 impl ForeignView {
@@ -297,7 +324,10 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
     let request = bytes.strip_prefix(&MAGIC).ok_or_else(invalid)?;
     let request = serde_json::from_slice(request).map_err(|_| invalid())?;
     let result = match request {
-        Request::StoreView { store } => build_store_view(&store),
+        Request::StoreView {
+            store,
+            include_guides,
+        } => build_store_view(&store, include_guides),
         Request::ForeignView {
             source,
             include_bodies,
