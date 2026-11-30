@@ -404,6 +404,11 @@ pub fn commit_property(
     parse_edited(EditKind::Move, output.code, &output.stdout)
 }
 
+pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
+    crate::source::worker_executable()
+        .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
+}
+
 fn worker_control() -> Result<Control, ToolError> {
     Control::new(Some(DEADLINE.as_secs() * 1000), Cancellation::default())
         .map_err(beamcraft_commands::worker::Failure::from)

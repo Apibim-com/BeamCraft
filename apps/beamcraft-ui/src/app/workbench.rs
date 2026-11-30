@@ -1792,11 +1792,9 @@ impl App {
     fn menu_new_page(&mut self, ui: &mut Ui) {
         let outer_busy = self.other_command_running();
         let host = crate::library::Host {
-            cli: &self.source.cli,
             config_dir: self.source.config_dir.as_deref(),
             actor: self.source.actor.as_deref(),
             environment: self.source.environment.as_deref(),
-            stats: &self.stats,
         };
         match self.menu_new.ui(ui, &host, outer_busy) {
             Some(crate::library::FormEvent::Created(project)) => {
