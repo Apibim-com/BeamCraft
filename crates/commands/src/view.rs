@@ -14,6 +14,10 @@ use session::Refusal;
 
 /// Opens and inspects one store head for display.
 pub fn inspect_store(store: &str) -> Result<Inspection, Refusal> {
+    inspect(&open_store(store)?)
+}
+
+pub(crate) fn open_store(store: &str) -> Result<RevisionStore, Refusal> {
     if std::fs::metadata(store).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err(Refusal::invalid(
             "the store root is a file and not a store; render an IFC file with --source FILE",
@@ -21,7 +25,7 @@ pub fn inspect_store(store: &str) -> Result<Inspection, Refusal> {
     }
     let blobs = BlobStore::new(store)
         .map_err(|error| Refusal::new(error.code(), "store root is not usable"))?;
-    inspect(&RevisionStore::new(blobs))
+    Ok(RevisionStore::new(blobs))
 }
 
 /// Encodes the displayable geometry of a verified inspection.

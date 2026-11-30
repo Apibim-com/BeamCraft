@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! Supervision of short-lived, read-only worker requests.
+//! Supervision of short-lived model worker requests.
 
 use crate::control::{Control, HostError};
 use beamcraft_model::ErrorCode;
@@ -40,6 +40,42 @@ pub fn read(
     max_response: usize,
     control: Option<&Control>,
 ) -> Result<Vec<u8>, HostError> {
+    exchange(worker, request, max_response, control, RequestEffect::Read)
+}
+
+/// Runs a command that may persist changes. Loss of the reply after startup leaves the outcome
+/// unknown; callers resolve it through the command's existing recovery and replay paths.
+pub fn write(
+    worker: &Path,
+    request: Vec<u8>,
+    max_response: usize,
+    control: Option<&Control>,
+) -> Result<Vec<u8>, HostError> {
+    exchange(worker, request, max_response, control, RequestEffect::Write)
+}
+
+#[derive(Clone, Copy)]
+enum RequestEffect {
+    Read,
+    Write,
+}
+
+impl RequestEffect {
+    fn lost_reply(self, error: HostError) -> HostError {
+        match self {
+            Self::Read => error,
+            Self::Write => HostError::logical(ErrorCode::OutcomeUnknown),
+        }
+    }
+}
+
+fn exchange(
+    worker: &Path,
+    request: Vec<u8>,
+    max_response: usize,
+    control: Option<&Control>,
+    effect: RequestEffect,
+) -> Result<Vec<u8>, HostError> {
     if let Some(control) = control {
         control.remaining()?;
     }
@@ -58,58 +94,61 @@ pub fn read(
         command.creation_flags(0x0800_0000);
     }
     let mut child = Running(command.spawn().map_err(|_| unavailable())?);
-    let mut input = child.0.stdin.take().ok_or_else(unavailable)?;
-    let output = child.0.stdout.take().ok_or_else(unavailable)?;
-    let overflow = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let overflow = &overflow;
-        let sender = std::thread::Builder::new()
-            .spawn_scoped(scope, move || input.write_all(&request))
-            .map_err(|_| unavailable());
-        let receiver = std::thread::Builder::new().spawn_scoped(scope, move || {
-            let mut bytes = Vec::new();
-            output.take(limit).read_to_end(&mut bytes)?;
-            overflow.store(bytes.len() > max_response, Ordering::Release);
-            Ok::<_, std::io::Error>(bytes)
-        });
-        let status = loop {
-            if overflow.load(Ordering::Acquire) {
-                break Err(HostError::logical(ErrorCode::LimitExceeded));
+    let reply = || {
+        let mut input = child.0.stdin.take().ok_or_else(unavailable)?;
+        let output = child.0.stdout.take().ok_or_else(unavailable)?;
+        let overflow = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let overflow = &overflow;
+            let sender = std::thread::Builder::new()
+                .spawn_scoped(scope, move || input.write_all(&request))
+                .map_err(|_| unavailable());
+            let receiver = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                output.take(limit).read_to_end(&mut bytes)?;
+                overflow.store(bytes.len() > max_response, Ordering::Release);
+                Ok::<_, std::io::Error>(bytes)
+            });
+            let status = loop {
+                if overflow.load(Ordering::Acquire) {
+                    break Err(HostError::logical(ErrorCode::LimitExceeded));
+                }
+                match (
+                    &sender,
+                    &receiver,
+                    control.map(Control::remaining).transpose(),
+                ) {
+                    (_, _, Err(error)) => break Err(error),
+                    (Ok(_), Ok(_), Ok(_)) => match child.0.try_wait() {
+                        Ok(Some(status)) => break Ok(status),
+                        Err(_) => break Err(unavailable()),
+                        Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                    },
+                    _ => break Err(unavailable()),
+                }
+            };
+            drop(child);
+            let status = status?;
+            sender
+                .map_err(|_| unavailable())?
+                .join()
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?;
+            let bytes = receiver
+                .map_err(|_| unavailable())?
+                .join()
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?;
+            if bytes.len() > max_response {
+                return Err(HostError::logical(ErrorCode::LimitExceeded));
             }
-            match (
-                &sender,
-                &receiver,
-                control.map(Control::remaining).transpose(),
-            ) {
-                (_, _, Err(error)) => break Err(error),
-                (Ok(_), Ok(_), Ok(_)) => match child.0.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Err(_) => break Err(unavailable()),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                },
-                _ => break Err(unavailable()),
+            if !status.success() {
+                return Err(unavailable());
             }
-        };
-        drop(child);
-        let status = status?;
-        sender
-            .map_err(|_| unavailable())?
-            .join()
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
-        let bytes = receiver
-            .map_err(|_| unavailable())?
-            .join()
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
-        if bytes.len() > max_response {
-            return Err(HostError::logical(ErrorCode::LimitExceeded));
-        }
-        if !status.success() {
-            return Err(unavailable());
-        }
-        Ok(bytes)
-    })
+            Ok(bytes)
+        })
+    };
+    reply().map_err(|error| effect.lost_reply(error))
 }
 
 #[cfg(all(test, unix))]
@@ -137,6 +176,21 @@ mod tests {
         let control = Control::new(None, cancellation).unwrap();
         let error = read(Path::new("/not-a-worker"), Vec::new(), 32, Some(&control)).unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn an_interrupted_write_does_not_claim_to_have_rolled_back() {
+        let control = Control::new(Some(100), Cancellation::default()).unwrap();
+        let error = write(
+            Path::new("/bin/sh"),
+            b"exec sleep 60\n".to_vec(),
+            32,
+            Some(&control),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        let absent = write(Path::new("/not-a-worker"), Vec::new(), 32, None).unwrap_err();
+        assert_eq!(absent.code, ErrorCode::BackendUnavailable);
     }
 
     #[test]

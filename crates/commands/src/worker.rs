@@ -7,6 +7,7 @@ use crate::ifc_view::{Facts, ForeignBody};
 use beamcraft_engine::query::bundle::max_bundle_bytes;
 use beamcraft_engine::{ElementId, Limits, ViewSnapshot};
 use beamcraft_host::control::{Control, HostError};
+use beamcraft_host::revision::RevisionError;
 use beamcraft_host::worker;
 use beamcraft_model::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,9 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-const MAGIC: [u8; 8] = *b"BCWORK02";
+const MAGIC: [u8; 8] = *b"BCWORK04";
 const MAX_REQUEST: usize = 32 * 1024;
-const MAX_REPLY_METADATA: usize = 4 * 1024 * 1024;
+const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 enum Request {
@@ -24,6 +25,11 @@ enum Request {
         store: String,
         include_guides: bool,
     },
+    RefreshStore {
+        store: String,
+    },
+    WorkspaceStatus(crate::workspace::Target),
+    WorkspacePublish(crate::workspace::Target),
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -36,15 +42,53 @@ enum Reply {
         facts: StoreViewFacts,
         guides: Option<crate::view::ViewGuides>,
     },
+    StoreRefresh(Box<RefreshReply>),
+    EmptyStore,
+    WorkspaceStatus(WorkspaceStatus),
+    WorkspacePublished(WorkspacePublished),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
     },
-    Refusal {
-        code: String,
-        message: String,
-        rule_id: Option<String>,
-    },
+    Refusal(WireRefusal),
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRefusal {
+    code: String,
+    message: String,
+    rule_id: Option<String>,
+}
+
+impl From<session::Refusal> for WireRefusal {
+    fn from(refusal: session::Refusal) -> Self {
+        Self {
+            code: refusal.code.as_str().to_owned(),
+            message: refusal.message.to_owned(),
+            rule_id: refusal.rule_id.map(str::to_owned),
+        }
+    }
+}
+
+impl WireRefusal {
+    fn failure(self) -> Failure {
+        self.checked().unwrap_or_else(malformed)
+    }
+
+    fn checked(self) -> Option<Failure> {
+        Some(Failure {
+            code: ErrorCode::parse(&self.code)?,
+            message: (self.message.len() <= 1024).then_some(self.message)?,
+            rule_id: self.rule_id,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RefreshReply {
+    snapshot: Result<(), WireRefusal>,
+    catalog: Result<crate::catalog::Catalog, WireRefusal>,
+    guides: Result<crate::view::ViewGuides, WireRefusal>,
 }
 
 /// A refusal from the operation or from its isolated execution.
@@ -65,6 +109,8 @@ impl From<HostError> for Failure {
             rule_id: None,
             message: if error.deadline {
                 "the model worker did not finish in time"
+            } else if error.code == ErrorCode::OutcomeUnknown {
+                "the worker lost the result of a write; reload or retry the same operation to resolve it"
             } else {
                 error.message()
             }
@@ -160,18 +206,42 @@ fn exchange(
     request: Request,
     control: Option<&Control>,
 ) -> Result<(Reply, Vec<u8>), Failure> {
+    let writes = matches!(request, Request::WorkspacePublish(_));
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
     if bytes.len() > MAX_REQUEST {
         return Err(request_limit());
     }
     let bundle_limit = max_bundle_bytes(&Limits::MAXIMA);
-    let mut response = worker::read(
-        executable,
-        bytes,
-        MAGIC.len() + 4 + MAX_REPLY_METADATA + bundle_limit,
-        control,
-    )?;
+    let response_cap = MAGIC.len() + 4 + MAX_REPLY_METADATA + bundle_limit;
+    let response = if writes {
+        worker::write(executable, bytes, response_cap, control)
+    } else {
+        worker::read(executable, bytes, response_cap, control)
+    }?;
+    let lost_reply = || {
+        if writes {
+            unknown_outcome()
+        } else {
+            malformed()
+        }
+    };
+    let (reply, bundle) = decode_reply(response, bundle_limit).map_err(|_| lost_reply())?;
+    if let Reply::Refusal(refusal) = reply {
+        return Err(refusal.checked().unwrap_or_else(lost_reply));
+    }
+    Ok((reply, bundle))
+}
+
+fn unknown_outcome() -> Failure {
+    Failure {
+        code: ErrorCode::OutcomeUnknown,
+        rule_id: None,
+        message: "the worker lost the result of a write; reload or retry the same operation to resolve it".to_owned(),
+    }
+}
+
+fn decode_reply(mut response: Vec<u8>, bundle_limit: usize) -> Result<(Reply, Vec<u8>), Failure> {
     let mut input = response.strip_prefix(&MAGIC).ok_or_else(malformed)?;
     let mut length = [0; 4];
     input.read_exact(&mut length).map_err(|_| malformed())?;
@@ -181,20 +251,8 @@ fn exchange(
     }
     let (metadata, bundle) = input.split_at_checked(length).ok_or_else(malformed)?;
     let reply = serde_json::from_slice::<Reply>(metadata).map_err(|_| malformed())?;
-    if let Reply::Refusal {
-        code,
-        message,
-        rule_id,
-    } = reply
-    {
-        if !bundle.is_empty() || message.len() > 1024 {
-            return Err(malformed());
-        }
-        return Err(Failure {
-            code: ErrorCode::parse(&code).ok_or_else(malformed)?,
-            message,
-            rule_id,
-        });
+    if matches!(reply, Reply::Refusal(_)) && !bundle.is_empty() {
+        return Err(malformed());
     }
     if bundle.len() > bundle_limit {
         return Err(malformed());
@@ -202,6 +260,86 @@ fn exchange(
     let offset = response.len().saturating_sub(bundle.len());
     response.drain(..offset);
     Ok((reply, response))
+}
+
+/// Head and draft sequences for displaying publication status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceStatus {
+    /// Whether the published head is still the workspace's base.
+    pub base_is_current: bool,
+    /// Number of local revisions not yet published.
+    pub unsent_revisions: u64,
+    /// Sequence of the local draft.
+    pub draft_sequence: u64,
+    /// Sequence of the published head.
+    pub published_sequence: u64,
+}
+
+/// The durable acknowledgement of a workspace publication.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorkspacePublished {
+    /// Published revision and its verified manifest.
+    pub revision: crate::catalog::Revision,
+    /// Whether the result replayed an already committed publication.
+    pub replayed: bool,
+}
+
+/// Reads publication status in an isolated worker.
+pub fn workspace_status(
+    executable: &Path,
+    target: crate::workspace::Target,
+    control: &Control,
+) -> Result<WorkspaceStatus, Failure> {
+    match exchange(executable, Request::WorkspaceStatus(target), Some(control))? {
+        (Reply::WorkspaceStatus(status), bundle) if bundle.is_empty() => Ok(status),
+        _ => Err(malformed()),
+    }
+}
+
+/// Publishes the current workspace with its durable replay identity.
+pub fn workspace_publish(
+    executable: &Path,
+    target: crate::workspace::Target,
+    control: &Control,
+) -> Result<WorkspacePublished, Failure> {
+    match exchange(executable, Request::WorkspacePublish(target), Some(control))? {
+        (Reply::WorkspacePublished(published), bundle) if bundle.is_empty() => Ok(published),
+        _ => Err(unknown_outcome()),
+    }
+}
+
+fn build_workspace_status(
+    target: &crate::workspace::Target,
+) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    steel::layer::install();
+    let status = target.status()?;
+    Ok((
+        Reply::WorkspaceStatus(WorkspaceStatus {
+            base_is_current: status.base_is_current,
+            unsent_revisions: status.unsent_revisions,
+            draft_sequence: status.draft_head.sequence,
+            published_sequence: status.published_head.sequence,
+        }),
+        Vec::new(),
+    ))
+}
+
+fn build_workspace_publication(
+    target: &crate::workspace::Target,
+) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    steel::layer::install();
+    let published = target.publish()?;
+    Ok((
+        Reply::WorkspacePublished(WorkspacePublished {
+            revision: crate::catalog::Revision {
+                id: published.revision.revision_id,
+                manifest: published.revision.manifest_digest.to_string(),
+                sequence: published.revision.sequence,
+            },
+            replayed: published.replayed,
+        }),
+        Vec::new(),
+    ))
 }
 
 /// Facts of the verified head that supplied a store snapshot.
@@ -287,6 +425,86 @@ fn build_store_view(
     Ok((Reply::StoreView { facts, guides }, bundle))
 }
 
+/// Independent results read from one verified head for an interactive viewport.
+#[derive(Debug)]
+pub struct StoreRefresh {
+    /// Engine view decoded under the display budgets.
+    pub snapshot: Result<ViewSnapshot, Failure>,
+    /// Model and environment choices of the same head.
+    pub catalog: Result<crate::catalog::Catalog, Failure>,
+    /// Grid guides, member axes and classes of the same inspection.
+    pub guides: Result<crate::view::ViewGuides, Failure>,
+}
+
+/// Reads a complete native viewport in one supervised worker request.
+pub fn refresh_store_at(
+    executable: &Path,
+    store: &str,
+    control: &Control,
+) -> Result<Option<StoreRefresh>, Failure> {
+    if store.len() > MAX_REQUEST {
+        return Err(request_limit());
+    }
+    let (reply, bundle) = exchange(
+        executable,
+        Request::RefreshStore {
+            store: store.to_owned(),
+        },
+        Some(control),
+    )?;
+    let refresh = match reply {
+        Reply::StoreRefresh(refresh) => refresh,
+        Reply::EmptyStore if bundle.is_empty() => return Ok(None),
+        _ => return Err(malformed()),
+    };
+    if refresh.snapshot.is_err() && !bundle.is_empty() {
+        return Err(malformed());
+    }
+    let snapshot = refresh
+        .snapshot
+        .map_err(WireRefusal::failure)
+        .and_then(|()| {
+            ViewSnapshot::from_bundle(&bundle, &Limits::default()).map_err(|error| Failure {
+                code: error.f04_code(),
+                message: "the view snapshot was refused".to_owned(),
+                rule_id: None,
+            })
+        });
+    let catalog = refresh.catalog.map_err(WireRefusal::failure);
+    if let (Ok(snapshot), Ok(catalog)) = (&snapshot, &catalog)
+        && snapshot.pin().revision().to_string() != catalog.revision.manifest
+    {
+        return Err(malformed());
+    }
+    Ok(Some(StoreRefresh {
+        snapshot,
+        catalog,
+        guides: refresh.guides.map_err(WireRefusal::failure),
+    }))
+}
+
+fn build_store_refresh(store: &str) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    steel::layer::install();
+    let revision = match crate::view::open_store(store)?.open() {
+        Ok(revision) => revision,
+        Err(RevisionError::NoRevision) => return Ok((Reply::EmptyStore, Vec::new())),
+        Err(error) => return Err(error.into()),
+    };
+    let inspection = crate::plate::inspect_revision(&revision)?;
+    let (snapshot, bundle) = match crate::view::bundle(&inspection) {
+        Ok(bundle) => (Ok(()), bundle),
+        Err(refusal) => (Err(refusal.into()), Vec::new()),
+    };
+    let guide_result = crate::view::guides(&inspection).map_err(WireRefusal::from);
+    let catalog = crate::catalog::catalog(Path::new(store), &inspection).map_err(WireRefusal::from);
+    let reply = RefreshReply {
+        snapshot,
+        catalog,
+        guides: guide_result,
+    };
+    Ok((Reply::StoreRefresh(Box::new(reply)), bundle))
+}
+
 impl ForeignView {
     /// Reopens and verifies the bundle and its association with the source facts.
     pub fn snapshot(&self, limits: &Limits) -> Result<ViewSnapshot, Failure> {
@@ -328,6 +546,9 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
             store,
             include_guides,
         } => build_store_view(&store, include_guides),
+        Request::RefreshStore { store } => build_store_refresh(&store),
+        Request::WorkspaceStatus(target) => build_workspace_status(&target),
+        Request::WorkspacePublish(target) => build_workspace_publication(&target),
         Request::ForeignView {
             source,
             include_bodies,
@@ -341,16 +562,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
             )
         }),
     };
-    let (reply, bundle) = result.unwrap_or_else(|error| {
-        (
-            Reply::Refusal {
-                code: error.code.as_str().to_owned(),
-                message: error.message.to_owned(),
-                rule_id: error.rule_id.map(str::to_owned),
-            },
-            Vec::new(),
-        )
-    });
+    let (reply, bundle) = result.unwrap_or_else(|error| (Reply::Refusal(error.into()), Vec::new()));
     let metadata = serde_json::to_vec(&reply).map_err(|_| invalid())?;
     if metadata.len() > MAX_REPLY_METADATA {
         return Err(invalid());

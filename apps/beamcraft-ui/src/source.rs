@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! Loading the accepted snapshot: the headless CLI exports it in a separate process
-//! (`beamcraft export-view --store ROOT --out -`) and the engine rebuilds and re-validates it.
-//! The viewport never opens USD itself and never trusts the bytes it receives.
-//!
-//! A window refresh asks for the snapshot, the store's definitions and the selected element's
-//! report in one process (`--with-definitions true --with-element ID`): one verified inspection
-//! of one revision instead of one per query (issue 26, finding 2).
+//! Native source loading and refresh. The isolated model worker returns the accepted snapshot,
+//! guides and catalogue from one verified inspection. The viewport revalidates bundle bytes.
 
 use crate::perf::RefreshTiming;
 use crate::scene::Scene;
@@ -224,12 +219,12 @@ fn read_foreign_view(
 }
 
 #[cfg(not(test))]
-fn worker_executable() -> Result<PathBuf, Error> {
+pub(crate) fn worker_executable() -> Result<PathBuf, Error> {
     beamcraft_host::worker::sibling_worker().map_err(|error| worker_error(error.into()))
 }
 
 #[cfg(test)]
-fn worker_executable() -> Result<PathBuf, Error> {
+pub(crate) fn worker_executable() -> Result<PathBuf, Error> {
     // Cargo and nextest run this library's tests from the deps directory.
     let test_executable = std::env::current_exe().map_err(Error::Io)?;
     let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
@@ -527,8 +522,78 @@ pub struct Reloaded {
     /// same source snapshot again). `Err`: the facts could not be read; the window keeps its
     /// picture and says why.
     pub foreign: Option<Result<BTreeMap<ElementId, ForeignBody>, String>>,
-    /// The CLI processes this refresh started and its wall time on the worker.
+    /// The model processes this refresh started and its wall time on the worker.
     pub timing: RefreshTiming,
+}
+
+/// Reads the model, its guides and its catalogue from the same worker inspection.
+pub fn refresh_store(
+    store: &Path,
+    known: &Known,
+    overlay: Option<&crate::colour_sets::Overlay>,
+) -> Reloaded {
+    let started = Instant::now();
+    let worker = || {
+        let executable = worker_executable()?;
+        let control = view_control()?;
+        Ok::<_, Error>((executable, control))
+    };
+    let (scene, definitions, grids) = match worker() {
+        Ok((executable, control)) => match beamcraft_commands::worker::refresh_store_at(
+            &executable,
+            &store.to_string_lossy(),
+            &control,
+        ) {
+            Ok(Some(refresh)) => (
+                refresh
+                    .snapshot
+                    .map_err(worker_error)
+                    .and_then(|snapshot| reload_parts(snapshot, known, overlay)),
+                refresh
+                    .catalog
+                    .map(Definitions::from_catalog)
+                    .map_err(ToolError::from),
+                refresh
+                    .guides
+                    .map_err(ToolError::from)
+                    .and_then(crate::grid::GridScene::from_guides),
+            ),
+            Ok(None) => (
+                Err(Error::NoRevision),
+                Err(ToolError::local(
+                    "NOT_FOUND",
+                    "the store has no revision yet",
+                )),
+                Ok(crate::grid::GridScene::default()),
+            ),
+            Err(failure) => {
+                let definitions = ToolError::local(failure.code.as_str(), failure.message.clone());
+                (
+                    Err(worker_error(failure)),
+                    Err(definitions),
+                    Ok(crate::grid::GridScene::default()),
+                )
+            }
+        },
+        Err(error) => {
+            let definitions = ToolError::local("BACKEND_UNAVAILABLE", error.to_string());
+            (
+                Err(error),
+                Err(definitions),
+                Ok(crate::grid::GridScene::default()),
+            )
+        }
+    };
+    Reloaded {
+        scene,
+        definitions,
+        grids,
+        foreign: None,
+        timing: RefreshTiming {
+            processes: 1,
+            total_ms: started.elapsed().as_secs_f64() * 1000.0,
+        },
+    }
 }
 
 /// Runs the CLI queries of one refresh (blocking; call it off the UI thread). The model is read
@@ -575,6 +640,53 @@ pub fn reload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_refresh_reads_one_pinned_revision_and_recognises_an_unchanged_view() {
+        use beamcraft_commands::project::{ProjectContext, create_project};
+        use beamcraft_host::revision::NoFault;
+        use beamcraft_model::id::{OpId, ProjectId, RevisionId, Uuid7, WorkspaceId};
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("bc-native-refresh-{}-{now}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let empty = refresh_store(&root, &Known::default(), None);
+        assert!(matches!(empty.scene, Err(Error::NoRevision)));
+        assert_eq!(empty.definitions.unwrap_err().code, "NOT_FOUND");
+
+        steel::layer::install();
+        let uuid = Uuid7::parse("019a7bf0-0000-7000-8000-00000000a001").unwrap();
+        let context = ProjectContext {
+            op_id: OpId::from_uuid(uuid),
+            revision_id: RevisionId::from_uuid(uuid),
+            actor: uuid,
+            project: ProjectId::from_uuid(uuid),
+            workspace: WorkspaceId::from_uuid(uuid),
+        };
+        let project = create_project(&root, "Model", None, &context, &mut NoFault).unwrap();
+        let first = refresh_store(&project.path, &Known::default(), None);
+        let Refreshed::New(scene) = first.scene.unwrap() else {
+            panic!("an opened project supplies a new viewport snapshot");
+        };
+        let head = first.definitions.unwrap().head.unwrap();
+        assert_eq!(head.revision_id, context.revision_id.to_string());
+        assert_eq!(scene.0.pin().revision().to_string(), head.manifest_digest);
+        assert_eq!(first.timing.processes, 1);
+        assert!(first.grids.unwrap().lines.is_empty());
+
+        let known = Known {
+            token: Some(scene.0.token().clone()),
+            resident: BTreeSet::new(),
+        };
+        let again = refresh_store(&project.path, &known, None);
+        assert!(matches!(again.scene, Ok(Refreshed::Unchanged)));
+        assert_eq!(again.definitions.unwrap().head, Some(head));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_default_base_needs_a_home() {

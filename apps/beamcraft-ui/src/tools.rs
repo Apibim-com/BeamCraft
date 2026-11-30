@@ -600,14 +600,19 @@ impl MemberForm {
     }
 }
 
-/// A refusal or failure of a command, with the CLI's stable code.
+/// A refusal or failure of a model operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolError {
-    /// The CLI's stable error code (for example `INVALID_ARGUMENT`), or a local one
-    /// (`UNREADABLE_REPLY`, `CLI_FAILED`).
+    /// A stable operation code such as `INVALID_ARGUMENT`, or a local adapter error code.
     pub code: String,
-    /// The CLI's message.
+    /// A displayable diagnostic.
     pub message: String,
+}
+
+impl From<beamcraft_commands::worker::Failure> for ToolError {
+    fn from(error: beamcraft_commands::worker::Failure) -> Self {
+        Self::local(error.code.as_str(), error.message)
+    }
 }
 
 impl fmt::Display for ToolError {
@@ -867,6 +872,89 @@ pub struct Definitions {
     pub levels: Vec<LevelChoice>,
     /// The revision the listing was read from: the store's head at that moment.
     pub head: Option<RevisionStamp>,
+}
+
+impl Definitions {
+    /// Builds the window's choices from the catalogue pinned with its model snapshot.
+    pub fn from_catalog(catalog: beamcraft_commands::catalog::Catalog) -> Self {
+        let mut definitions = Self {
+            view_filters: catalog.filters(),
+            view_presets: catalog.view_presets(),
+            head: Some(RevisionStamp {
+                revision_id: catalog.revision.id,
+                manifest_digest: catalog.revision.manifest,
+                sequence: catalog.revision.sequence,
+            }),
+            ..Self::default()
+        };
+        for profile in catalog.profiles {
+            let [width, height] = profile.extent_mm;
+            let (digest, label) = if profile.from_environment {
+                (
+                    format!("{BY_NAME}{}", profile.identity),
+                    profile.name.clone(),
+                )
+            } else {
+                let label = format!(
+                    "{} {width} x {height} mm ({})",
+                    profile.name,
+                    short(&profile.identity)
+                );
+                (profile.identity, label)
+            };
+            definitions.profile_meta.insert(
+                digest.clone(),
+                ProfileMeta {
+                    designation: profile.name,
+                    family: profile.family,
+                    standard: profile.standard,
+                    extent_mm: Some(profile.extent_mm),
+                    parameters_mm: profile.parameters_mm.into_iter().collect(),
+                    area_mm2: profile.area_mm2,
+                    mass_per_meter_kg: profile.mass_per_meter_kg,
+                    from_environment: profile.from_environment,
+                },
+            );
+            definitions.profiles.push(Choice {
+                digest,
+                label,
+                rect_mm: Some(profile.extent_mm),
+            });
+        }
+        definitions.materials = catalog
+            .materials
+            .into_iter()
+            .map(|material| Choice {
+                label: format!("{} ({})", material.name, short(&material.digest)),
+                digest: material.digest,
+                rect_mm: None,
+            })
+            .collect();
+        definitions.presets = catalog
+            .part_presets
+            .into_iter()
+            .map(|preset| PartPreset {
+                id: preset.id,
+                kind: preset.kind,
+                name: preset.name,
+                class: preset.class,
+                material: preset.material,
+                profile: preset.profile,
+                thickness_mm: preset.thickness_mm,
+            })
+            .collect();
+        definitions.levels = catalog
+            .levels
+            .into_iter()
+            .map(|level| LevelChoice {
+                id: level.id,
+                name: level.name,
+                elevation_mm: level.elevation_mm,
+                elements: 0,
+            })
+            .collect();
+        definitions
+    }
 }
 
 /// The arguments of the command that lists the definitions of `store`.

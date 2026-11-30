@@ -16,11 +16,11 @@ fn a_versioned_ifc_request_returns_a_typed_refusal() {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(
-        br#"BCWORK02{"ForeignView":{"source":"https://example.invalid/model.ifc","include_bodies":false}}"#,
+        br#"BCWORK04{"ForeignView":{"source":"https://example.invalid/model.ifc","include_bodies":false}}"#,
     ).unwrap();
     let reply = child.wait_with_output().unwrap();
     assert!(reply.status.success());
-    let payload = reply.stdout.strip_prefix(b"BCWORK02").unwrap();
+    let payload = reply.stdout.strip_prefix(b"BCWORK04").unwrap();
     let (length, payload) = payload.split_at_checked(4).unwrap();
     let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
     assert_eq!(payload.len(), length);
