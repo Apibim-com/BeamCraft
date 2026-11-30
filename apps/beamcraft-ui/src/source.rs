@@ -206,12 +206,30 @@ fn read_foreign_view(
     include_bodies: bool,
 ) -> Result<beamcraft_commands::worker::ForeignView, Error> {
     let control = view_control()?;
-    beamcraft_commands::worker::foreign_view(
-        &source.to_string_lossy(),
-        include_bodies,
-        Some(&control),
-    )
-    .map_err(worker_error)
+    let source = source.to_string_lossy();
+    #[cfg(test)]
+    let result = {
+        // Cargo and nextest run this library's tests from the deps directory.
+        let test_executable = std::env::current_exe().map_err(Error::Io)?;
+        let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+        let executable = test_executable
+            .ancestors()
+            .skip(1)
+            .map(|directory| directory.join(&name))
+            .find(|path| path.is_file())
+            .ok_or(Error::Input(
+                "the worker binary is missing from the test build",
+            ))?;
+        beamcraft_commands::worker::foreign_view_at(
+            &executable,
+            &source,
+            include_bodies,
+            Some(&control),
+        )
+    };
+    #[cfg(not(test))]
+    let result = beamcraft_commands::worker::foreign_view(&source, include_bodies, Some(&control));
+    result.map_err(worker_error)
 }
 
 /// What one refresh of a received IFC file read: the scene as far as it differs from what

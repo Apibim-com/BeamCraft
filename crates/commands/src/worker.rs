@@ -12,6 +12,7 @@ use beamcraft_model::ErrorCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 const MAGIC: [u8; 8] = *b"BCWORK01";
 const MAX_REQUEST: usize = 32 * 1024;
@@ -93,10 +94,21 @@ pub fn foreign_view(
     include_bodies: bool,
     control: Option<&Control>,
 ) -> Result<ForeignView, Failure> {
+    foreign_view_at(&worker::sibling_worker()?, source, include_bodies, control)
+}
+
+/// Builds an IFC view with the worker from a specific installation.
+pub fn foreign_view_at(
+    executable: &Path,
+    source: &str,
+    include_bodies: bool,
+    control: Option<&Control>,
+) -> Result<ForeignView, Failure> {
     if source.len() > MAX_REQUEST {
         return Err(request_limit());
     }
     let (reply, bundle) = exchange(
+        executable,
         Request::ForeignView {
             source: source.to_owned(),
             include_bodies,
@@ -139,7 +151,11 @@ fn request_limit() -> Failure {
     }
 }
 
-fn exchange(request: Request, control: Option<&Control>) -> Result<(Reply, Vec<u8>), Failure> {
+fn exchange(
+    executable: &Path,
+    request: Request,
+    control: Option<&Control>,
+) -> Result<(Reply, Vec<u8>), Failure> {
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
     if bytes.len() > MAX_REQUEST {
@@ -147,7 +163,7 @@ fn exchange(request: Request, control: Option<&Control>) -> Result<(Reply, Vec<u
     }
     let bundle_limit = max_bundle_bytes(&Limits::MAXIMA);
     let mut response = worker::read(
-        &worker::sibling_worker()?,
+        executable,
         bytes,
         MAGIC.len() + 4 + MAX_REPLY_METADATA + bundle_limit,
         control,
@@ -214,6 +230,7 @@ pub fn store_view(store: &str, control: Option<&Control>) -> Result<StoreView, F
         return Err(request_limit());
     }
     let (reply, bundle) = exchange(
+        &worker::sibling_worker()?,
         Request::StoreView {
             store: store.to_owned(),
         },
