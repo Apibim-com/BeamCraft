@@ -361,7 +361,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
         } else {
             let store = store.as_deref().ok_or_else(usage)?;
             match map.get("--grids").map(String::as_str) {
-                None | Some("true") => source::load_with_grids(&cli()?, store, &stats)?,
+                None | Some("true") => source::load_with_grids(store)?,
                 Some("false") => (
                     source::load_store(store)?,
                     beamcraft_ui::grid::GridScene::default(),

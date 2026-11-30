@@ -224,11 +224,11 @@ an interrupted commit. Read commands (`inspect-elements`, `definitions`, `previe
 
 ## The window
 
-The CLI's plain `export-view`, the window's IFC source views, and the store metrics
-renderer call typed operations in `beamcraft-commands` through the sibling
+The CLI's plain `export-view`, the window's IFC source views, and the store metrics renderer call typed operations in `beamcraft-commands` through the sibling
 `beamcraft-usd-worker`. Its private versioned pipe carries bounded metadata and engine
 bundles. The host supervises UI deadlines and cancellation. The IFC snapshot and its
-body facts come from one bounded file read.
+body facts come from one bounded file read. Store screenshots request grid guides,
+member axes and class assignments with the snapshot from one verified inspection.
 
 `beamcraft-ui` does not open USD. It starts `beamcraft export-view` as a separate process, receives
 a bundle (element-local meshes, placements, bounds, ids), re-validates it, and draws each distinct
