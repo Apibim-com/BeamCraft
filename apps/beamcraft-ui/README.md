@@ -10,7 +10,10 @@ beamcraft-ui --synthetic COUNT --metrics FRAMES [--width W] [--height H] [--samp
 beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
 ```
 
-- The model comes from the engine, through the headless CLI in a separate process:
+- IFC source views and store rendering in `--metrics` use typed requests to the sibling
+  `beamcraft-usd-worker`. Build the worker along with the UI. The IFC screenshot path can
+  run with only those two executables.
+- Interactive store refresh still uses the headless CLI in a separate process:
   `beamcraft export-view --store ROOT --out - --with-definitions true` writes the pinned view
   snapshot as one bundle, framed after the store's definitions from the same verified inspection,
   and `beamcraft_engine::ViewSnapshot::from_bundle` rebuilds and re-validates it here. One refresh

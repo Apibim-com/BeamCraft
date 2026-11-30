@@ -812,9 +812,7 @@ impl StartPage {
         if self.previews.contains_key(path) || self.preview_job.is_some() {
             return;
         }
-        let cli = self.cli.clone();
         let store = PathBuf::from(path);
-        let stats = Arc::clone(&self.stats);
         let (tx, rx) = std::sync::mpsc::channel();
         match std::thread::Builder::new()
             .name("model-library-preview".into())
@@ -823,7 +821,7 @@ impl StartPage {
                 // model that has none yet.
                 let result = match crate::thumbnail::load(&store) {
                     Some(picture) => picture.map(Read::Picture),
-                    None => crate::source::load(&cli, &store, &stats)
+                    None => crate::source::load_store(&store)
                         .and_then(|snapshot| crate::preview::ModelPreview::from_snapshot(&snapshot))
                         .map(Read::Model)
                         .map_err(|error| error.to_string()),

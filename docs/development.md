@@ -168,7 +168,7 @@ cargo test --workspace --locked \
 For an optimized local build of both applications:
 
 ```sh
-cargo build --release --locked -p beamcraft-cli -p beamcraft-ui
+cargo build --release --locked -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 ```
 
 The `release` profile keeps workspace code at optimization level 3, uses 16 codegen units and
@@ -225,7 +225,7 @@ removed:
 
 ```sh
 cargo install sccache --locked
-RUSTC_WRAPPER=sccache cargo build --release --locked -p beamcraft-cli -p beamcraft-ui
+RUSTC_WRAPPER=sccache cargo build --release --locked -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 sccache --show-stats
 ```
 
@@ -364,7 +364,7 @@ OFL-1.1 licence (in the .app under `Contents/Resources/`) and the project docume
 Build the package executables and package them:
 
 ```sh
-cargo build --profile dist --locked --target <triple> -p beamcraft-cli -p beamcraft-ui
+cargo build --profile dist --locked --target <triple> -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 bash packaging/package.sh <triple> <win|linux|macos> <tag>
 ```
 

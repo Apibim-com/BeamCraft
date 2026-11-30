@@ -165,105 +165,53 @@ pub fn load_with_grids(
 /// Longest message a relayed rejection keeps.
 const MAX_REJECTION_MESSAGE: usize = 1024;
 
-/// The pinned display snapshot of one received IFC source file: `export-view --source` runs
-/// in the CLI process (the reader and the budgets live there), and this side re-validates
-/// the bundle it receives. No store is opened; a rejection is relayed with its own code and
-/// message (issue 555 finding 6), and a missing file stays `NOT_FOUND`, not the store's
-/// typed empty state.
-pub fn load_source(cli: &Path, source: &Path, stats: &Stats) -> Result<ViewSnapshot, Error> {
-    let limits = Limits::default();
-    let cap = max_bundle_bytes(&limits);
-    let args = [
-        "export-view".to_owned(),
-        "--source".into(),
-        source.to_string_lossy().into_owned(),
-        "--out".into(),
-        "-".into(),
-    ];
-    let output =
-        command::run_capped(cli, &args, command::DEADLINE, cap, stats).map_err(export_error)?;
-    if output.code != Some(0) {
-        return Err(rejected_source(&output.stdout));
-    }
-    Ok(ViewSnapshot::from_bundle(&output.stdout, &limits)?)
+/// Loads a verified head for rendering, with the same deadline as the interactive viewport.
+pub fn load_store(store: &Path) -> Result<ViewSnapshot, Error> {
+    let control = view_control()?;
+    let view = beamcraft_commands::worker::store_view(&store.to_string_lossy(), Some(&control))
+        .map_err(|error| {
+            if error.code == beamcraft_model::ErrorCode::NotFound {
+                Error::NoRevision
+            } else {
+                worker_error(error)
+            }
+        })?;
+    ViewSnapshot::from_bundle(&view.bundle, &Limits::default()).map_err(Error::View)
 }
 
-/// What one foreign body of a received IFC file reports: the identity facts of the product
-/// it was read from, as `ifc-shapes` lists them. A read-only window shows these; nothing
-/// here is editable or written anywhere.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ForeignBody {
-    /// The IFC entity type of the product (`IfcPlate`).
-    pub entity: String,
-    /// The product's `IfcGloballyUniqueId`, when the file carries one.
-    pub global_id: Option<String>,
-    /// The product's `Name` label, when the file carries one.
-    pub name: Option<String>,
-    /// The placed bounds of the body, min then max, in millimetres.
-    pub bounds: [[f64; 3]; 2],
+fn view_control() -> Result<beamcraft_host::control::Control, Error> {
+    use beamcraft_host::control::{Cancellation, Control};
+    Control::new(Some(120_000), Cancellation::default()).map_err(|error| worker_error(error.into()))
 }
 
-/// The body facts of one `ifc-shapes` reply: the source digest the bodies were read from and
-/// the bodies in the reader's order — the order the display ids are derived in
-/// ([`beamcraft_engine::scene::foreign_display_id`]), so `bodies[i]` is the body of the
-/// snapshot's ordinal-`i` element. A reply that does not decode, or a body with a missing
-/// entity or a non-finite bound, is an error; nothing is guessed.
-pub fn foreign_bodies(stdout: &[u8]) -> Result<(String, Vec<ForeignBody>), Error> {
-    let reply = beamcraft_json::decode(stdout.trim_ascii(), &beamcraft_json::Limits::DEFAULT)
-        .map_err(|_| Error::Cli("ifc-shapes returned an unreadable reply".into()))?;
-    let text = |value: &beamcraft_json::Json| value.string().ok().map(str::to_owned);
-    let digest = reply
-        .get("source")
-        .ok()
-        .and_then(|s| s.get("sha256").ok())
-        .and_then(text)
-        .ok_or_else(|| Error::Cli("ifc-shapes reply names no source digest".into()))?;
-    let listed = reply
-        .get("shapes")
-        .ok()
-        .and_then(|s| s.get("listed").ok())
-        .and_then(|l| l.array().ok())
-        .ok_or_else(|| Error::Cli("ifc-shapes reply lists no bodies".into()))?;
-    if listed.len() > 4096 {
-        return Err(Error::Cli("ifc-shapes reply lists too many bodies".into()));
-    }
-    let mut bodies = Vec::with_capacity(listed.len());
-    for body in listed {
-        let entity = body
-            .get("entity")
-            .ok()
-            .and_then(text)
-            .filter(|e| !e.is_empty())
-            .ok_or_else(|| Error::Cli("a listed body names no IFC entity".into()))?;
-        let bounds_value = body
-            .get("bounds")
-            .ok()
-            .ok_or_else(|| Error::Cli("a listed body carries no bounds".into()))?;
-        let axis = |key: &str| -> Option<[f64; 3]> {
-            let array = bounds_value.get(key).ok()?.array().ok()?;
-            if array.len() != 3 {
-                return None;
-            }
-            let mut out = [0.0; 3];
-            for (slot, item) in out.iter_mut().zip(array) {
-                *slot = item.float().ok().filter(|v| v.is_finite())?;
-            }
-            Some(out)
-        };
-        let bounds = [
-            axis("min")
-                .ok_or_else(|| Error::Cli("a listed body carries no finite bounds".into()))?,
-            axis("max")
-                .ok_or_else(|| Error::Cli("a listed body carries no finite bounds".into()))?,
-        ];
-        bodies.push(ForeignBody {
-            entity,
-            global_id: body.get("global_id").ok().and_then(text),
-            name: body.get("name").ok().and_then(text),
-            bounds,
-        });
-    }
-    Ok((digest, bodies))
+/// The pinned display snapshot of a read-only IFC source.
+pub fn load_source(source: &Path) -> Result<ViewSnapshot, Error> {
+    read_foreign_view(source, false)?
+        .snapshot(&Limits::default())
+        .map_err(worker_error)
+}
+
+pub use beamcraft_commands::ifc_view::ForeignBody;
+
+fn worker_error(error: beamcraft_commands::worker::Failure) -> Error {
+    Error::Rejected(crate::Rejection {
+        code: error.code.as_str().to_owned(),
+        message: error.message,
+        diagnostics: "[]".to_owned(),
+    })
+}
+
+fn read_foreign_view(
+    source: &Path,
+    include_bodies: bool,
+) -> Result<beamcraft_commands::worker::ForeignView, Error> {
+    let control = view_control()?;
+    beamcraft_commands::worker::foreign_view(
+        &source.to_string_lossy(),
+        include_bodies,
+        Some(&control),
+    )
+    .map_err(worker_error)
 }
 
 /// What one refresh of a received IFC file read: the scene as far as it differs from what
@@ -281,78 +229,29 @@ fn reload_parts(
     Ok(Refreshed::New(Box::new((snapshot, scene))))
 }
 
-/// The body facts of the snapshot the window is about to show: the reader's bodies keyed by
-/// the display id each became ([`beamcraft_engine::scene::foreign_display_id`]). A digest
-/// that does not match the snapshot's pin (the file changed between the two CLI reads) is
-/// refused, so the panel can never name a body from other bytes.
-pub fn foreign_by_id(
-    snapshot: &ViewSnapshot,
-    stdout: &[u8],
-) -> Result<BTreeMap<ElementId, ForeignBody>, String> {
-    let (digest, bodies) = foreign_bodies(stdout).map_err(|e| e.to_string())?;
-    let digest = digest
-        .parse::<ContentDigest>()
-        .map_err(|_| "the source digest is not a SHA-256".to_owned())?;
-    if digest != snapshot.pin().revision() {
-        return Err("the source file changed while it was being read".into());
-    }
-    let digest_bytes = digest.as_bytes();
-    let mut map = BTreeMap::new();
-    for (ordinal, body) in bodies.into_iter().enumerate() {
-        let Some(id) = beamcraft_engine::scene::foreign_display_id(digest_bytes, ordinal) else {
-            return Err("a display identity could not be derived".into());
-        };
-        map.insert(id, body);
-    }
-    Ok(map)
-}
-
-/// One refresh of a received IFC file (blocking; call it off the UI thread): the display
-/// bundle through [`load_source`], and — while the snapshot is new — the same file's body
-/// facts through `ifc-shapes`, so the properties panel can name what a click picked. Both
-/// reads are read-only, and the facts are keyed by the snapshot's own pin, so a file that
-/// changes between them is refused rather than mixed. `None` facts keep what the window
-/// already holds: the same snapshot again carries nothing new.
+/// Refreshes a read-only IFC view and its body facts from one isolated read.
 pub fn reload_source(
-    cli: &Path,
     source: &Path,
     known: &Known,
     overlay: Option<&crate::colour_sets::Overlay>,
-    stats: &Stats,
 ) -> Reloaded {
     let started = Instant::now();
-    let mut processes = 1;
-    let scene =
-        load_source(cli, source, stats).and_then(|snapshot| reload_parts(snapshot, known, overlay));
-    let foreign = match &scene {
-        Err(_) | Ok(Refreshed::Unchanged) => None,
-        Ok(Refreshed::New(new)) => {
-            processes += 1;
-            let (snapshot, _) = new.as_ref();
-            let args = [
-                "ifc-shapes".to_owned(),
-                "--source".into(),
-                source.to_string_lossy().into_owned(),
-            ];
-            Some(
-                command::run(cli, &args, command::DEADLINE, stats)
-                    .map_err(|e| export_error(e).to_string())
-                    .and_then(|out| {
-                        if out.code != Some(0) {
-                            return Err(rejected_source(&out.stdout).to_string());
-                        }
-                        foreign_by_id(snapshot, &out.stdout)
-                    }),
-            )
+    let mut foreign = None;
+    let scene = read_foreign_view(source, true).and_then(|view| {
+        let snapshot = view.snapshot(&Limits::default()).map_err(worker_error)?;
+        let refreshed = reload_parts(snapshot, known, overlay)?;
+        if matches!(refreshed, Refreshed::New(_)) {
+            foreign = Some(Ok(view.bodies));
         }
-    };
+        Ok(refreshed)
+    });
     Reloaded {
         scene,
         definitions: Ok(Definitions::default()),
         grids: Ok(crate::grid::GridScene::default()),
         foreign,
         timing: RefreshTiming {
-            processes,
+            processes: 1,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
         },
     }
@@ -362,7 +261,7 @@ pub fn reload_source(
 /// the reason survives the process boundary (issue 555 finding 6). A reply that does not decode
 /// or carries no well-formed code is reported as unreadable. `store` adds the typed
 /// no-revision state that only a store can have.
-fn rejected_inner(stdout: &[u8], store: bool) -> Error {
+fn rejected(stdout: &[u8]) -> Error {
     let reply = beamcraft_json::decode(stdout.trim_ascii(), &beamcraft_json::Limits::DEFAULT).ok();
     let field = |key: &str| {
         reply
@@ -376,7 +275,7 @@ fn rejected_inner(stdout: &[u8], store: bool) -> Error {
     else {
         return Error::Cli("export-view rejected: UNKNOWN".into());
     };
-    if store && code == "NOT_FOUND" {
+    if code == "NOT_FOUND" {
         // A store with no published revision yet: typed, so the empty state cannot drift apart
         // from the matcher that treats it as normal.
         return Error::NoRevision;
@@ -401,17 +300,6 @@ fn rejected_inner(stdout: &[u8], store: bool) -> Error {
         message,
         diagnostics,
     })
-}
-
-/// A store export rejection, with the store's typed no-revision state.
-fn rejected(stdout: &[u8]) -> Error {
-    rejected_inner(stdout, true)
-}
-
-/// A source export rejection: every code, including `NOT_FOUND` for a missing file, stays
-/// the relayed rejection it is.
-fn rejected_source(stdout: &[u8]) -> Error {
-    rejected_inner(stdout, false)
 }
 
 /// The first bytes of a framed `export-view` reply (the CLI defines the frame).
@@ -887,75 +775,5 @@ mod tests {
         assert!(file_store_root(&base).is_none());
         assert!(file_store_root(&base.join("absent")).is_none());
         std::fs::remove_dir_all(&base).unwrap();
-    }
-
-    /// An `ifc-shapes` reply with two listed bodies and the given digest, as the CLI prints it.
-    fn shapes_reply(digest: &str) -> Vec<u8> {
-        format!(
-            concat!(
-                r#"{{"outcome":"ifc_shapes_read","source":{{"bytes":420,"sha256":"{digest}"}},"#,
-                r#""declared_schema":{{"token":"IFC4","recognized":true}},"#,
-                r#""shapes":{{"count":2,"vertices":12,"triangles":8,"listed":["#,
-                r#"{{"instance":148,"entity":"IFCPLATE","global_id":"1Anr5VMOX0PO8jvHqZabcd","#,
-                r#""name":"Gusset","closed":true,"vertices":6,"triangles":4,"bounds":{{"min":[0.0,0.0,0.0],"max":[120.0,80.0,10.0]}}}},"#,
-                r#"{{"instance":201,"entity":"IFCBRACE","global_id":null,"name":null,"#,
-                r#""closed":true,"vertices":6,"triangles":4,"bounds":{{"min":[0.0,0.0,0.0],"max":[3000.0,0.0,80.0]}}}}"#,
-                r#"],"listed_count":2,"truncated":false}},"losses":[],"losses_truncated":false}}"#
-            ),
-            digest = digest
-        )
-        .into_bytes()
-    }
-
-    #[test]
-    fn a_shapes_reply_decodes_into_bodies_in_reader_order() {
-        let digest = "ab".repeat(32);
-        let (read, bodies) = foreign_bodies(&shapes_reply(&digest)).unwrap();
-        assert_eq!(read, digest);
-        assert_eq!(bodies.len(), 2);
-        assert_eq!(bodies[0].entity, "IFCPLATE");
-        assert_eq!(bodies[0].name.as_deref(), Some("Gusset"));
-        assert_eq!(
-            bodies[0].global_id.as_deref(),
-            Some("1Anr5VMOX0PO8jvHqZabcd")
-        );
-        assert_eq!(bodies[0].bounds, [[0.0; 3], [120.0, 80.0, 10.0]]);
-        // A product without a name or GlobalId keeps them absent, never guessed.
-        assert_eq!(bodies[1].entity, "IFCBRACE");
-        assert_eq!(bodies[1].name, None);
-        assert_eq!(bodies[1].global_id, None);
-        // Unreadable replies are errors, never empty facts.
-        assert!(foreign_bodies(b"not json").is_err());
-        assert!(foreign_bodies(br#"{"outcome":"ifc_shapes_read"}"#).is_err());
-        let no_entity = String::from_utf8(shapes_reply(&digest))
-            .unwrap()
-            .replace("\"entity\":\"IFCPLATE\",", "\"entity\":\"\",");
-        assert!(foreign_bodies(no_entity.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn the_facts_are_keyed_by_the_display_ids_and_refuse_a_foreign_digest() {
-        use beamcraft_engine::{Limits, ViewPin, ViewSnapshot, synthetic::plate_scene};
-        use beamcraft_model::digest::ContentDigest;
-        let digest_bytes: [u8; 32] =
-            core::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(3));
-        let digest = ContentDigest::from_bytes(digest_bytes);
-        let pin = ViewPin::new(digest, 1);
-        let snapshot =
-            ViewSnapshot::build(pin, plate_scene(2, false).unwrap(), &Limits::default()).unwrap();
-        let text = digest.to_string();
-        let (_, bodies) = foreign_bodies(&shapes_reply(&text)).unwrap();
-        let map = foreign_by_id(&snapshot, &shapes_reply(&text)).unwrap();
-        assert_eq!(map.len(), bodies.len());
-        // Body i is the snapshot element the engine's own derivation names: the same
-        // function the CLI bundle was built with.
-        for (ordinal, body) in bodies.iter().enumerate() {
-            let id = beamcraft_engine::scene::foreign_display_id(&digest_bytes, ordinal).unwrap();
-            assert_eq!(map.get(&id), Some(body));
-        }
-        // Facts of other bytes are refused instead of mixed into the window (issue 614).
-        let other = "cd".repeat(32);
-        let error = foreign_by_id(&snapshot, &shapes_reply(&other)).unwrap_err();
-        assert!(error.contains("changed while it was being read"), "{error}");
     }
 }
