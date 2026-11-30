@@ -20,6 +20,7 @@ pub mod batch;
 pub mod bend;
 pub mod bolt;
 pub mod bom;
+pub mod catalog;
 pub mod changeset;
 pub mod check;
 pub mod command_evidence;

@@ -3308,18 +3308,7 @@ fn workspace_command(
             message: "workspace directory could not be created",
         })?;
     }
-    // Compared after resolving aliases such as `PUBLISHED/.` or a link to the same directory.
-    let same_store = |a: &std::path::Path, b: &std::path::Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
-    let published_root = options.get("--store").copied().unwrap_or_default();
-    if same_store(dir, std::path::Path::new(published_root)) {
-        return Err(invalid("the workspace directory is the published store"));
-    }
-    let blobs = BlobStore::new(dir).map_err(|e| Refusal {
-        rule_id: None,
-        code: e.code(),
-        message: "workspace directory is not usable",
-    })?;
-    let workspace = RevisionStore::new(blobs);
+    let workspace = beamcraft_commands::workspace::open_workspace(store.blobs().root(), dir)?;
     let uuid = |key: &str, fresh: &mut dyn FnMut() -> Run<String>| -> Run<Uuid7> {
         match given(key) {
             Some(text) => Uuid7::parse(text).map_err(Refusal::from),
@@ -4328,7 +4317,7 @@ fn defined_json(defined: &Defined) -> Run<Json> {
 }
 
 /// Items per page of a listing when `--limit` is not given.
-pub(crate) const DEFAULT_PAGE: usize = 64;
+pub(crate) const DEFAULT_PAGE: usize = beamcraft_commands::catalog::DEFAULT_PAGE;
 /// Largest `--limit` of a listing.
 pub(crate) const MAX_PAGE: usize = 256;
 
@@ -5404,17 +5393,8 @@ fn environment_profiles_json(inspection: &Inspection, options: &BTreeMap<&str, &
     let Some(lookup) = project_lookup(options)? else {
         return Ok(Json::Array(Vec::new()));
     };
-    let defined: Vec<&str> = inspection
-        .definitions
-        .values()
-        .filter(|record| record.is_profile())
-        .filter_map(DefinitionRecord::display_name)
-        .collect();
     let mut listed = Vec::new();
-    for (_, entry) in lookup.effective() {
-        if defined.contains(&entry.designation.as_str()) {
-            continue;
-        }
+    for entry in beamcraft_commands::catalog::available_profiles(inspection, &lookup) {
         let mut object = BTreeMap::from([
             ("designation".into(), Json::text(entry.designation.clone())),
             ("kind".into(), Json::text(entry.record.kind())),

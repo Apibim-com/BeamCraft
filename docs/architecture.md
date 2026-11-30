@@ -48,7 +48,8 @@ may link a discipline.
 | 6 | `session` | Platform state that is not storage: settings, recent projects, project folders and environments (#763); later the command registry and a long-lived session over a verified revision. Discipline-agnostic, hence no `beamcraft-` prefix |
 | 7 | `beamcraft-commands` | The application layer: every modelling, project and publication command as a library (plates, members, bolts, welds, definitions, grids, assemblies, numbering, drawings, exports, workspaces, history, publication, rebase, coordinator). Kind `service`: only the apps depend on it (#208) |
 | 8 | `beamcraft-cli` (binary `beamcraft`) | Argument parsing, help and JSON rendering over `beamcraft-commands` |
-| 8 | `beamcraft-ui` (binary `beamcraft-ui`) | Native window: viewport, tools, properties panel |
+| 8 | `beamcraft-ui` (binary `beamcraft-ui`) | Native window, viewport, tools and properties panel |
+| 8 | `beamcraft-usd-worker` | Isolated process for verified store views, IFC sources and workspace publication |
 
 `geom`, `model` and `kernel` are pure: no file system, OS or runtime, and they build for WASM. The
 rest is desktop-native.
@@ -58,6 +59,9 @@ flowchart TD
     user(["user, scripts, agents"]) --> cli
     ui["beamcraft-ui<br/>window"] -. "runs as a process" .-> cli
     cli["beamcraft-cli<br/>arguments and output"]
+    ui -. "typed model requests" .-> worker["beamcraft-usd-worker"]
+    cli -. "typed view requests" .-> worker
+    worker --> commands
 
     cli --> commands
     commands["beamcraft-commands<br/>every command"] --> session
@@ -224,23 +228,18 @@ an interrupted commit. Read commands (`inspect-elements`, `definitions`, `previe
 
 ## The window
 
-The CLI's plain `export-view`, the window's IFC source views, and the store metrics renderer call typed operations in `beamcraft-commands` through the sibling
-`beamcraft-usd-worker`. Its private versioned pipe carries bounded metadata and engine
-bundles. The host supervises UI deadlines and cancellation. The IFC snapshot and its
-body facts come from one bounded file read. Store screenshots request grid guides,
-member axes and class assignments with the snapshot from one verified inspection.
+Plain CLI view exports and native viewport reads call typed operations in
+`beamcraft-commands` through the sibling `beamcraft-usd-worker`. The host supervises
+the private bounded pipe and the UI deadline. An interactive refresh reads the snapshot,
+catalogue and guides from one verified inspection. A refused view leaves the catalogue
+available when its own read succeeded. The window reuses meshes already on the device
+and skips scene rebuilding when the snapshot token matches. The IFC snapshot and its
+body facts come from one bounded file read.
 
-`beamcraft-ui` does not open USD. It starts `beamcraft export-view` as a separate process, receives
-a bundle (element-local meshes, placements, bounds, ids), re-validates it, and draws each distinct
-mesh once with one instance per element. Since the issue 26 follow-up one refresh is one process
-and one verified inspection: `--with-definitions true` frames the store's definitions of that
-inspection before the bundle, the window keeps the scene's summary instead of its expanded display
-buffers and reuses the meshes the device already holds, and a click runs the engine's pick in this
-process on the snapshot on screen, reading the element's details from one
-`inspect-elements --element ID` ([issue 26
-follow-up](design/issue-26-viewport-performance.md)). Create, move, copy, delete, property edits,
-undo and publish run the same CLI commands a user would type; the window shows the result or the
-engine's refusal as it is.
+The same worker reads workspace status and publishes the verified draft through the
+existing workspace operation. After an interrupted write, the UI reports an unknown
+outcome and re-reads workspace status. The CLI still renders the historical
+`export-view` frames for external consumers.
 
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
