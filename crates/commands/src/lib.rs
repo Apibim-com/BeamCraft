@@ -39,6 +39,7 @@ pub mod grid;
 pub mod history;
 pub mod history_compact;
 pub mod hole;
+pub mod ifc_view;
 pub mod level;
 mod level_follow;
 pub mod library;
@@ -60,7 +61,9 @@ pub mod scope;
 pub mod source_file;
 pub mod store_schema;
 pub mod template;
+pub mod view;
 pub mod weld;
+pub mod worker;
 pub mod workspace;
 
 /// Schedule template decoding and neutral rows (I05).

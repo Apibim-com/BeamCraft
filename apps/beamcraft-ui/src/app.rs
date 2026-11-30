@@ -1488,9 +1488,7 @@ impl App {
             .name("beamcraft-reload".into())
             .spawn(move || {
                 let reloaded = match &source_file {
-                    Some(file) => {
-                        source::reload_source(&cli, file, &known, overlay.as_deref(), &stats)
-                    }
+                    Some(file) => source::reload_source(file, &known, overlay.as_deref()),
                     None => source::reload(&cli, &store, &known, overlay.as_deref(), &stats),
                 };
                 let _ = tx.send(reloaded);

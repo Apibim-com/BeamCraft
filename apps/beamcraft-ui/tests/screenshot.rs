@@ -1074,3 +1074,95 @@ fn screenshot_view_flags_an_empty_frame_and_names_the_zoom_range() {
     assert!(!message.contains("usage:"), "{message}");
     assert!(!refused.exists());
 }
+
+#[test]
+fn native_offscreen_views_run_without_a_cli_binary() {
+    let ui = Path::new(env!("CARGO_BIN_EXE_beamcraft-ui"));
+    let worker_name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+    let worker = ui.parent().unwrap().join(&worker_name);
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("screenshot-tests")
+        .join(format!("standalone-ifc-{}", support::boot_nonce()));
+    std::fs::create_dir_all(&root).unwrap();
+    let installed = root.join(ui.file_name().unwrap());
+    std::fs::copy(ui, &installed).unwrap();
+    std::fs::copy(worker, root.join(worker_name)).unwrap();
+    let source = root.join("plate-hole.ifc");
+    std::fs::copy(workspace.join("tests/fixtures/ifc/plate-hole.ifc"), &source).unwrap();
+    let screenshot = root.join("view.png");
+    assert!(
+        !root
+            .join(format!("beamcraft{}", std::env::consts::EXE_SUFFIX))
+            .exists()
+    );
+    let output = Command::new(&installed)
+        .current_dir(&root)
+        .env("PATH", &root)
+        .arg("--source")
+        .arg(source)
+        .arg("--screenshot")
+        .arg(&screenshot)
+        .args(["--width", "320", "--height", "240"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(image::open(screenshot).unwrap().dimensions(), (320, 240));
+    use beamcraft_commands::plate::{CreateRequest, create_plate};
+    use beamcraft_host::revision::{NoFault, RevisionStore, Uuid7};
+    use beamcraft_host::storage::BlobStore;
+    use beamcraft_model::command::Placement;
+    use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
+    use steel::engine::command::origin_rectangle_contour;
+    use steel::model::command::CreatePlate;
+
+    let store_path = root.join("store");
+    std::fs::create_dir(&store_path).unwrap();
+    steel::layer::install();
+    let store = RevisionStore::new(BlobStore::new(&store_path).unwrap());
+    let id = "019a7bf0-0000-7000-8000-00000000a001";
+    create_plate(
+        &store,
+        &CreateRequest {
+            op_id: OpId::parse(id).unwrap(),
+            revision_id: RevisionId::parse(id).unwrap(),
+            actor: Uuid7::parse(id).unwrap(),
+            project: ProjectId::parse(id).unwrap(),
+            workspace: WorkspaceId::parse(id).unwrap(),
+            command: CreatePlate {
+                new_id: ElementId::parse(id).unwrap(),
+                name: "Plate".to_owned(),
+                class: 0,
+                contour_points_mm: origin_rectangle_contour(120.0, 80.0).unwrap(),
+                thickness_mm: 10.0,
+                thickness_side: None,
+                corners: Vec::new(),
+                placement: Placement::IDENTITY,
+                material_digest: None,
+                holes_mm: Vec::new(),
+            },
+        },
+        &mut NoFault,
+    )
+    .unwrap();
+    let output = Command::new(installed)
+        .current_dir(&root)
+        .env("PATH", &root)
+        .arg("--store")
+        .arg(store_path)
+        .args(["--metrics", "1", "--width", "320", "--height", "240"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metrics = beamcraft_json::decode(&output.stdout, &beamcraft_json::Limits::DEFAULT).unwrap();
+    assert_eq!(metrics.get("elements").unwrap().float().unwrap(), 1.0);
+    std::fs::remove_dir_all(root).unwrap();
+}

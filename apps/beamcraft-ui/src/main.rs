@@ -208,9 +208,9 @@ fn run() -> Result<Option<(String, u8)>, Error> {
     {
         return Err(usage());
     }
-    let cli = match map.get("--cli") {
-        Some(path) => PathBuf::from(path),
-        None => source::default_cli()?,
+    let cli = || match map.get("--cli") {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => source::default_cli(),
     };
     let config_dir = map.get("--config-dir").map(PathBuf::from);
     let store = match (map.get("--store"), &workspace, &ifc_source) {
@@ -228,7 +228,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
                 && !map.contains_key("--actor-id") =>
         {
             start_page(
-                cli,
+                cli()?,
                 map.get("--config-dir").map(PathBuf::from),
                 samples,
                 stats,
@@ -262,7 +262,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             number(&map, "--width", 1280)?,
             number(&map, "--height", 800)?,
         ];
-        let snapshot = source::load(&cli, store.as_deref().ok_or_else(usage)?, &stats)?;
+        let snapshot = source::load_store(store.as_deref().ok_or_else(usage)?)?;
         let scene = Scene::from_snapshot(&snapshot, Representation::Full)?;
         return Ok(Some((
             metrics::measure(&scene, frames, size, samples, &stats)?.to_json(),
@@ -355,15 +355,15 @@ fn run() -> Result<Option<(String, u8)>, Error> {
                 return Err(usage());
             }
             (
-                source::load_source(&cli, source, &stats)?,
+                source::load_source(source)?,
                 beamcraft_ui::grid::GridScene::default(),
             )
         } else {
             let store = store.as_deref().ok_or_else(usage)?;
             match map.get("--grids").map(String::as_str) {
-                None | Some("true") => source::load_with_grids(&cli, store, &stats)?,
+                None | Some("true") => source::load_with_grids(&cli()?, store, &stats)?,
                 Some("false") => (
-                    source::load(&cli, store, &stats)?,
+                    source::load_store(store)?,
                     beamcraft_ui::grid::GridScene::default(),
                 ),
                 Some(_) => return Err(usage()),
@@ -410,7 +410,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             colour_sets::catalogue_overlay(snapshot.elements())
         } else {
             colour_sets::evaluate(
-                &cli,
+                &cli()?,
                 store.as_deref().ok_or_else(usage)?,
                 &set,
                 &AtomicBool::new(false),
@@ -433,7 +433,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             Vec::new()
         } else {
             beamcraft_ui::command::run(
-                &cli,
+                &cli()?,
                 &[
                     "annotation-list".to_owned(),
                     "--store".to_owned(),
@@ -478,7 +478,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
         // file: the file rides `ifc_source` and `store` keeps its path unused, because the
         // window of a source file writes nowhere and reads nothing through the store.
         store: store.ok_or_else(usage)?,
-        cli,
+        cli: cli()?,
         workspace,
         published,
         ifc_source,
