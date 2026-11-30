@@ -13,15 +13,16 @@ use beamcraft_commands::cut::{
     A13Command, A13Request, CutElement, CutRequest, a13_record, cut_by_plane_record,
 };
 use beamcraft_commands::definition::{
-    DefineRequest, Defined, DefinitionRecord, define, definition_path, head_definitions,
+    DefineRequest, Defined, DefinitionRecord, define, definition_path,
 };
 use beamcraft_commands::delete::{DeleteRequest, DeletedKind, delete_element};
 use beamcraft_commands::edit::{UpdateRequest, UpdatedPart, update_element};
 use beamcraft_commands::history::{Direction, Step, project_step, step, timeline};
 use beamcraft_commands::hole::{AddHoleRequest, add_hole_command};
 use beamcraft_commands::library::{
-    EnvironmentCopyLost, LAYER_LIBRARY, LAYER_MODEL, Lookup, Namespace, ProjectChain, Resolution,
-    Resolved, Shadowed, Source, load_fastener, open_lookup, project_library_chain, resolve,
+    CreationResolution, EnvironmentCopyLost, LAYER_LIBRARY, Lookup, Namespace, ProjectChain,
+    Resolution, Resolved, Shadowed, Source, load_fastener, open_lookup, pin_resolved_definition,
+    project_library_chain, resolve_for_creation,
 };
 use beamcraft_commands::member::{
     CreateCurvedBeamRequest, CreateMemberRequest, CreatePolybeamRequest, create_curved_beam,
@@ -776,32 +777,19 @@ fn selected(
         (Some(text), None) => digest_option(text).map(Some),
         (None, None) => Ok(None),
         (None, Some(name)) => {
-            if let Some(binding) = replay {
-                let original = if profiles {
-                    binding.profile
-                } else {
-                    binding.material
-                };
-                if let Some(digest) = original
-                    && binding.definitions.get(&digest).is_some_and(|record| {
-                        record.namespace() == namespace && record.selectable_names().contains(name)
-                    })
-                {
-                    return Ok(Some(digest));
-                }
-            }
-            let definitions = head_definitions(store)?;
-            match resolve(
-                Some(&definitions),
-                || project_chain(options),
-                namespace,
-                name,
-            )? {
-                Resolution::Found(found) => {
+            match resolve_for_creation(store, namespace, name, replay, || project_chain(options))? {
+                CreationResolution::Accepted(digest) => Ok(Some(digest)),
+                CreationResolution::Lookup(Resolution::Found(found)) => {
                     lookups.note(name, &found);
-                    pin(store, options, &found).map(Some)
+                    pin_resolved_definition(store, &found, || {
+                        options
+                            .get("--actor-id")
+                            .map(|actor| Uuid7::parse(actor).map_err(Refusal::from))
+                            .transpose()
+                    })
+                    .map(Some)
                 }
-                Resolution::NotFound => Err(Refusal {
+                CreationResolution::Lookup(Resolution::NotFound) => Err(Refusal {
                     rule_id: None,
                     code: ErrorCode::NotFound,
                     message: if profiles {
@@ -810,7 +798,7 @@ fn selected(
                         "no material definition in the head or in any library of the lookup has this name"
                     },
                 }),
-                Resolution::Ambiguous(found) => {
+                CreationResolution::Lookup(Resolution::Ambiguous(found)) => {
                     candidates.extend(ambiguity_diagnostics(&found));
                     Err(invalid(
                         "the name matches more than one definition; use a unique name or the digest",
@@ -5323,45 +5311,6 @@ pub(crate) fn fastener_chain(options: &BTreeMap<&str, &str>) -> Run<ProjectChain
         environment_lost: None,
         firm_refused: Vec::new(),
     })
-}
-
-/// Pins the definition a chain answered into the model and answers its digest: a profile
-/// designation or a material grade is defined in the model when it is first used. Definitions
-/// are content-addressed, so one that is already there is not written again. The model layer is
-/// pinned already and answers by its digest, so nothing is written for it.
-fn pin(
-    store: &RevisionStore,
-    options: &BTreeMap<&str, &str>,
-    found: &Resolved,
-) -> Run<ContentDigest> {
-    if found.layer == LAYER_MODEL {
-        return Ok(found.digest);
-    }
-    let mut source = IdSource::system();
-    let mut fresh = || {
-        source.next_id().map_err(|_| Refusal {
-            rule_id: None,
-            code: ErrorCode::BackendUnavailable,
-            message: "no identity could be generated",
-        })
-    };
-    let actor = match options.get("--actor-id") {
-        Some(text) => Uuid7::parse(text).map_err(Refusal::from)?,
-        None => Uuid7::parse(&fresh()?.to_string()).map_err(Refusal::from)?,
-    };
-    Ok(define(
-        store,
-        &DefineRequest {
-            revision_id: RevisionId::from_uuid(fresh()?),
-            op_id: OpId::from_uuid(fresh()?),
-            actor,
-            project: ProjectId::from_uuid(fresh()?),
-            workspace: WorkspaceId::from_uuid(fresh()?),
-            definition: found.record.clone(),
-        },
-        &mut NoFault,
-    )?
-    .digest)
 }
 
 /// A shadow record of a reply: the name, the library and layer that answer it, and the weaker
