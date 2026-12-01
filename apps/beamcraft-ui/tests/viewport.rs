@@ -393,7 +393,14 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
 
 #[test]
 fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
-    let Some(cli) = cli() else { return };
+    use beamcraft_commands::worker::{
+        EditReference, ReferenceEdit, ReferencePosition, ReferenceUnits, edit_reference_at,
+        references_at, store_view_at,
+    };
+    use beamcraft_host::control::{Cancellation, Control};
+    use beamcraft_model::reference::UpAxis;
+
+    let ui = Path::new(env!("CARGO_BIN_EXE_beamcraft-ui"));
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("v03-tests")
         .join(format!("reference-{}", crate::support::boot_nonce()));
@@ -404,23 +411,46 @@ fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
     // Contributor-original synthetic source, MPL-2.0; no third-party model.
     let bytes = b"#usda 1.0\n(defaultPrim = \"Box\"\nmetersPerUnit = 0.001\nupAxis = \"Z\")\ndef Cube \"Box\" { double size = 2000 }\n";
     std::fs::write(&file, bytes).unwrap();
-    let id = "019a7bf0-0000-7000-8000-000000000137";
-    run(
-        &cli,
-        &[
-            "attach-reference",
-            "--store",
-            store.to_str().unwrap(),
-            "--source",
-            file.to_str().unwrap(),
-            "--new-id",
-            id,
-            "--translation",
-            "5000,1000,2000",
-        ],
+    let installed = crate::support::worker_for(ui);
+    let worker = root.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &worker).unwrap();
+    assert!(
+        !root
+            .join(format!("beamcraft{}", std::env::consts::EXE_SUFFIX))
+            .exists()
     );
-    let snapshot = source::load(&cli, &store, &Stats::default()).unwrap();
-    let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+    let control = || Control::new(None, Cancellation::default()).unwrap();
+    let edit = |edit| {
+        edit_reference_at(
+            &worker,
+            EditReference {
+                store: store.clone(),
+                actor: None,
+                edit,
+            },
+            &control(),
+        )
+        .unwrap()
+    };
+    let list = || references_at(&worker, store.clone(), &control()).unwrap();
+    let snapshot = || {
+        let read =
+            store_view_at(&worker, store.to_str().unwrap(), false, Some(&control())).unwrap();
+        ViewSnapshot::from_bundle(&read.bundle, &Limits::default()).unwrap()
+    };
+    let position = |translation_mm| ReferencePosition {
+        translation_mm,
+        rotation_deg: 0.0,
+    };
+    let id = edit(ReferenceEdit::Attach {
+        source: file.to_str().unwrap().to_owned(),
+        name: None,
+        position: position([5000.0, 1000.0, 2000.0]),
+    })
+    .id;
+    assert_eq!(list().first().unwrap().id, id);
+    let initial = snapshot();
+    let scene = Scene::from_snapshot(&initial, Representation::Full).unwrap();
     assert_eq!(
         scene.elements, 1,
         "a reference-only store is not an empty viewport"
@@ -446,31 +476,40 @@ fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
     .unwrap();
     assert_eq!(scene.meshes[0].instances[..48], identity_instance[..48]);
     assert_eq!(
-        Scene::from_snapshot(&snapshot, Representation::Simplified).unwrap(),
+        Scene::from_snapshot(&initial, Representation::Simplified).unwrap(),
         scene,
         "both display representations include the reference",
     );
-    run(
-        &cli,
-        &[
-            "move-reference",
-            "--store",
-            store.to_str().unwrap(),
-            "--id",
-            id,
-            "--translation",
-            "9000,2000,3000",
-        ],
-    );
-    let moved = source::load(&cli, &store, &Stats::default()).unwrap();
-    assert_ne!(snapshot.token(), moved.token());
+    edit(ReferenceEdit::Move {
+        id,
+        position: position([9000.0, 2000.0, 3000.0]),
+    });
+    let moved = snapshot();
+    assert_ne!(initial.token(), moved.token());
     assert_eq!(
-        snapshot.meshes(),
+        initial.meshes(),
         moved.meshes(),
         "a move reuses the foreign mesh"
     );
     let moved = Scene::from_snapshot(&moved, Representation::Full).unwrap();
     assert_eq!(moved.origin_mm, [9000.0, 2000.0, 3000.0]);
+    edit(ReferenceEdit::Units {
+        id,
+        units: Some(ReferenceUnits {
+            meters_per_unit: 0.002,
+            up_axis: UpAxis::Z,
+        }),
+    });
+    assert_eq!(
+        list().first().unwrap().units_status,
+        "corrected_differs_from_declared"
+    );
+    edit(ReferenceEdit::Units { id, units: None });
+    assert_eq!(list().first().unwrap().units_status, "matches_project");
+    assert_eq!(
+        Scene::from_snapshot(&snapshot(), Representation::Full).unwrap(),
+        moved
+    );
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&root);
     let gpu = gpu();
