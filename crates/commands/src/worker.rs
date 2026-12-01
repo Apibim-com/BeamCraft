@@ -4,6 +4,7 @@
 //! Typed client and private pipe protocol for isolated application operations.
 
 use crate::ifc_view::{Facts, ForeignBody};
+use crate::view::construction::{PlannedView, StoreConstruction, ViewModel};
 use beamcraft_engine::query::bundle::max_bundle_bytes;
 use beamcraft_engine::{ElementId, Limits, ViewSnapshot};
 use beamcraft_host::control::{Control, HostError};
@@ -50,7 +51,7 @@ pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK19";
+const MAGIC: [u8; 8] = *b"BCWORK20";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -102,6 +103,11 @@ enum Request {
         rule: String,
         manifest: Option<String>,
     },
+    PlanViews {
+        store: PathBuf,
+        name: String,
+        construction: StoreConstruction,
+    },
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -152,6 +158,7 @@ enum Reply {
         moved: usize,
     },
     FilterMatches(Vec<filters::Match>),
+    PlannedViews(Vec<PlannedView>),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -230,6 +237,25 @@ fn malformed() -> Failure {
         code: ErrorCode::BackendUnavailable,
         rule_id: None,
         message: "the model worker returned an unreadable reply".to_owned(),
+    }
+}
+
+/// Resolves saved views from one verified model revision in the isolated worker.
+pub fn plan_views_at(
+    executable: &Path,
+    store: PathBuf,
+    name: String,
+    construction: StoreConstruction,
+    control: &Control,
+) -> Result<Vec<PlannedView>, Failure> {
+    let request = Request::PlanViews {
+        store,
+        name,
+        construction,
+    };
+    match exchange(executable, request, Some(control))? {
+        (Reply::PlannedViews(planned), bundle) if bundle.is_empty() => Ok(planned),
+        _ => Err(malformed()),
     }
 }
 
@@ -837,6 +863,17 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
             rule,
             manifest,
         } => filters::matches(&store, &rule, manifest.as_deref()),
+        Request::PlanViews {
+            store,
+            name,
+            construction,
+        } => {
+            steel::layer::install();
+            crate::view::open_store(&store)
+                .and_then(|store| ViewModel::read(&store))
+                .and_then(|model| model.plan(&name, &construction))
+                .map(|planned| (Reply::PlannedViews(planned), Vec::new()))
+        }
         Request::ForeignView {
             source,
             include_bodies,

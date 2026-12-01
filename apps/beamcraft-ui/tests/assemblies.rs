@@ -116,6 +116,24 @@ fn assemblies_can_be_edited_and_their_parts_deleted_without_the_cli() {
         ErrorCode::DependencyConflict
     );
     assert_eq!(list().first().unwrap().main, Some(a));
+    let planned = beamcraft_commands::worker::plan_views_at(
+        &worker,
+        store.clone(),
+        "Shop".into(),
+        beamcraft_commands::view::construction::StoreConstruction::Assembly {
+            part: b,
+            sides: beamcraft_commands::view::construction::AssemblySides::Four,
+        },
+        &control(),
+    )
+    .unwrap();
+    assert_eq!(
+        planned
+            .iter()
+            .map(|view| view.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Shop front", "Shop top", "Shop end", "Shop 3d"]
+    );
     assert_eq!(remove(vec![a]).id, a);
     assert!(list().is_empty());
 
