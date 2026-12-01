@@ -18,6 +18,8 @@ pub fn inspect_store(store: &str) -> Result<Inspection, Refusal> {
     inspect(&open_store(store)?)
 }
 
+pub mod construction;
+
 pub(crate) fn open_store(store: impl AsRef<Path>) -> Result<RevisionStore, Refusal> {
     let store = store.as_ref();
     if std::fs::metadata(store).is_ok_and(|metadata| !metadata.is_dir()) {
