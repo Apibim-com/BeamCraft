@@ -4488,18 +4488,11 @@ impl eframe::App for App {
             self.numbering_preview_window(&ctx);
             self.show_profile_catalog(&ctx);
             self.publish_dialog(&ctx);
-            self.sheet_editor.window(
-                &ctx,
-                &self.source.cli,
-                self.source.actor.as_deref(),
-                &self.stats,
-            );
+            self.sheet_editor.window(&ctx, self.source.actor.as_deref());
             self.drawing_manager.window(
                 &ctx,
-                &self.source.cli,
                 Some(self.source.store.as_path()),
                 self.source.actor.as_deref(),
-                &self.stats,
             );
         }
         egui::CentralPanel::default().show(ui, |ui| {
