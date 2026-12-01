@@ -279,6 +279,10 @@ Contour grip and corner edits use the same authored contour operations as the CL
 checks the displayed manifest before it resolves vertex positions and pins the shape update to
 that verified head.
 
+The levels bench submits typed creation, update and removal requests. The same level series
+builder and revision operations serve CLI commands, including moving the members that follow
+a changed elevation.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on

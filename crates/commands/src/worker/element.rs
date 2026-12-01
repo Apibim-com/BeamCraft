@@ -169,7 +169,7 @@ pub(super) fn delete(input: &DeleteElement) -> Result<(Reply, Vec<u8>), Refusal>
     Ok((Reply::DeletedElement(change), Vec::new()))
 }
 
-fn commit_delete(
+pub(super) fn commit_delete(
     store: &RevisionStore,
     id: ElementId,
     actor: Option<&str>,
