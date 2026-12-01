@@ -67,8 +67,8 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   snapshot, not invented drawings or views. Menu → New and Open create or open another model in
   the same window; Model library (Ctrl+K) returns to the library when launched from the start
   page. Ctrl+K searches supported commands in a native dialog.
-  Existing create, edit and property commands still use the CLI. Ribbon tools that
-  do not exist yet stay disabled, with a "Not available yet" tooltip.
+  Plate and straight-member placement use the model worker. The remaining editing and property
+  writes still use the CLI. Ribbon tools under development stay disabled.
 - An orthographic elevation or section shows every level as a dashed line over the model and the
   grids, running a little past them on both sides, with its name and elevation at the right end;
   the view's grid switch shows and hides them with the grids.

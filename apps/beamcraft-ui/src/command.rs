@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! Running a `beamcraft` CLI command in a separate process for the create tools. The UI commits
-//! through the same command a user types, so the accepted revision is the engine's, never a copy
-//! made here. Output is read with a cap and the process is killed after a deadline; a read-only
-//! lookup is also killed as soon as its answer is no longer wanted.
+//! Supervised model operations for native tools. Part creation, selection and publication use
+//! typed model requests. The remaining CLI-based workflows use the bounded subprocess runner.
 
 use crate::edit::{Edit, EditKind, Edited, ElementInfo, Ray, parse_edited};
 use crate::props::{Details, PropertyEdit};
 use crate::publish::{Published, Status};
 use crate::stats::Stats;
 use crate::tools::{
-    Created, Definitions, Prepared, ToolError, definitions_args, parse_created, parse_definitions,
+    Created, Definitions, Prepared, ToolError, definitions_args, parse_definitions,
 };
 use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::query::pick::SelectionFilter;
@@ -189,10 +187,11 @@ pub fn run_cancellable(
     })
 }
 
-/// Runs a previewed create command and reads its reply.
-pub fn commit(cli: &Path, prepared: &Prepared, stats: &Stats) -> Result<Created, ToolError> {
-    let output = run(cli, &prepared.args, DEADLINE, stats)?;
-    parse_created(prepared.kind, output.code, &output.stdout)
+/// Commits a prepared part through the model worker.
+pub fn commit(worker: &Path, prepared: Prepared) -> Result<Created, ToolError> {
+    let control = control_for(Cancellation::default())?;
+    let part = beamcraft_commands::worker::create_part_at(worker, prepared.request, &control)?;
+    Ok(Created::from_part(prepared.kind, part))
 }
 
 /// Lists the profile and material definitions of the store's accepted revision.

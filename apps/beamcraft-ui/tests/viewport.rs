@@ -566,22 +566,26 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     };
 
     let rolled_store = store_of("rolled");
-    // The form is in degrees and the command in radians.
+    // The form is in degrees and the model input in radians.
     let (mut tools, staged) = member_of(&rolled_store, "30");
-    assert!(
-        staged.args.windows(2).any(|w| w[0] == "--roll"
-            && w[1]
-                .parse::<f64>()
-                .is_ok_and(|rad| (rad - 30f64.to_radians()).abs() < 1e-12)),
-        "{staged:?}"
-    );
-    let created =
-        command::commit(&cli, &tools.begin_commit(&rolled_store).unwrap(), &stats).unwrap();
+    let beamcraft_commands::part_creation::Shape::Member(member) = staged.request.shape else {
+        panic!("expected a member");
+    };
+    assert_eq!(member.roll_rad, Some(30f64.to_radians()));
+    let created = command::commit(
+        &crate::support::worker_for(&cli),
+        tools.begin_commit(&rolled_store).unwrap(),
+    )
+    .unwrap();
     assert!(!created.replayed);
 
     let plain_store = store_of("plain");
     let (mut tools, _) = member_of(&plain_store, "");
-    command::commit(&cli, &tools.begin_commit(&plain_store).unwrap(), &stats).unwrap();
+    command::commit(
+        &crate::support::worker_for(&cli),
+        tools.begin_commit(&plain_store).unwrap(),
+    )
+    .unwrap();
 
     // The unrolled section frame, by hand: width 200 along X_m = +Y, height 300 along
     // Y_m = (-1,0,1)/sqrt(2), so the box reaches 100 in Y and 150/sqrt(2) outside the axis.

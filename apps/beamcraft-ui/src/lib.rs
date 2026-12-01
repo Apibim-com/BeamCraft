@@ -3,23 +3,18 @@
 
 //! V03: the native BeamCraft window and viewport.
 //!
-//! V05.1 adds create tools (a plate, a straight member): the window is a command client that
-//! runs the CLI's `create-plate` / `create-member` in a separate process and then reloads the
-//! accepted revision; see [`tools`] (pure parameter mapping and reply parsing) and [`command`].
+//! The plate and member forms submit typed commands to the model worker and reload the accepted
+//! revision. See [`tools`] for input handling and [`command`] for execution.
 //!
-//! V06.1 adds a properties panel for the selected plate or straight member (what the engine
-//! reports, labelled current, stale or unknown; edits are the CLI's `update-element`) and a
-//! Publish action (`publish-workspace`); see [`props`] and [`publish`].
+//! The properties panel displays verified readings for selected parts with current, stale or
+//! unknown status. A personal workspace can be published after confirmation. See [`props`] and
+//! [`publish`].
 //!
-//! A launch without arguments opens a per-user default workspace created on demand
-//! ([`source::default_workspace_at`]), so a double-clicked app bundle launches.
+//! The model library opens when the window is launched without a model argument.
 //!
-//! The viewport shows the accepted (published) revision of a store. Its input is the engine's
-//! pinned view snapshot, produced by the headless CLI (`beamcraft export-view --out -`) in a
-//! separate process and rebuilt here with [`beamcraft_engine::ViewSnapshot::from_bundle`], which
-//! re-validates every blob, digest and the token. The renderer computes no engineering geometry:
-//! it decodes the engine's element-local meshes, derives display-only flat normals, and draws
-//! each distinct mesh once with one instance per element placement.
+//! The viewport displays the verified store revision supplied by the model worker. It revalidates
+//! the view snapshot with [`beamcraft_engine::ViewSnapshot::from_bundle`], derives display-only
+//! flat normals and draws each distinct mesh once with an instance per element placement.
 //!
 //! Units: the model is in millimetres (right-handed, Z up). The scene is re-centred on the
 //! engineering bounds in f64 before conversion to f32, so large world coordinates keep their

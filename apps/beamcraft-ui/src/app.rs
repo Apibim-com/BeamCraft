@@ -3860,15 +3860,15 @@ impl App {
         self.beam.reset();
         self.ghost_end = None;
         self.clear_ghost();
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.job = Some(rx);
         self.tool_note = None;
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-command".into())
             .spawn(move || {
-                let _ = tx.send(command::commit(&cli, &prepared, &stats));
+                let result =
+                    command::model_worker().and_then(|worker| command::commit(&worker, prepared));
+                let _ = tx.send(result);
             });
         if spawned.is_err() {
             self.job = None;
@@ -3883,7 +3883,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the command thread ended without a result".into(),
             }),
         };
