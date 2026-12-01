@@ -750,7 +750,7 @@ pub(crate) fn ambiguity_diagnostics(found: &[(ContentDigest, DefinitionRecord)])
 }
 
 /// A definition chosen by its full digest (`keys.0`) or by a readable name (`keys.1`), never
-/// both. A name is resolved by [`resolve`] in its `namespace`, the model first and then the
+/// both. A name is resolved by [`resolve_for_creation`] in its `namespace`, the model first and then the
 /// project's chain; a definition a chain answers is defined in the model when it is first used.
 /// No match is `NOT_FOUND`, and a name the model matches to several definitions is
 /// `INVALID_ARGUMENT` with the first candidates in `candidates`, never a guess. Every name that

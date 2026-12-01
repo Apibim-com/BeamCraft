@@ -12,7 +12,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
 
 - Store refresh and IFC source views use typed requests to the sibling
   `beamcraft-usd-worker`. One verified store read supplies the view, grids, definitions
-  and presets. Workspace status and confirmed publication also use the worker. Build
+  and presets. Workspace publication and IFC export also use the worker. Build
   the worker along with the UI. The CLI is still used by modelling workflows awaiting migration.
 - Each distinct mesh is uploaded once and drawn with one instance per element placement.
   Attached read-only references in the [R01 translation-only display profile](../../docs/design/r01-readonly-reference.md#translation-only-viewport-path-issue-137)

@@ -11,13 +11,15 @@ use beamcraft_model::{
 };
 use serde::{Deserialize, Serialize};
 use session::Refusal;
+use std::path::Path;
 
 /// Opens and inspects one store head for display.
 pub fn inspect_store(store: &str) -> Result<Inspection, Refusal> {
     inspect(&open_store(store)?)
 }
 
-pub(crate) fn open_store(store: &str) -> Result<RevisionStore, Refusal> {
+pub(crate) fn open_store(store: impl AsRef<Path>) -> Result<RevisionStore, Refusal> {
+    let store = store.as_ref();
     if std::fs::metadata(store).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err(Refusal::invalid(
             "the store root is a file and not a store; render an IFC file with --source FILE",
