@@ -2693,7 +2693,7 @@ impl App {
                     .bolt
                     .groups
                     .iter()
-                    .find(|group| group.id == id)
+                    .find(|group| group.id == wanted)
                     .map(|group| group.name.clone())
                     .unwrap_or_default();
                 Some(("bolt group", name))
@@ -7270,7 +7270,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bolt_ribbon_button_picks_parts_and_points_and_commits_the_cli_bolt_command() {
+    fn the_bolt_ribbon_creates_and_previews_a_group_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7290,7 +7290,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
+        app.source.cli = root.join("missing-cli");
         // The two stacked plates the group connects, made by hand in both stores so the tool's
         // result and the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
@@ -7708,7 +7708,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bolt_bench_loads_a_placed_group_and_updates_it_through_the_cli() {
+    fn the_bolt_bench_loads_and_updates_a_group_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7729,7 +7729,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
+        app.source.cli = root.join("missing-cli");
         let run = |store: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new(&cli)
                 .args(args)
@@ -8056,7 +8056,7 @@ pub(crate) mod tests {
         // The update cleared the picks; reload the group from the refreshed listing so the
         // form is complete again, then ask for a repin with no library named.
         let listed = app.bolt.groups.first().cloned().unwrap();
-        let target = listed.id.clone();
+        let target = listed.id.to_string();
         app.bolt.load_group(&listed);
         assert_eq!(app.bolt.edit_target.as_deref(), Some(target.as_str()));
         app.bolt.repin = true;

@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 mod annotation;
 mod array;
 mod assembly;
+mod bolt;
 mod contour;
 mod definition;
-mod digest;
 mod element;
 mod fabrication;
 mod filters;
@@ -36,6 +36,10 @@ mod weld;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use array::{ArrayParts, array_parts_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
+pub use bolt::{
+    BoltEdit, EditBoltGroup, LibraryFastener, bolt_groups_at, edit_bolt_group_at, fastener_at,
+    list_fasteners_at,
+};
 pub use contour::{EditContour, edit_contour_at};
 pub use definition::{NewProfile, define_profile_at};
 pub use element::{
@@ -64,7 +68,7 @@ pub use reference::{
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK23";
+const MAGIC: [u8; 8] = *b"BCWORK24";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -122,6 +126,14 @@ enum Request {
     },
     ApproveNumbering(NumberingApproval),
     DefineProfile(NewProfile),
+    ListFasteners {
+        library: String,
+    },
+    LibraryFastener(LibraryFastener),
+    ListBoltGroups {
+        store: PathBuf,
+    },
+    EditBoltGroup(Box<EditBoltGroup>),
     MatchFilter {
         store: String,
         rule: String,
@@ -182,7 +194,11 @@ enum Reply {
     References(Vec<crate::reference::Summary>),
     NumberingPreview(NumberingPreview),
     NumberingApproved(ApprovalCounts),
-    DefinedProfile(#[serde(with = "digest")] beamcraft_model::digest::ContentDigest),
+    DefinedProfile(#[serde(with = "crate::digest_wire")] beamcraft_model::digest::ContentDigest),
+    FastenerNames(Vec<String>),
+    PinnedFastener(Box<crate::bolt::PinnedFastener>),
+    BoltGroups(Vec<crate::bolt::BoltGroupView>),
+    BoltGroupChanged(ChangedElement),
     LevelEdited {
         moved: usize,
     },
@@ -389,6 +405,7 @@ fn exchange(
             | Request::EditReference(_)
             | Request::ApproveNumbering(_)
             | Request::DefineProfile(_)
+            | Request::EditBoltGroup(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -895,6 +912,10 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::PreviewNumbering { store, settings } => numbering::preview(&store, &settings),
         Request::ApproveNumbering(request) => numbering::approve(&request),
         Request::DefineProfile(request) => definition::commit(request),
+        Request::ListFasteners { library } => bolt::list_fasteners(&library),
+        Request::LibraryFastener(query) => bolt::read_fastener(&query),
+        Request::ListBoltGroups { store } => bolt::list_groups(&store),
+        Request::EditBoltGroup(request) => bolt::commit(*request),
         Request::MatchFilter {
             store,
             rule,

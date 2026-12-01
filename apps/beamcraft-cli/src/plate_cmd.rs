@@ -22,9 +22,9 @@ use beamcraft_commands::edit::{
 use beamcraft_commands::history::{Direction, Step, project_step, step, timeline};
 use beamcraft_commands::hole::{AddHoleRequest, add_hole_command};
 use beamcraft_commands::library::{
-    CreationResolution, EnvironmentCopyLost, LAYER_LIBRARY, Lookup, Namespace, ProjectChain,
-    Resolution, Resolved, Shadowed, Source, load_fastener, open_lookup, pin_resolved_definition,
-    project_library_chain, resolve_for_creation,
+    CreationResolution, EnvironmentCopyLost, Lookup, Namespace, ProjectChain, Resolution, Resolved,
+    Shadowed, open_fastener_lookup, open_lookup, pin_resolved_definition, project_library_chain,
+    resolve_for_creation,
 };
 use beamcraft_commands::member::{
     CreateCurvedBeamRequest, CreateMemberRequest, CreatePolybeamRequest, create_curved_beam,
@@ -5144,11 +5144,7 @@ pub(crate) fn fastener_chain(options: &BTreeMap<&str, &str>) -> Run<ProjectChain
     };
     Ok(ProjectChain {
         lookup: Lookup::default(),
-        fastener_lookup: Some(Lookup::new(vec![Source {
-            path: (*path).to_owned(),
-            library: load_fastener(path)?,
-            layer: LAYER_LIBRARY,
-        }])),
+        fastener_lookup: Some(open_fastener_lookup(path)?),
         material_lookup: None,
         environment: None,
         environment_lost: None,
