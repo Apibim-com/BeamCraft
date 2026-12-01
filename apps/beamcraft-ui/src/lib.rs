@@ -60,15 +60,15 @@ pub mod view_overlay;
 pub mod views;
 pub mod work_plane;
 
-/// A model rejection with its stable code, message and encoded diagnostics.
+/// A model rejection with its stable code, message and rule identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     /// The stable F04 code (`UNSUPPORTED_VERSION`, ...).
     pub code: String,
     /// The operation diagnostic.
     pub message: String,
-    /// The encoded `diagnostics` array; `[]` when the reply carried none.
-    pub diagnostics: String,
+    /// Domain rule that refused the operation, when available.
+    pub rule_id: Option<String>,
 }
 
 /// A bounded viewport failure; adapter absence is reported, never replaced by a fake result.

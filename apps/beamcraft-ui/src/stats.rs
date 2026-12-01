@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 //! Counters of the work a window does: frames, viewport draws, GPU uploads, pipeline and target
-//! builds, CLI processes. They are plain relaxed atomics, always on and too cheap to measure;
+//! builds. They are plain relaxed atomics, always on and too cheap to measure;
 //! only `--perf-run` reads them (see [`crate::perf`]). They count work, they never decide it.
 //! The window owns one [`Stats`] and shares it with its worker threads, so a test's window
 //! never counts into another test's counters.
@@ -182,7 +182,7 @@ pub struct Process {
     pub utime: u64,
     /// System CPU time of this process, in clock ticks.
     pub stime: u64,
-    /// User CPU time of its waited-for children (the CLI processes), in clock ticks.
+    /// User CPU time of its waited-for child processes, in clock ticks.
     pub cutime: u64,
     /// System CPU time of its waited-for children, in clock ticks.
     pub cstime: u64,

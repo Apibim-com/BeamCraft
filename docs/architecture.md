@@ -39,7 +39,7 @@ may link a discipline.
 | 0 | `geom` | Points, vectors, planes, rigid transforms, tolerances, canonical f64 encoding |
 | 1 | `model` | Identities (UUIDv7, SHA-256), the commands every discipline shares and their validation, material definitions, error codes, limits, grids, levels, assemblies |
 | 2 | `kernel` | Geometry kernel: the box primitive, profile extrusion, plane cuts, meshes, exact volumes and measurements |
-| 2 | `json` | Bounded JSON of the CLI output, read back by the UI and the coordinator |
+| 2 | `json` | Bounded JSON for public CLI output, coordinator messages and application data files |
 | 2 | `ifc` | IFC4 STEP writer and GlobalId encoding; no file system |
 | 3 | `engine` | Queries and presentation: picking, snapping, the view snapshot, scenes, drawings, views, filters, schedules, grids, levels, assemblies |
 | 4 | `host` | Disk: content-addressed blobs, atomic revision commit, journal and recovery, workspaces' storage, coordinator, compaction |
@@ -49,7 +49,7 @@ may link a discipline.
 | 7 | `beamcraft-commands` | The application layer: every modelling, project and publication command as a library (plates, members, bolts, welds, definitions, grids, assemblies, numbering, drawings, exports, workspaces, history, publication, rebase, coordinator). Kind `service`: only the apps depend on it (#208) |
 | 8 | `beamcraft-cli` (binary `beamcraft`) | Argument parsing, help and JSON rendering over `beamcraft-commands` |
 | 8 | `beamcraft-ui` (binary `beamcraft-ui`) | Native window, viewport, tools and properties panel |
-| 8 | `beamcraft-usd-worker` | Isolated process for verified store views, IFC sources and workspace publication |
+| 8 | `beamcraft-usd-worker` | Isolated process for verified model reads and writes, IFC sources and drawing exports |
 
 `geom`, `model` and `kernel` are pure: no file system, OS or runtime, and they build for WASM. The
 rest is desktop-native.

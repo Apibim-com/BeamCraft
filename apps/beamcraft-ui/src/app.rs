@@ -9864,7 +9864,6 @@ pub(crate) mod tests {
         let Some(mut app) = headless_source_at(&fixture) else {
             return;
         };
-        // The refresh of a real file: both CLI processes, the pin check between them.
         let settled = {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
