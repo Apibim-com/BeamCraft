@@ -24,7 +24,7 @@ use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use session::Refusal;
 use session::pipeline::host_uuid;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use steel::engine::command::{Quantities, QuantityStatus, origin_rectangle_contour};
 use steel::model::command::{
     CreatePlate, CreateStraightMember, MemberKind, PlateSide, SectionDepthPosition,
@@ -209,7 +209,7 @@ pub fn digest_option(text: &str) -> Result<ContentDigest, Refusal> {
         .map_err(|_| Refusal::invalid("a digest is not 64 lower-case hexadecimal characters"))
 }
 
-fn section_position(input: &SectionPosition) -> Result<SectionPlacement, Refusal> {
+pub(crate) fn section_position(input: &SectionPosition) -> Result<SectionPlacement, Refusal> {
     Ok(SectionPlacement {
         plane: SectionPlanePosition::parse(&input.plane)
             .ok_or_else(|| Refusal::invalid("section plane is left, centre or right"))?,
@@ -226,9 +226,10 @@ fn volume(quantities: &Quantities) -> Option<f64> {
     (quantities.volume_status == QuantityStatus::Current).then_some(quantities.volume_mm3)
 }
 
-fn profile(
+pub(crate) fn resolve_profile(
     store: &RevisionStore,
-    request: &NewPart,
+    root: &Path,
+    actor: Option<&str>,
     profile: &Profile,
 ) -> Result<ContentDigest, Refusal> {
     let name = match profile {
@@ -236,14 +237,12 @@ fn profile(
         Profile::Pinned(digest) => return digest_option(digest),
     };
     let resolution = resolve_for_creation(store, Namespace::Profile, name, None, || {
-        project_library_chain(&request.store, None)
+        project_library_chain(root, None)
     })?;
     match resolution {
         CreationResolution::Accepted(digest) => Ok(digest),
         CreationResolution::Lookup(Resolution::Found(found)) => {
-            pin_resolved_definition(store, &found, || {
-                request.actor.as_deref().map(host_uuid).transpose()
-            })
+            pin_resolved_definition(store, &found, || actor.map(host_uuid).transpose())
         }
         CreationResolution::Lookup(Resolution::NotFound) => Err(Refusal::new(
             ErrorCode::NotFound,
@@ -373,7 +372,12 @@ pub fn create(request: &NewPart) -> Result<CreatedPart, Refusal> {
                         name: request.name.as_deref().unwrap_or(kind.as_str()).to_owned(),
                         class: request.class,
                         axis_points_mm,
-                        profile_digest: profile(&store, request, &member.profile)?,
+                        profile_digest: resolve_profile(
+                            &store,
+                            &request.store,
+                            request.actor.as_deref(),
+                            &member.profile,
+                        )?,
                         placement: Placement {
                             orientation_xyzw: member
                                 .orientation_xyzw

@@ -67,8 +67,8 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   snapshot, not invented drawings or views. Menu → New and Open create or open another model in
   the same window; Model library (Ctrl+K) returns to the library when launched from the start
   page. Ctrl+K searches supported commands in a native dialog.
-  Plate and straight-member placement use the model worker. The remaining editing and property
-  writes still use the CLI. Ribbon tools under development stay disabled.
+  Plate and straight-member placement and the property panel use the model worker.
+  Ribbon tools under development stay disabled.
 - An orthographic elevation or section shows every level as a dashed line over the model and the
   grids, running a little past them on both sides, with its name and elevation at the right end;
   the view's grid switch shows and hides them with the grids.
@@ -118,7 +118,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   a distinct restore glyph when maximized, neutral hover feedback and a red close hover.
   The compact welcome window retains equal 28-point minimize/close buttons without maximize.
 - The property inspector pins Apply and Reset at the bottom. Apply validates and submits through
-  the existing CLI property command; Reset restores the last inspected values without writing.
+  the same property update as the CLI; Reset restores the last inspected values.
   Reload re-reads current properties. Levels are selected by name and elevation; assignment changes
   only the relationship, without moving the part. Quantities show unavailable/stale states explicitly.
   Command arguments, revision hashes and Preview/Commit steps are absent from normal object workflows.

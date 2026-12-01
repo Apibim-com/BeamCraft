@@ -19,8 +19,12 @@ use crate::edit::sequence_of;
 use crate::tools::{FormError, MAX_TEXT, ToolError, text};
 #[cfg(test)]
 use crate::tools::{decode, rejection};
+use beamcraft_commands::part_creation::Profile;
 use beamcraft_commands::part_view;
+pub use beamcraft_commands::part_view::SectionPosition;
+use beamcraft_commands::worker::{Properties as Changes, Replace, UpdatePart};
 use beamcraft_json::Json;
+use beamcraft_model::id::ElementId;
 use beamcraft_model::limits::{COORDINATE_CAP_MM, DIMENSION_CAP_MM};
 use std::path::Path;
 
@@ -85,24 +89,6 @@ pub struct Quantities {
     pub mass_status: Option<String>,
     /// The density the mass was computed with, kg/m3.
     pub density_kg_m3: Option<f64>,
-}
-
-/// A member's section position about its axis, as `inspect-elements` reports it: the tokens
-/// and millimetres of the engine's `SectionPlacement`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SectionPosition {
-    /// Across the width: `left`, `centre` or `right`.
-    pub plane: String,
-    /// Extra shift across the width, mm.
-    pub plane_offset_mm: f64,
-    /// Through the height: `front`, `centre` or `back`.
-    pub depth: String,
-    /// Extra shift through the height, mm.
-    pub depth_offset_mm: f64,
-    /// Offset of the start face along the axis, mm.
-    pub start_offset_mm: f64,
-    /// Offset of the end face along the axis, mm.
-    pub end_offset_mm: f64,
 }
 
 /// What `inspect-elements` reports about one element, read for the properties panel.
@@ -249,14 +235,7 @@ impl From<part_view::Part> for Details {
                 details.section_mm = Some(section_mm);
                 details.axis_points_mm = endpoints_mm;
                 details.roll_rad = roll_rad;
-                details.section_placement = section_placement.map(|placement| SectionPosition {
-                    plane: placement.plane,
-                    plane_offset_mm: placement.plane_offset_mm,
-                    depth: placement.depth,
-                    depth_offset_mm: placement.depth_offset_mm,
-                    start_offset_mm: placement.start_offset_mm,
-                    end_offset_mm: placement.end_offset_mm,
-                });
+                details.section_placement = section_placement;
             }
         }
         details
@@ -712,24 +691,13 @@ impl Form {
     }
 }
 
-/// One `update-element` command, ready to run: only the fields that differ from the reading.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A staged property edit containing only fields that differ from the reading.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PropertyEdit {
-    /// The arguments exactly as passed to the CLI, starting with the command name.
-    pub args: Vec<String>,
-    /// The labels of the changed properties, for the status line.
+    /// Typed model operation.
+    pub request: UpdatePart,
+    /// The labels of the changed properties for the status line.
     pub changed: Vec<&'static str>,
-}
-
-impl PropertyEdit {
-    /// The argument list, one JSON string per line (not a shell command line).
-    pub fn argument_list(&self) -> String {
-        self.args
-            .iter()
-            .map(|a| crate::json_string(a))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
 }
 
 fn refuse(field: &'static str, message: impl Into<String>) -> FormError {
@@ -739,9 +707,8 @@ fn refuse(field: &'static str, message: impl Into<String>) -> FormError {
     }
 }
 
-/// A typed decimal: trimmed, finite and within `limit` in absolute value. The text is forwarded
-/// as typed (the CLI parses it the same way).
-fn bounded(field: &'static str, typed: &str, limit: f64) -> Result<(String, f64), FormError> {
+/// A finite decimal within the product's coordinate or dimension limit.
+fn bounded(field: &'static str, typed: &str, limit: f64) -> Result<f64, FormError> {
     let typed = typed.trim();
     if typed.is_empty() || typed.len() > 32 {
         return Err(refuse(field, "enter a number"));
@@ -758,7 +725,7 @@ fn bounded(field: &'static str, typed: &str, limit: f64) -> Result<(String, f64)
             format!("\"{typed}\" is beyond the limit of {limit} mm"),
         ));
     }
-    Ok((typed.to_owned(), value))
+    Ok(value)
 }
 
 /// The properties panel's state machine: the reading, its currency, the form, and the preview,
@@ -900,39 +867,35 @@ impl Properties {
             .read
             .as_ref()
             .ok_or_else(|| refuse("Element", "the properties were not read"))?;
-        let mut args = vec![
-            "update-element".to_owned(),
-            "--store".into(),
-            store.to_string_lossy().into_owned(),
-            "--id".into(),
-            id.clone(),
-        ];
+        let id = ElementId::parse(id)
+            .map_err(|_| refuse("Selection", "The element identity is invalid."))?;
+        let mut properties = Changes::default();
         let mut changed = Vec::new();
         if self.form.level != self.baseline.level {
-            if let Some(id) = &self.form.level {
-                beamcraft_model::id::ElementId::parse(id)
-                    .map_err(|_| refuse("Level", "Choose a valid existing level."))?;
-                if !details.levels.iter().any(|(known, _, _)| known == id) {
-                    return Err(refuse(
-                        "Level",
-                        "The selected level is no longer available. Reload the properties.",
-                    ));
+            properties.level = Some(match &self.form.level {
+                Some(id) => {
+                    ElementId::parse(id)
+                        .map_err(|_| refuse("Level", "Choose a valid existing level."))?;
+                    if !details.levels.iter().any(|(known, _, _)| known == id) {
+                        return Err(refuse(
+                            "Level",
+                            "The selected level is no longer available. Reload the properties.",
+                        ));
+                    }
+                    Replace::Set(id.clone())
                 }
-            }
-            args.extend([
-                "--level".into(),
-                self.form.level.clone().unwrap_or_else(|| "none".into()),
-            ]);
+                None => Replace::Clear,
+            });
             changed.push("level");
         }
         if self.form.class != self.baseline.class {
-            let class = self
-                .form
-                .class
-                .trim()
-                .parse::<i32>()
-                .map_err(|_| refuse("Class", "enter an int32 integer"))?;
-            args.extend(["--class".into(), class.to_string()]);
+            properties.class = Some(
+                self.form
+                    .class
+                    .trim()
+                    .parse::<i32>()
+                    .map_err(|_| refuse("Class", "enter an int32 integer"))?,
+            );
             changed.push("class");
         }
         if self.form.name != self.baseline.name {
@@ -943,93 +906,85 @@ impl Properties {
             if name.chars().count() > MAX_TEXT {
                 return Err(refuse("Name", format!("at most {MAX_TEXT} characters")));
             }
-            args.extend(["--name".into(), name.to_owned()]);
+            properties.name = Some(name.to_owned());
             changed.push("name");
         }
         if self.form.material != self.baseline.material {
-            args.extend([
-                "--material-digest".into(),
-                self.form.material.clone().unwrap_or_else(|| "none".into()),
-            ]);
+            properties.material = Some(
+                self.form
+                    .material
+                    .clone()
+                    .map_or(Replace::Clear, Replace::Set),
+            );
             changed.push("material");
         }
-        if !details.is_plate() && self.form.profile != self.baseline.profile {
-            // A profile is always present on a member; clearing the choice is no edit.
-            if let Some(profile) = &self.form.profile {
-                match profile.strip_prefix(crate::tools::BY_NAME) {
-                    Some(name) => args.extend(["--profile".into(), name.to_owned()]),
-                    None => args.extend(["--profile-digest".into(), profile.clone()]),
-                }
-                changed.push("profile");
-            }
+        if !details.is_plate()
+            && self.form.profile != self.baseline.profile
+            && let Some(profile) = &self.form.profile
+        {
+            properties.profile = Some(match profile.strip_prefix(crate::tools::BY_NAME) {
+                Some(name) => Profile::Named(name.to_owned()),
+                None => Profile::Pinned(profile.clone()),
+            });
+            changed.push("profile");
         }
         if details.is_plate() && self.form.thickness != self.baseline.thickness {
-            let (typed, value) = bounded("Thickness", &self.form.thickness, DIMENSION_CAP_MM)?;
+            let value = bounded("Thickness", &self.form.thickness, DIMENSION_CAP_MM)?;
             if value <= 0.0 {
                 return Err(refuse("Thickness", "must be greater than zero"));
             }
-            args.extend(["--thickness".into(), typed]);
+            properties.thickness_mm = Some(value);
             changed.push("thickness");
         }
         if details.is_plate() && self.form.thickness_side != self.baseline.thickness_side {
-            args.extend(["--thickness-side".into(), self.form.thickness_side.clone()]);
+            properties.thickness_side = Some(self.form.thickness_side.clone());
             changed.push("thickness side");
         }
         if self.form.translation != self.baseline.translation {
+            let position = |value| bounded("Position", value, COORDINATE_CAP_MM);
             let [x, y, z] = &self.form.translation;
-            let point = [x, y, z]
-                .map(|part| bounded("Position", part, COORDINATE_CAP_MM).map(|(typed, _)| typed));
-            let [x, y, z] = point;
-            args.extend(["--translation".into(), format!("{},{},{}", x?, y?, z?)]);
+            properties.translation_mm = Some([
+                position(x.as_str())?,
+                position(y.as_str())?,
+                position(z.as_str())?,
+            ]);
             changed.push("position");
         }
         if !details.is_plate() && self.form.roll_deg != self.baseline.roll_deg {
-            let (_, degrees) = bounded("Rotation", &self.form.roll_deg, 360.0)?;
-            args.extend(["--roll".into(), show(degrees.to_radians())]);
+            let degrees = bounded("Rotation", &self.form.roll_deg, 360.0)?;
+            properties.roll_rad = Some(degrees.to_radians());
             changed.push("rotation");
         }
-        let section = |f: &Form| {
-            [
-                f.plane.clone(),
-                f.plane_offset.clone(),
-                f.depth.clone(),
-                f.depth_offset.clone(),
-                f.start_offset.clone(),
-                f.end_offset.clone(),
-            ]
-        };
-        if !details.is_plate() && section(&self.form) != section(&self.baseline) {
-            // The section flags replace the position whole, so all six are sent.
-            for (flag, label, value) in [
-                (
-                    "--section-plane-offset",
-                    "On plane offset",
-                    &self.form.plane_offset,
-                ),
-                (
-                    "--section-depth-offset",
-                    "At depth offset",
-                    &self.form.depth_offset,
-                ),
-                ("--start-offset", "Start offset", &self.form.start_offset),
-                ("--end-offset", "End offset", &self.form.end_offset),
-            ] {
-                let (typed, _) = bounded(label, value, DIMENSION_CAP_MM)?;
-                args.extend([flag.into(), typed]);
-            }
-            args.extend([
-                "--section-plane".into(),
-                self.form.plane.clone(),
-                "--section-depth".into(),
-                self.form.depth.clone(),
-            ]);
+        let section_changed = self.form.plane != self.baseline.plane
+            || self.form.plane_offset != self.baseline.plane_offset
+            || self.form.depth != self.baseline.depth
+            || self.form.depth_offset != self.baseline.depth_offset
+            || self.form.start_offset != self.baseline.start_offset
+            || self.form.end_offset != self.baseline.end_offset;
+        if !details.is_plate() && section_changed {
+            let offset = |label, value| bounded(label, value, DIMENSION_CAP_MM);
+            properties.section = Some(SectionPosition {
+                plane: self.form.plane.clone(),
+                plane_offset_mm: offset("On plane offset", &self.form.plane_offset)?,
+                depth: self.form.depth.clone(),
+                depth_offset_mm: offset("At depth offset", &self.form.depth_offset)?,
+                start_offset_mm: offset("Start offset", &self.form.start_offset)?,
+                end_offset_mm: offset("End offset", &self.form.end_offset)?,
+            });
             changed.push("position on the axis");
         }
         if changed.is_empty() {
             return Err(refuse("Properties", "nothing was changed"));
         }
-        crate::tools::push_actor(&mut args, self.actor.as_deref());
-        Ok(PropertyEdit { args, changed })
+        Ok(PropertyEdit {
+            request: UpdatePart {
+                store: store.to_path_buf(),
+                id,
+                actor: self.actor.clone(),
+                properties,
+            },
+            changed,
+        })
     }
 
     /// Stages the command for review; nothing is run or written.
@@ -1355,16 +1310,22 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_thickness_side_is_one_flag() {
+    fn a_changed_thickness_side_is_the_only_change() {
         let mut p = loaded();
         p.form.thickness_side = "bottom".into();
         let edit = p.prepare(store()).unwrap();
-        assert_eq!(edit.args.get(5..).unwrap(), ["--thickness-side", "bottom"]);
+        assert_eq!(
+            edit.request.properties,
+            Changes {
+                thickness_side: Some("bottom".into()),
+                ..Changes::default()
+            }
+        );
         assert_eq!(edit.changed, ["thickness side"]);
     }
 
     #[test]
-    fn the_command_carries_only_the_changed_fields() {
+    fn the_request_carries_only_the_changed_fields() {
         let mut p = loaded();
         assert_eq!(p.prepare(store()).unwrap_err().field, "Properties");
         p.form.name = "  Gusset  ".into();
@@ -1372,56 +1333,53 @@ mod tests {
         p.form.translation = ["100".into(), "-20.5".into(), "300".into()];
         p.form.material = None;
         let edit = p.prepare(store()).unwrap();
+        assert_eq!(edit.request.id.to_string(), ID);
+        assert_eq!(edit.request.store, store());
         assert_eq!(
-            edit.args,
-            [
-                "update-element",
-                "--store",
-                "S",
-                "--id",
-                ID,
-                "--name",
-                "Gusset",
-                "--material-digest",
-                "none",
-                "--thickness",
-                "12.5",
-                "--translation",
-                "100,-20.5,300"
-            ]
+            edit.request.properties,
+            Changes {
+                name: Some("Gusset".into()),
+                material: Some(Replace::Clear),
+                thickness_mm: Some(12.5),
+                translation_mm: Some([100.0, -20.5, 300.0]),
+                ..Changes::default()
+            }
         );
         assert_eq!(edit.changed, ["name", "material", "thickness", "position"]);
-        // One field alone.
         let mut p = loaded();
         p.form.material = Some("feedface".into());
         assert_eq!(
-            p.prepare(store()).unwrap().args.get(5..).unwrap(),
-            ["--material-digest", "feedface"]
+            p.prepare(store()).unwrap().request.properties,
+            Changes {
+                material: Some(Replace::Set("feedface".into())),
+                ..Changes::default()
+            }
         );
-        // A member takes no thickness.
         let mut m = Properties::default();
         m.load(BEAM, Ok(details(BEAM, 3, "d3")));
+        m.observe_head(Some(head(3, "d3")));
         m.form.thickness = "5".into();
         assert_eq!(m.prepare(store()).unwrap_err().field, "Properties");
     }
 
     #[test]
-    fn a_member_profile_change_is_one_flag_by_digest_or_by_name() {
+    fn a_member_profile_changes_by_pinned_digest_or_catalogue_name() {
         let mut m = Properties::default();
         m.load(BEAM, Ok(details(BEAM, 3, "d3")));
         m.observe_head(Some(head(3, "d3")));
         assert_eq!(m.form.profile.as_deref(), Some("aa11"));
         m.form.profile = Some("bb22".into());
         let edit = m.prepare(store()).unwrap();
-        assert_eq!(edit.args.get(5..).unwrap(), ["--profile-digest", "bb22"]);
+        assert_eq!(
+            edit.request.properties.profile,
+            Some(Profile::Pinned("bb22".into()))
+        );
         assert_eq!(edit.changed, ["profile"]);
-        // A choice that only the project environment has is passed by name.
         m.form.profile = Some("name:I-300x150".into());
         assert_eq!(
-            m.prepare(store()).unwrap().args.get(5..).unwrap(),
-            ["--profile", "I-300x150"]
+            m.prepare(store()).unwrap().request.properties.profile,
+            Some(Profile::Named("I-300x150".into()))
         );
-        // A plate has no profile.
         assert_eq!(loaded().form.profile, None);
     }
 
@@ -1503,7 +1461,7 @@ mod tests {
         // A different store is a different command.
         assert!(!p.can_commit(Path::new("T")));
         let edit = p.begin_commit(store()).unwrap();
-        assert!(edit.argument_list().contains("\"--name\""));
+        assert_eq!(edit.request.properties.name.as_deref(), Some("M"));
         assert!(p.busy() && p.staged().is_none());
         p.preview(store()).unwrap();
         assert!(!p.can_commit(store()), "not while busy");

@@ -365,15 +365,17 @@ pub fn select(
     Ok(Some(Selected::from_details(id, details)))
 }
 
-/// Runs a previewed property edit (`update-element`) and reads its reply.
-pub fn commit_property(
-    cli: &Path,
-    edit: &PropertyEdit,
-    stats: &Stats,
-) -> Result<Edited, ToolError> {
-    let output = run(cli, &edit.args, DEADLINE, stats)?;
-    // The reply of `update-element` is the one a move reads: outcome `element_updated`.
-    parse_edited(EditKind::Move, output.code, &output.stdout)
+/// Commits the typed changes of a property form.
+pub fn commit_property(worker: &Path, edit: PropertyEdit) -> Result<Edited, ToolError> {
+    let control = control_for(Cancellation::default())?;
+    let update = beamcraft_commands::worker::update_part_at(worker, edit.request, &control)?;
+    Ok(Edited {
+        kind: EditKind::Move,
+        element_id: Some(update.id.to_string()),
+        manifest_digest: update.revision.manifest,
+        sequence: update.revision.sequence,
+        replayed: update.replayed,
+    })
 }
 
 pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
