@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: [u8; 8] = *b"BCWORK05";
+const MAGIC: [u8; 8] = *b"BCWORK06";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
@@ -27,6 +27,11 @@ enum Request {
     },
     RefreshStore {
         store: String,
+    },
+    PartDetails {
+        store: String,
+        #[serde(with = "crate::view::identity")]
+        id: ElementId,
     },
     WorkspaceStatus(crate::workspace::Target),
     WorkspacePublish(crate::workspace::Target),
@@ -45,6 +50,7 @@ enum Reply {
     },
     StoreRefresh(Box<RefreshReply>),
     EmptyStore,
+    PartDetails(Box<crate::part_view::Part>),
     WorkspaceStatus(WorkspaceStatus),
     WorkspacePublished(WorkspacePublished),
     CreatedProject(PathBuf),
@@ -217,7 +223,14 @@ fn exchange(
     if bytes.len() > MAX_REQUEST {
         return Err(request_limit());
     }
-    let bundle_limit = max_bundle_bytes(&Limits::MAXIMA);
+    let bundle_limit = if matches!(
+        request,
+        Request::StoreView { .. } | Request::RefreshStore { .. } | Request::ForeignView { .. }
+    ) {
+        max_bundle_bytes(&Limits::MAXIMA)
+    } else {
+        0
+    };
     let response_cap = MAGIC.len() + 4 + MAX_REPLY_METADATA + bundle_limit;
     let response = if writes {
         worker::write(executable, bytes, response_cap, control)
@@ -588,6 +601,36 @@ fn build_store_refresh(store: &str) -> Result<(Reply, Vec<u8>), session::Refusal
     Ok((Reply::StoreRefresh(Box::new(reply)), bundle))
 }
 
+/// Reads the requested part from one verified revision in the model worker.
+pub fn part_details_at(
+    executable: &Path,
+    store: &str,
+    id: ElementId,
+    control: &Control,
+) -> Result<crate::part_view::Part, Failure> {
+    if store.len() > MAX_REQUEST {
+        return Err(request_limit());
+    }
+    match exchange(
+        executable,
+        Request::PartDetails {
+            store: store.to_owned(),
+            id,
+        },
+        Some(control),
+    )? {
+        (Reply::PartDetails(part), bundle) if part.id == id && bundle.is_empty() => Ok(*part),
+        _ => Err(malformed()),
+    }
+}
+
+fn build_part_details(store: &str, id: ElementId) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    steel::layer::install();
+    let inspection = crate::view::inspect_store(store)?;
+    let part = crate::part_view::read(&inspection, id)?;
+    Ok((Reply::PartDetails(Box::new(part)), Vec::new()))
+}
+
 impl ForeignView {
     /// Reopens and verifies the bundle and its association with the source facts.
     pub fn snapshot(&self, limits: &Limits) -> Result<ViewSnapshot, Failure> {
@@ -630,6 +673,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
             include_guides,
         } => build_store_view(&store, include_guides),
         Request::RefreshStore { store } => build_store_refresh(&store),
+        Request::PartDetails { store, id } => build_part_details(&store, id),
         Request::WorkspaceStatus(target) => build_workspace_status(&target),
         Request::WorkspacePublish(target) => build_workspace_publication(&target),
         Request::CreateProject(request) => create_project(&request),
