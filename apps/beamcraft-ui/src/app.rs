@@ -185,7 +185,7 @@ pub struct App {
     /// Why the last definitions refresh failed; kept apart from `tool_note` so neither hides the other.
     refresh_error: Option<String>,
     editor: Editor,
-    edit_job: Option<Receiver<Result<Edited, ToolError>>>,
+    edit_job: Option<EditJob>,
     select_job: Option<SelectJob>,
     select_epoch: Epoch,
     /// The result of the last select, edit, undo or redo.
@@ -369,6 +369,11 @@ struct SelectJob {
     /// The window re-reads the selection after an edit: the user asked for nothing, so its
     /// answer keeps the edit's outcome in the status line and shows no "Looking up…".
     refresh: bool,
+}
+
+struct EditJob {
+    rx: Receiver<Result<Edited, ToolError>>,
+    may_commit_partially: bool,
 }
 
 /// A set evaluation in flight (V17): the set it colours, its receiver and the flag that gives
@@ -2106,100 +2111,43 @@ impl App {
     /// Runs one edit command on a worker thread; the editor is already marked busy.
     fn spawn_edit(&mut self, edit: crate::edit::Edit) {
         let cli = self.source.cli.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.edit_job = Some(rx);
-        self.edit_note = None;
         let stats = Arc::clone(&self.stats);
-        let spawned = std::thread::Builder::new()
-            .name("beamcraft-edit".into())
-            .spawn(move || {
-                let _ = tx.send(command::commit_edit(&cli, &edit, &stats));
-            });
-        if spawned.is_err() {
-            self.edit_job = None;
-            self.editor.finish();
-            self.edit_note = Some(Err("the edit thread could not be started".into()));
-        }
+        self.spawn_edit_task(false, move || command::commit_edit(&cli, &edit, &stats));
     }
 
-    /// Runs the commands of a selection of several elements on a worker, one after another; the
-    /// reply arrives like any edit's.
+    /// Runs the commands of a selection of several elements in order.
     fn spawn_batch(&mut self, kind: EditKind, commands: Vec<Vec<String>>) {
         if !self.editor.begin_batch() {
             return;
         }
         let cli = self.source.cli.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.edit_job = Some(rx);
-        self.edit_note = None;
         let stats = Arc::clone(&self.stats);
+        self.spawn_edit_task(true, move || {
+            command::commit_many(&cli, kind, &commands, &stats)
+        });
+    }
+
+    fn spawn_edit_task(
+        &mut self,
+        may_commit_partially: bool,
+        task: impl FnOnce() -> Result<Edited, ToolError> + Send + 'static,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.edit_job = Some(EditJob {
+            rx,
+            may_commit_partially,
+        });
+        self.edit_note = None;
         let spawned = std::thread::Builder::new()
-            .name("beamcraft-batch".into())
+            .name("beamcraft-edit".into())
             .spawn(move || {
-                let _ = tx.send(command::commit_many(&cli, kind, &commands, &stats));
+                let _ = tx.send(task());
             });
         if spawned.is_err() {
             self.edit_job = None;
             self.editor.finish();
             self.edit_note = Some(Err("the edit thread could not be started".into()));
         }
-    }
-
-    /// Builds CLI steps to delete `ids`, automatically handling assembly rules:
-    /// - if an assembly keeps <= 1 part (e.g. deleting either part of a 2-part assembly, or
-    ///   deleting the entire assembly), dissolve it first via `explode-assembly`;
-    /// - if an assembly keeps >= 2 parts and its main part is deleted, reassign `set-main-part`
-    ///   to a remaining part first.
-    fn build_delete_commands(
-        &self,
-        ids: &[String],
-        target: crate::edit::Target<'_>,
-    ) -> Vec<Vec<String>> {
-        let mut commands = Vec::new();
-        let mut exploded_assemblies = std::collections::BTreeSet::new();
-        for asm in &self.assembly.list {
-            let touches_asm = ids.iter().any(|id| {
-                id == &asm.id
-                    || asm.main.as_deref() == Some(id.as_str())
-                    || asm.parts.iter().any(|p| p == id)
-            });
-            if !touches_asm {
-                continue;
-            }
-            let remaining: Vec<&String> = asm
-                .parts
-                .iter()
-                .filter(|p| !ids.iter().any(|id| id == *p))
-                .collect();
-            if ids.iter().any(|id| id == &asm.id) || remaining.len() <= 1 {
-                if let Ok(args) = assembly_panel::explode_args(
-                    target.store,
-                    self.source.actor.as_deref(),
-                    &asm.id,
-                ) {
-                    commands.push(args);
-                    exploded_assemblies.insert(asm.id.clone());
-                }
-            } else if let Some(main_id) = asm.main.as_deref()
-                && ids.iter().any(|id| id == main_id)
-                && let Some(next_main) = remaining.first()
-                && let Ok(args) = assembly_panel::set_main_args(
-                    target.store,
-                    self.source.actor.as_deref(),
-                    &asm.id,
-                    next_main,
-                )
-            {
-                commands.push(args);
-            }
-        }
-        for id in ids {
-            if exploded_assemblies.contains(id) {
-                continue;
-            }
-            commands.push(self.editor.delete_args(id.clone(), target));
-        }
-        commands
     }
 
     /// Delete the current grid, part, or assembly unit using the same engine commands as the CLI.
@@ -2221,16 +2169,32 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        let target = crate::edit::Target {
-            store: &self.source.store,
-            workspace: self.source.workspace.as_deref(),
+        let parsed = ids
+            .iter()
+            .map(|id| ElementId::parse(id))
+            .collect::<Result<Vec<_>, _>>();
+        let ids = match parsed {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.edit_note = Some(Err(error.to_string()));
+                return;
+            }
         };
-        let commands = self.build_delete_commands(&ids, target);
-        if commands.len() == 1 && ids.len() == 1 && self.editor.selected().is_some() {
-            self.start_edit(Some(EditKind::Delete));
-        } else if !commands.is_empty() {
-            self.spawn_batch(EditKind::Delete, commands);
+        if !self.editor.begin_batch() {
+            return;
         }
+        let request = beamcraft_commands::worker::DeleteSelection {
+            store: self.source.store.clone(),
+            actor: self.source.actor.clone(),
+            ids,
+        };
+        self.spawn_edit_task(true, move || {
+            let worker = command::model_worker()?;
+            let control = command::control_for(Cancellation::default())?;
+            let change =
+                beamcraft_commands::worker::delete_selection_at(&worker, request, &control)?;
+            Ok(Edited::from_change(EditKind::Delete, change))
+        });
     }
 
     /// Arms a copy or move by two points for the selection.
@@ -2443,14 +2407,15 @@ impl App {
     }
 
     fn poll_edit(&mut self) {
-        let Some(rx) = &self.edit_job else { return };
-        let result = match rx.try_recv() {
+        let Some(job) = &self.edit_job else { return };
+        let may_commit_partially = job.may_commit_partially;
+        let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
-                message: "the edit thread ended without a result".into(),
-            }),
+            Err(TryRecvError::Disconnected) => Err(ToolError::local(
+                "OUTCOME_UNKNOWN",
+                "the edit thread ended without a result",
+            )),
         };
         self.edit_job = None;
         self.editor.finish();
@@ -2490,7 +2455,7 @@ impl App {
                     self.grid_note = Some(Err(e.to_string()));
                     self.editor.deselect();
                 }
-                if e.code == "OUTCOME_UNKNOWN" {
+                if may_commit_partially || e.code == "OUTCOME_UNKNOWN" {
                     self.invalidate_select();
                     self.reload();
                     self.refresh_selection();
@@ -13529,60 +13494,6 @@ mod navigation_tests {
             PointText([0.0, 0.0, -0.06]).to_string(),
             "(0.0, 0.0, -0.1) mm"
         );
-    }
-
-    #[test]
-    fn deleting_assembly_parts_dissolves_two_part_or_reassigns_main_of_three_part() {
-        let Some(mut app) = headless() else { return };
-        let target = crate::edit::Target {
-            store: &app.source.store,
-            workspace: None,
-        };
-        app.assembly.list = vec![
-            super::assembly_panel::AssemblyRow {
-                id: "asm-2".into(),
-                name: "Two".into(),
-                parent: None,
-                main: Some("p1".into()),
-                parts: vec!["p1".into(), "p2".into()],
-            },
-            super::assembly_panel::AssemblyRow {
-                id: "asm-3".into(),
-                name: "Three".into(),
-                parent: None,
-                main: Some("q1".into()),
-                parts: vec!["q1".into(), "q2".into(), "q3".into()],
-            },
-        ];
-
-        // 2-part assembly: deleting either part dissolves the assembly first.
-        let cmds_two = app.build_delete_commands(&["p1".into()], target);
-        assert_eq!(cmds_two.len(), 2);
-        assert_eq!(cmds_two[0][0], "explode-assembly");
-        assert_eq!(cmds_two[0][4], "asm-2");
-        assert_eq!(cmds_two[1][0], "delete-element");
-        assert_eq!(cmds_two[1][4], "p1");
-
-        // 3-part assembly: deleting main part reassigns main part to q2, then deletes q1.
-        let cmds_three_main = app.build_delete_commands(&["q1".into()], target);
-        assert_eq!(cmds_three_main.len(), 2);
-        assert_eq!(cmds_three_main[0][0], "set-main-part");
-        assert!(cmds_three_main[0].contains(&"q2".to_owned()));
-        assert_eq!(cmds_three_main[1][0], "delete-element");
-        assert_eq!(cmds_three_main[1][4], "q1");
-
-        // 3-part assembly: deleting secondary part keeps the assembly and main part.
-        let cmds_three_sec = app.build_delete_commands(&["q3".into()], target);
-        assert_eq!(cmds_three_sec.len(), 1);
-        assert_eq!(cmds_three_sec[0][0], "delete-element");
-        assert_eq!(cmds_three_sec[0][4], "q3");
-
-        // Whole-assembly deletion (e.g. from Assemblies selection mode): explodes then deletes all.
-        let cmds_whole =
-            app.build_delete_commands(&["q1".into(), "q2".into(), "q3".into()], target);
-        assert_eq!(cmds_whole[0][0], "explode-assembly");
-        assert_eq!(cmds_whole[0][4], "asm-3");
-        assert_eq!(cmds_whole.len(), 4);
     }
 
     #[test]

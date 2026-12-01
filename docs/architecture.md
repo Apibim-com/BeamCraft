@@ -268,6 +268,10 @@ Colour sets, view overrides and styled screenshots evaluate their saved rules in
 through the same query as `query-elements`. The displayed revision pins each evaluation.
 When a view changes revision or discards its filters, the host cancels the old read.
 
+The assembly bench reads and writes the verified hierarchy through the worker. Deleting a
+selection plans assembly adjustments from the current head before removing its elements.
+Each accepted adjustment or removal keeps its own revision for undo.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on
