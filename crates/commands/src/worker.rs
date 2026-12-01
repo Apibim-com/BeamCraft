@@ -22,6 +22,7 @@ mod assembly;
 mod bolt;
 mod contour;
 mod definition;
+mod drawing;
 mod element;
 mod fabrication;
 mod filters;
@@ -42,6 +43,10 @@ pub use bolt::{
 };
 pub use contour::{EditContour, edit_contour_at};
 pub use definition::{NewProfile, define_profile_at};
+pub use drawing::{
+    DrawingChange, DrawingExport, DrawingHead, DrawingVersion, EditDrawing, Paper, PaperView,
+    drawing_at, drawing_versions_at, edit_drawing_at, export_drawing_at,
+};
 pub use element::{
     ChangedElement, CopyPart, DeleteElement, DeleteSelection, copy_part_at, delete_element_at,
     delete_selection_at,
@@ -68,7 +73,7 @@ pub use reference::{
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK24";
+const MAGIC: [u8; 8] = *b"BCWORK25";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -134,6 +139,15 @@ enum Request {
         store: PathBuf,
     },
     EditBoltGroup(Box<EditBoltGroup>),
+    InspectDrawing {
+        directory: PathBuf,
+        model_store: Option<PathBuf>,
+    },
+    DrawingVersions {
+        directory: PathBuf,
+    },
+    EditDrawing(EditDrawing),
+    ExportDrawing(DrawingExport),
     MatchFilter {
         store: String,
         rule: String,
@@ -199,6 +213,9 @@ enum Reply {
     PinnedFastener(Box<crate::bolt::PinnedFastener>),
     BoltGroups(Vec<crate::bolt::BoltGroupView>),
     BoltGroupChanged(ChangedElement),
+    DrawingHead(Box<DrawingHead>),
+    DrawingVersions(Vec<DrawingVersion>),
+    DrawingExported(usize),
     LevelEdited {
         moved: usize,
     },
@@ -406,6 +423,8 @@ fn exchange(
             | Request::ApproveNumbering(_)
             | Request::DefineProfile(_)
             | Request::EditBoltGroup(_)
+            | Request::EditDrawing(_)
+            | Request::ExportDrawing(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -916,6 +935,13 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::LibraryFastener(query) => bolt::read_fastener(&query),
         Request::ListBoltGroups { store } => bolt::list_groups(&store),
         Request::EditBoltGroup(request) => bolt::commit(*request),
+        Request::InspectDrawing {
+            directory,
+            model_store,
+        } => drawing::inspect(&directory, model_store.as_deref()),
+        Request::DrawingVersions { directory } => drawing::versions(&directory),
+        Request::EditDrawing(request) => drawing::commit(request),
+        Request::ExportDrawing(request) => drawing::export(&request),
         Request::MatchFilter {
             store,
             rule,
