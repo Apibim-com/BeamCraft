@@ -13833,53 +13833,30 @@ mod navigation_tests {
 
     #[test]
     fn profile_catalogue_defines_reads_metadata_and_selects_profile() {
-        let Some(mut app) = headless() else { return };
-        let cli = super::tests::workspace_cli();
-        if !cli.is_file() {
-            return;
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("bc-profcat-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let mut app = headless().expect("a graphics adapter is required");
+        let root = app.source.config_dir.clone().unwrap();
         let store = root.join("model");
-        let run = |args: &[String]| {
-            let output = std::process::Command::new(&cli)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            output.stdout
-        };
-        run(&[
-            "create-project".into(),
-            "--parent".into(),
-            root.to_str().unwrap().into(),
-            "--name".into(),
-            "model".into(),
-        ]);
-
-        let args = super::profile_catalog::build_define_profile_args(
-            &store,
-            super::profile_catalog::CreatorFamily::IShape,
-            &super::profile_catalog::CreatorFamily::IShape.defaults(),
-        )
-        .unwrap();
-        let defined_out = run(&args);
-        let digest = super::profile_catalog::parse_defined_digest(&defined_out).unwrap();
-
-        let defs_out = run(&[
-            "definitions".into(),
-            "--store".into(),
-            store.to_str().unwrap().into(),
-        ]);
-        let defs = crate::tools::parse_definitions(Some(0), &defs_out).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        app.source.store = store;
+        assert!(!app.source.cli.exists());
+        app.reload_job = None;
+        app.start_define_profile();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while (app.profile_catalog.running() || app.reload_job.is_some())
+            && std::time::Instant::now() < deadline
+        {
+            app.poll_profile_catalog();
+            app.poll_reload();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.profile_catalog.running() && app.reload_job.is_none());
+        let digest = app
+            .tools
+            .member
+            .profile
+            .clone()
+            .expect("the profile should be selected");
+        let defs = &app.tools.definitions;
         let meta = defs
             .profile_meta
             .get(&digest)
@@ -13893,7 +13870,6 @@ mod navigation_tests {
                 .any(|(k, v)| k == "h" && (*v - 300.0).abs() < 1e-6)
         );
 
-        app.tools.apply_definitions(Ok(defs));
         app.open_profile_catalog(super::profile_catalog::ProfileTarget::MemberTool);
         assert!(app.profile_catalog.open);
         app.apply_profile_selection(digest.clone());

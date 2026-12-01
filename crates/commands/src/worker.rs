@@ -20,6 +20,8 @@ mod annotation;
 mod array;
 mod assembly;
 mod contour;
+mod definition;
+mod digest;
 mod element;
 mod fabrication;
 mod filters;
@@ -35,6 +37,7 @@ pub use annotation::{annotations_at, create_annotation_at};
 pub use array::{ArrayParts, array_parts_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
 pub use contour::{EditContour, edit_contour_at};
+pub use definition::{NewProfile, define_profile_at};
 pub use element::{
     ChangedElement, CopyPart, DeleteElement, DeleteSelection, copy_part_at, delete_element_at,
     delete_selection_at,
@@ -61,7 +64,7 @@ pub use reference::{
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK22";
+const MAGIC: [u8; 8] = *b"BCWORK23";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -118,6 +121,7 @@ enum Request {
         settings: beamcraft_engine::numbering::Settings,
     },
     ApproveNumbering(NumberingApproval),
+    DefineProfile(NewProfile),
     MatchFilter {
         store: String,
         rule: String,
@@ -178,6 +182,7 @@ enum Reply {
     References(Vec<crate::reference::Summary>),
     NumberingPreview(NumberingPreview),
     NumberingApproved(ApprovalCounts),
+    DefinedProfile(#[serde(with = "digest")] beamcraft_model::digest::ContentDigest),
     LevelEdited {
         moved: usize,
     },
@@ -383,6 +388,7 @@ fn exchange(
             | Request::EditGrid(_)
             | Request::EditReference(_)
             | Request::ApproveNumbering(_)
+            | Request::DefineProfile(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -888,6 +894,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::ListReferences { store } => reference::list(&store),
         Request::PreviewNumbering { store, settings } => numbering::preview(&store, &settings),
         Request::ApproveNumbering(request) => numbering::approve(&request),
+        Request::DefineProfile(request) => definition::commit(request),
         Request::MatchFilter {
             store,
             rule,

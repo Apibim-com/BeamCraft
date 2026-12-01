@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-use super::{Failure, Reply, Request, exchange, malformed, unknown_outcome};
+use super::{Failure, Reply, Request, digest, exchange, malformed, unknown_outcome};
 use crate::numbering::{DEFAULT_PAGE_SIZE, DISPLAYED_MEMBERS, numbering_preview};
 use crate::numbering_approval::approve_numbering;
 use beamcraft_engine::numbering::{GroupKind, PartKind, Series, Settings, Status};
@@ -74,19 +74,6 @@ enum CurrencyWire {
     NotApproved,
     Current,
     Stale,
-}
-
-mod digest {
-    use beamcraft_model::digest::ContentDigest;
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub(super) fn serialize<S: Serializer>(value: &ContentDigest, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(value)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ContentDigest, D::Error> {
-        String::deserialize(d)?.parse().map_err(D::Error::custom)
-    }
 }
 
 /// The portion of a proposed group presented in the preview table.
