@@ -808,19 +808,6 @@ impl Editor {
         true
     }
 
-    /// `delete-element` for `id`.
-    pub fn delete_args(&self, id: String, target: Target<'_>) -> Vec<String> {
-        let mut args = vec![
-            "delete-element".to_owned(),
-            "--store".into(),
-            target.store.to_string_lossy().into_owned(),
-            "--id".into(),
-            id,
-        ];
-        crate::tools::push_actor(&mut args, self.actor.as_deref());
-        args
-    }
-
     /// The move or copy of `id` by two points.
     pub fn two_point_args(
         &self,
@@ -1049,6 +1036,21 @@ pub struct Edited {
     pub sequence: u64,
     /// True when the CLI answered an already applied operation again.
     pub replayed: bool,
+}
+
+impl Edited {
+    pub(crate) fn from_change(
+        kind: EditKind,
+        change: beamcraft_commands::worker::ChangedElement,
+    ) -> Self {
+        Self {
+            kind,
+            element_id: Some(change.id.to_string()),
+            manifest_digest: change.revision.manifest,
+            sequence: change.revision.sequence,
+            replayed: change.replayed,
+        }
+    }
 }
 
 pub(crate) fn sequence_of(revision: &Json) -> Option<u64> {

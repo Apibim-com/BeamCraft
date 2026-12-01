@@ -201,4 +201,43 @@ pub(crate) mod identity {
         let id = String::deserialize(deserializer)?;
         ElementId::parse(&id).map_err(|_| D::Error::custom("invalid element identity"))
     }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(transparent)]
+    struct Wire(#[serde(with = "crate::view::identity")] ElementId);
+
+    pub mod optional {
+        use super::{Deserialize, Deserializer, ElementId, Serializer, Wire};
+        use serde::Serialize;
+
+        pub fn serialize<S: Serializer>(
+            id: &Option<ElementId>,
+            writer: S,
+        ) -> Result<S::Ok, S::Error> {
+            id.map(Wire).serialize(writer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            reader: D,
+        ) -> Result<Option<ElementId>, D::Error> {
+            Ok(Option::<Wire>::deserialize(reader)?.map(|id| id.0))
+        }
+    }
+
+    pub mod list {
+        use super::{Deserialize, Deserializer, ElementId, Serializer, Wire};
+
+        pub fn serialize<S: Serializer>(ids: &[ElementId], writer: S) -> Result<S::Ok, S::Error> {
+            writer.collect_seq(ids.iter().copied().map(Wire))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            reader: D,
+        ) -> Result<Vec<ElementId>, D::Error> {
+            Ok(Vec::<Wire>::deserialize(reader)?
+                .into_iter()
+                .map(|id| id.0)
+                .collect())
+        }
+    }
 }
