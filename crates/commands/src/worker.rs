@@ -26,6 +26,7 @@ mod history;
 mod ifc_export;
 mod level;
 mod update;
+mod weld;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use array::{ArrayParts, array_parts_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
@@ -43,8 +44,9 @@ pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
+pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK17";
+const MAGIC: [u8; 8] = *b"BCWORK18";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -79,6 +81,7 @@ enum Request {
     DeleteSelection(DeleteSelection),
     CopyPart(CopyPart),
     ArrayParts(ArrayParts),
+    CreateWeld(NewWeld),
     StepHistory(HistoryStep),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
@@ -123,6 +126,7 @@ enum Reply {
     WorkspacePublished(WorkspacePublished),
     CreatedProject(PathBuf),
     CreatedPart(crate::part_creation::CreatedPart),
+    WeldCreated(ChangedElement),
     Annotations(crate::annotation::View),
     CreatedAnnotation,
     DeletedElement(ChangedElement),
@@ -312,6 +316,7 @@ fn exchange(
             | Request::DeleteSelection(_)
             | Request::CopyPart(_)
             | Request::ArrayParts(_)
+            | Request::CreateWeld(_)
             | Request::StepHistory(_)
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
@@ -810,6 +815,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::DeleteSelection(request) => element::delete_selection(&request),
         Request::CopyPart(request) => element::copy_part(&request),
         Request::ArrayParts(request) => array::commit(request),
+        Request::CreateWeld(request) => weld::commit(request),
         Request::StepHistory(request) => history::run(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
