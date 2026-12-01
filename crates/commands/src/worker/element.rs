@@ -16,12 +16,12 @@ use session::{Refusal, pipeline::host_uuid};
 use std::path::{Path, PathBuf};
 use steel::model::command::CopyElement;
 
-pub(super) fn mutation_context(actor: Option<&str>) -> Result<crate::level::LevelContext, Refusal> {
+pub(super) fn mutation_context(actor: Option<&str>) -> Result<crate::CommandContext, Refusal> {
     let actor = match actor {
         Some(actor) => host_uuid(actor)?,
         None => host_uuid(&fresh_id()?.to_string())?,
     };
-    Ok(crate::level::LevelContext {
+    Ok(crate::CommandContext {
         op_id: OpId::from_uuid(fresh_id()?),
         revision_id: RevisionId::from_uuid(fresh_id()?),
         actor,
