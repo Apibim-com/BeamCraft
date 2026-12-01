@@ -664,6 +664,119 @@ fn undo_and_redo_run_in_a_workspace_and_never_touch_the_published_store() {
 }
 
 #[test]
+fn arrays_match_the_cli_and_refuse_oversized_counts_with_only_the_worker_installed() {
+    use beamcraft_commands::worker::{ArrayParts, array_parts_at};
+    use beamcraft_host::control::Control;
+    use beamcraft_model::{ErrorCode, id::ElementId};
+    use steel::model::command::ArrayStep;
+
+    let Some(cli) = cli() else { return };
+    let stores = Stores::new();
+    let native = stores.ui();
+    let hand = stores.hand();
+    two_plates(&cli, &native);
+    two_plates(&cli, &hand);
+    let installed = support::worker_for(&cli);
+    let worker = stores.root.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &worker).unwrap();
+    assert!(!stores.root.join(cli.file_name().unwrap()).exists());
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let source = ElementId::parse(B).unwrap();
+    let create = |step, count| ArrayParts {
+        store: native.clone(),
+        actor: None,
+        source,
+        name: None,
+        step,
+        count,
+    };
+    let linear = ArrayStep::Linear {
+        direction: [0.0, 1.0, 0.0],
+        spacing_mm: 750.0,
+    };
+    assert_eq!(
+        array_parts_at(&worker, create(linear, 2), &control).unwrap(),
+        2
+    );
+    ok(
+        &cli,
+        &[
+            "array-linear",
+            "--store",
+            s(&hand),
+            "--id",
+            B,
+            "--count",
+            "2",
+            "--direction",
+            "0,1,0",
+            "--spacing",
+            "750",
+        ],
+    );
+    let polar = ArrayStep::Polar {
+        point_mm: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        angle_rad: 0.25,
+    };
+    assert_eq!(
+        array_parts_at(&worker, create(polar, 2), &control).unwrap(),
+        2
+    );
+    ok(
+        &cli,
+        &[
+            "array-polar",
+            "--store",
+            s(&hand),
+            "--id",
+            B,
+            "--count",
+            "2",
+            "--point",
+            "0,0,0",
+            "--axis",
+            "0,0,1",
+            "--angle",
+            "0.25",
+        ],
+    );
+    let placements = |store| {
+        let mut rows: Vec<_> = state(&cli, store)
+            .into_iter()
+            .map(|(_, translation, mesh, bounds)| (translation, mesh, bounds))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(placements(&native), placements(&hand));
+
+    let revision = head(&cli, &native);
+    let large = usize::MAX.to_string();
+    let (exit, refused) = by_hand(
+        &cli,
+        &[
+            "array-linear",
+            "--store",
+            s(&native),
+            "--id",
+            B,
+            "--count",
+            &large,
+            "--direction",
+            "0,1,0",
+            "--spacing",
+            "750",
+        ],
+    );
+    let error = array_parts_at(&worker, create(linear, usize::MAX), &control).unwrap_err();
+    assert_eq!(exit, 2);
+    assert_eq!(error.code, ErrorCode::LimitExceeded);
+    assert_eq!(text(&refused, &["code"]), error.code.as_str());
+    assert_eq!(head(&cli, &native), revision);
+}
+
+#[test]
 fn the_window_binary_refuses_a_store_and_a_workspace_together() {
     let ui = env!("CARGO_BIN_EXE_beamcraft-ui");
     // Both a store and a workspace is a usage error (the workspace is the store).

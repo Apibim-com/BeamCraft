@@ -6,7 +6,7 @@
 //! commands; exit 0 success, 2 rejection, 3 backend unavailable, 4 outcome unknown).
 
 use crate::report::report_with;
-use beamcraft_commands::array::{ArrayRequest, array_elements};
+use beamcraft_commands::array::{ArrayRequest, array_elements, array_ids};
 use beamcraft_commands::bend::{BendRequest, bend_plate_record};
 use beamcraft_commands::copy::{CopyRequest, PartRecord, copy_element, copy_instance};
 use beamcraft_commands::cut::{
@@ -2907,34 +2907,15 @@ fn array_command(store: &RevisionStore, options: &BTreeMap<&str, &str>, polar: b
     if count == 0 {
         return Err(invalid("count must be at least one"));
     }
-    let mut new_ids = Vec::new();
-    for index in 0..count {
-        new_ids.push(ElementId::from_uuid(crate::command_context::default_id(
+    let new_ids = array_ids(count, |index| {
+        crate::command_context::default_id(
             options.get("--op-id").copied(),
             &format!("new_id/{index}"),
             &mut fresh,
-        )?));
-    }
-    let op_id = match given("--op-id") {
-        Some(text) => OpId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => OpId::from_uuid(fresh()?),
-    };
-    let revision_id = match given("--revision-id") {
-        Some(text) => RevisionId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => RevisionId::from_uuid(fresh()?),
-    };
-    let actor = match given("--actor-id") {
-        Some(text) => Uuid7::parse(text).map_err(Refusal::from)?,
-        None => Uuid7::parse(&fresh()?.to_string()).map_err(Refusal::from)?,
-    };
-    let project = match given("--project-id") {
-        Some(text) => ProjectId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => ProjectId::from_uuid(fresh()?),
-    };
-    let workspace = match given("--workspace-id") {
-        Some(text) => WorkspaceId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => WorkspaceId::from_uuid(fresh()?),
-    };
+        )
+        .map(ElementId::from_uuid)
+    })?;
+    let context = crate::command_context::parse(options, &mut fresh)?;
     let step = if polar {
         ArrayStep::Polar {
             point_mm: translation(given("--point").ok_or_else(|| invalid("--point is required"))?)?,
@@ -2952,11 +2933,11 @@ fn array_command(store: &RevisionStore, options: &BTreeMap<&str, &str>, polar: b
     let arrayed = array_elements(
         store,
         &ArrayRequest {
-            op_id,
-            revision_id,
-            actor,
-            project,
-            workspace,
+            op_id: context.op_id,
+            revision_id: context.revision_id,
+            actor: context.actor,
+            project: context.project,
+            workspace: context.workspace,
             command: ArrayElements {
                 source_id,
                 name: given("--name").map(str::to_owned),
@@ -2983,7 +2964,7 @@ fn array_command(store: &RevisionStore, options: &BTreeMap<&str, &str>, polar: b
                 "element_arrayed"
             }),
         ),
-        ("op_id", Json::text(op_id.to_string())),
+        ("op_id", Json::text(context.op_id.to_string())),
         ("source_id", Json::text(source_id.to_string())),
         (
             "changed_layers",
