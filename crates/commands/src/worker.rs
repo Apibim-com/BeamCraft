@@ -20,6 +20,7 @@ mod array;
 mod assembly;
 mod contour;
 mod element;
+mod fabrication;
 mod filters;
 mod grid;
 mod history;
@@ -35,6 +36,9 @@ pub use element::{
     ChangedElement, CopyPart, DeleteElement, DeleteSelection, copy_part_at, delete_element_at,
     delete_selection_at,
 };
+pub use fabrication::{
+    CuttingPlane, FabricatePart, FabricationEdit, HoleInput, PartFabrication, fabricate_part_at,
+};
 pub use filters::matching_elements_at;
 pub use grid::{
     DrawnEdit, DrawnLine, EditGrid, GridOperation, GridPatch, NewGrid, NewGridFamily,
@@ -46,7 +50,7 @@ pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK18";
+const MAGIC: [u8; 8] = *b"BCWORK19";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -82,6 +86,7 @@ enum Request {
     CopyPart(CopyPart),
     ArrayParts(ArrayParts),
     CreateWeld(NewWeld),
+    FabricatePart(Box<FabricatePart>),
     StepHistory(HistoryStep),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
@@ -127,6 +132,7 @@ enum Reply {
     CreatedProject(PathBuf),
     CreatedPart(crate::part_creation::CreatedPart),
     WeldCreated(ChangedElement),
+    PartFabricated(ChangedElement),
     Annotations(crate::annotation::View),
     CreatedAnnotation,
     DeletedElement(ChangedElement),
@@ -317,6 +323,7 @@ fn exchange(
             | Request::CopyPart(_)
             | Request::ArrayParts(_)
             | Request::CreateWeld(_)
+            | Request::FabricatePart(_)
             | Request::StepHistory(_)
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
@@ -816,6 +823,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::CopyPart(request) => element::copy_part(&request),
         Request::ArrayParts(request) => array::commit(request),
         Request::CreateWeld(request) => weld::commit(request),
+        Request::FabricatePart(request) => fabrication::commit(*request),
         Request::StepHistory(request) => history::run(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
