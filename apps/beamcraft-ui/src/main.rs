@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! `beamcraft-ui [--cli PATH] [--config-dir DIR]` opens the model library. Its sidebar
+//! `beamcraft-ui [--config-dir DIR]` opens the model library. Its sidebar
 //! contains the local account and environment settings. The chosen model opens in the same
 //! window (see `beamcraft_ui::start`).
-//! `beamcraft-ui --store ROOT [--cli PATH]` opens the window on the published revision;
+//! `beamcraft-ui --store ROOT` opens the window on the published revision;
 //! `--actor-id UUID` records that author on its edits.
-//! `beamcraft-ui --workspace DIR [--cli PATH]` opens it on a personal workspace (a store made by
+//! `beamcraft-ui --workspace DIR` opens it on a personal workspace (a store made by
 //! `beamcraft create-workspace`), which also enables undo and redo. Adding `--published ROOT`
 //! (the store the workspace was forked from) enables Publish (`beamcraft publish-workspace`).
 //! `beamcraft-ui --source FILE` opens the window on a received IFC file, read-only: the same
 //! display bundle `screenshot-view --source` renders (issue 605), shown like a store's head —
 //! orbit, fit, pick — with the picked body's IFC facts in the properties panel and nothing
 //! written anywhere; `--source FILE --screenshot FILE` renders one headless frame instead.
-//! `beamcraft-ui --store ROOT --metrics FRAMES [--width W] [--height H] [--cli PATH]` renders the
+//! `beamcraft-ui --store ROOT --metrics FRAMES [--width W] [--height H]` renders the
 //! same snapshot offscreen, headless, and prints baseline GPU metrics as one JSON object.
 //! `beamcraft-ui --synthetic COUNT --metrics FRAMES [--width W] [--height H]` measures the engine
 //! snapshot of COUNT synthetic kernel plates instead of a store (labelled `synthetic` in the
 //! output); it exists for scale baselines a store cannot reach yet.
 //! `beamcraft-ui --store ROOT --screenshot FILE [--width W] [--height H] [--yaw RAD]
 //! [--pitch RAD] [--projection perspective|ortho] [--zoom EXP] [--pan MM,MM]
-//! [--colour-set TEXT] [--background light|dark] [--grids true|false] [--cli PATH]` renders the
+//! [--colour-set TEXT] [--background light|dark] [--grids true|false]` renders the
 //! store's published head once offscreen with the camera fitted over the whole scene and its
 //! project grids, paints the grid lines and labels like the window (issue 543; `--grids false`
 //! leaves them out), and writes
@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 fn usage() -> Error {
     Error::Input(
-        "usage: beamcraft-ui [--cli PATH] [--config-dir DIR] [--samples 1|4] (start page) | beamcraft-ui (--store ROOT | --workspace DIR [--published ROOT] | --source FILE [--screenshot FILE]) [--actor-id UUID] [--cli PATH] [--config-dir DIR] [--samples 1|4] [--metrics FRAMES [--width W] [--height H] | --screenshot FILE [--width W] [--height H] [--yaw RAD] [--pitch RAD] [--projection perspective|ortho] [--zoom EXP] [--pan MM,MM] [--colour-set TEXT] [--background light|dark] [--grids true|false] | --window-shot FILE.png | --perf-run PLAN] | --self-test FILE.json | --synthetic COUNT --metrics FRAMES [--samples 1|4]",
+        "usage: beamcraft-ui [--config-dir DIR] [--samples 1|4] (start page) | beamcraft-ui (--store ROOT | --workspace DIR [--published ROOT] | --source FILE [--screenshot FILE]) [--actor-id UUID] [--config-dir DIR] [--samples 1|4] [--metrics FRAMES [--width W] [--height H] | --screenshot FILE [--width W] [--height H] [--yaw RAD] [--pitch RAD] [--projection perspective|ortho] [--zoom EXP] [--pan MM,MM] [--colour-set TEXT] [--background light|dark] [--grids true|false] | --window-shot FILE.png | --perf-run PLAN] | --self-test FILE.json | --synthetic COUNT --metrics FRAMES [--samples 1|4]",
     )
 }
 
@@ -80,7 +80,6 @@ fn options() -> Result<BTreeMap<String, String>, Error> {
                 | "--source"
                 | "--workspace"
                 | "--published"
-                | "--cli"
                 | "--metrics"
                 | "--width"
                 | "--height"
@@ -208,10 +207,6 @@ fn run() -> Result<Option<(String, u8)>, Error> {
     {
         return Err(usage());
     }
-    let cli = || match map.get("--cli") {
-        Some(path) => Ok(PathBuf::from(path)),
-        None => source::default_cli(),
-    };
     let config_dir = map.get("--config-dir").map(PathBuf::from);
     let store = match (map.get("--store"), &workspace, &ifc_source) {
         (Some(store), None, _) => Some(PathBuf::from(store)),
@@ -227,12 +222,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
                 && !map.contains_key("--screenshot")
                 && !map.contains_key("--actor-id") =>
         {
-            start_page(
-                cli()?,
-                map.get("--config-dir").map(PathBuf::from),
-                samples,
-                stats,
-            )?;
+            start_page(config_dir, samples, stats)?;
             return shot_reply();
         }
         _ => return Err(usage()),
@@ -467,7 +457,6 @@ fn run() -> Result<Option<(String, u8)>, Error> {
         // file: the file rides `ifc_source` and `store` keeps its path unused, because the
         // window of a source file writes nowhere and reads nothing through the store.
         store: store.ok_or_else(usage)?,
-        cli: cli()?,
         workspace,
         published,
         ifc_source,
@@ -498,7 +487,6 @@ fn run() -> Result<Option<(String, u8)>, Error> {
 
 /// The window opened without a model: the start page, then the model chosen on it.
 fn start_page(
-    cli: PathBuf,
     config_dir: Option<PathBuf>,
     samples: Option<u32>,
     stats: Arc<Stats>,
@@ -507,7 +495,7 @@ fn start_page(
         egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([1100.0, 680.0]),
-        Box::new(move |cc| Ok(Box::new(Shell::new(cc, cli, config_dir, samples, stats)))),
+        Box::new(move |cc| Ok(Box::new(Shell::new(cc, config_dir, samples, stats)))),
     )?;
     Ok(None)
 }

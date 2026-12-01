@@ -65,8 +65,6 @@ pub struct Source {
     /// The received IFC file the window shows instead of a store (`--source`): one read-only
     /// display bundle, nothing written anywhere (issue 614).
     pub ifc_source: Option<PathBuf>,
-    /// The `beamcraft` CLI that exports the snapshot.
-    pub cli: PathBuf,
     /// The personal workspace directory when the window was opened on one (`--workspace`): it is
     /// then also `store`, and undo and redo act on it.
     pub workspace: Option<PathBuf>,
@@ -75,8 +73,7 @@ pub struct Source {
     /// The viewport's MSAA sample count, 1 or 4; `None` is the adapter's default
     /// ([`crate::render::samples_for`]).
     pub samples: Option<u32>,
-    /// The author identity (UUIDv7) recorded as the actor of the window's edits; `None` lets the
-    /// CLI make one per command.
+    /// The author identity recorded with edits. The worker supplies one when omitted.
     pub actor: Option<String>,
     /// The environment chosen at start, shown in the header.
     pub environment: Option<String>,
@@ -1401,7 +1398,7 @@ impl App {
         self.menu_open = false;
     }
 
-    /// The source of the model `open_request` asks for: this window's CLI, samples, author,
+    /// The source of the model `open_request` asks for: this window's samples, author,
     /// environment and configuration, on a store opened from the library (no workspace, no
     /// publish target, as the start page opens one). Takes the request, except while a command
     /// of this window runs: the request then waits, so no command result is dropped with it.
@@ -1414,7 +1411,6 @@ impl App {
             return Some(Source {
                 store: file.clone(),
                 ifc_source: Some(file),
-                cli: self.source.cli.clone(),
                 workspace: None,
                 published: None,
                 samples: self.source.samples,
@@ -1428,7 +1424,6 @@ impl App {
         Some(Source {
             store,
             ifc_source: None,
-            cli: self.source.cli.clone(),
             workspace: None,
             published: None,
             samples: self.source.samples,
@@ -4666,7 +4661,6 @@ pub(crate) mod tests {
         let source = Source {
             store: missing.clone(),
             ifc_source: None,
-            cli: missing,
             workspace: None,
             published: None,
             samples: None,
@@ -4718,7 +4712,6 @@ pub(crate) mod tests {
         let source = Source {
             store: file.clone(),
             ifc_source: Some(file),
-            cli: scratch.join("no-cli"),
             workspace: None,
             published: None,
             samples: None,
@@ -4912,7 +4905,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let chosen = scratch.join("web-plates.ifc");
         std::fs::write(&chosen, chosen_bytes.as_bytes()).unwrap();
-        let Some(mut app) = headless_source_at(&fixture, &cli) else {
+        let Some(mut app) = headless_source_at(&fixture) else {
             let _ = std::fs::remove_dir_all(&scratch);
             return;
         };
@@ -4924,7 +4917,6 @@ pub(crate) mod tests {
         let state = app.render_state().clone();
         let mut shell = crate::shell::Shell::new(
             &eframe::CreationContext::_new_kittest(ctx.clone()),
-            cli.clone(),
             app.source.config_dir.clone(),
             None,
             Arc::new(crate::stats::Stats::default()),
@@ -6166,7 +6158,6 @@ pub(crate) mod tests {
         app.open_request = Some("/m/Model B".into());
         let source = app.take_open_request().unwrap();
         assert_eq!(source.store, std::path::PathBuf::from("/m/Model B"));
-        assert_eq!(source.cli, app.source.cli);
         assert_eq!(source.workspace, None);
         assert_eq!(source.published, None);
         assert_eq!(source.samples, Some(4));
@@ -6267,7 +6258,6 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&root).unwrap();
         app.source.store = root.join("model");
         std::fs::create_dir_all(&app.source.store).unwrap();
-        app.source.cli = cli.clone();
         app.loaded = None; // The first plate must work in an entirely empty model.
         let ray = |x, y| crate::edit::Ray {
             origin: [x, y, 5000.0],
@@ -6549,7 +6539,6 @@ pub(crate) mod tests {
             "019a0000-0000-7000-8000-000000005009",
         ]);
         app.source.store = workspace.clone();
-        app.source.cli = cli.clone();
         app.source.workspace = Some(workspace.clone());
         let snapshot = Arc::new(crate::source::load_with_grids(&workspace).unwrap().0);
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
@@ -6727,8 +6716,7 @@ pub(crate) mod tests {
             "20000,20000,0",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
-        let snapshot = Arc::new(crate::source::load(&cli, &store, &app.stats).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -6880,7 +6868,6 @@ pub(crate) mod tests {
             "1500,2000,0",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         // A user colour-sets file of their own would suppress the automatic default by
         // design; the test's config directory is empty.
         let config = root.join("config");
@@ -7005,7 +6992,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = root.join("missing-cli");
         // The plates the weld connects, made by hand in both stores so the tool's result and
         // the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
@@ -7059,8 +7045,7 @@ pub(crate) mod tests {
             plate(&hand, "2000", "Plate B", "3000"),
         );
         // The window shows the accepted revision, as a reload delivers it.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -7283,7 +7268,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = root.join("missing-cli");
         // The two stacked plates the group connects, made by hand in both stores so the tool's
         // result and the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
@@ -7341,8 +7325,7 @@ pub(crate) mod tests {
             plate(&hand, "019a7bf0-0000-7000-8000-00000071b102", "10"),
         );
         // The window shows the accepted revision, as a reload delivers it.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -7722,7 +7705,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = root.join("missing-cli");
         let run = |store: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new(&cli)
                 .args(args)
@@ -7836,8 +7818,7 @@ pub(crate) mod tests {
                 .to_owned()
         };
         // The bench's opening listing carries the placed group, as a reload delivers the model.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -8103,7 +8084,6 @@ pub(crate) mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        app.source.cli = cli;
         app.source.store = root.clone();
         app.loaded = None;
         app.set_bench(super::workbench::Bench::Plate);
@@ -8218,7 +8198,7 @@ pub(crate) mod tests {
             app.tool_note
         );
         assert!(app.tools.plane.is_none());
-        let output = std::process::Command::new(&app.source.cli)
+        let output = std::process::Command::new(&cli)
             .args(["inspect-elements", "--store", root.to_str().unwrap()])
             .output()
             .unwrap();
@@ -8238,7 +8218,7 @@ pub(crate) mod tests {
                 .unwrap(),
             1_500_000.
         );
-        let profile = std::process::Command::new(&app.source.cli)
+        let profile = std::process::Command::new(&cli)
             .args([
                 "define-profile",
                 "--store",
@@ -8297,7 +8277,7 @@ pub(crate) mod tests {
             "{:?}",
             app.tool_note
         );
-        let output = std::process::Command::new(&app.source.cli)
+        let output = std::process::Command::new(&cli)
             .args(["inspect-elements", "--store", root.to_str().unwrap()])
             .output()
             .unwrap();
@@ -8389,15 +8369,8 @@ pub(crate) mod tests {
                 .unwrap(),
         )
         .unwrap();
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reload = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reload = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reload);
         app.set_bench(super::workbench::Bench::Plate);
         for kind in SnapKind::ALL {
@@ -8564,15 +8537,8 @@ pub(crate) mod tests {
                 "350",
             ],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reload = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reload = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         assert!(
             reload
                 .grids
@@ -8772,7 +8738,6 @@ pub(crate) mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
         app.loaded = None;
         let ctx = egui::Context::default();
@@ -9893,18 +9858,10 @@ pub(crate) mod tests {
     fn a_source_window_run_on_a_real_file_picks_a_body_and_names_it_from_the_reader() {
         use std::path::Path;
         use std::time::{Duration, Instant};
-        // The full path a user's click takes, with the real file and the real CLI processes:
-        // the refresh exports the display bundle (`export-view --source`), reads the body
-        // facts (`ifc-shapes`), keys them by the display ids, the click picks through the
-        // bounds the snapshot carries, and the panel names the body from the file itself.
-        let cli = workspace_cli();
-        assert!(
-            cli.is_file(),
-            "build beamcraft-cli before native modelling tests"
-        );
+        // The window reads the display snapshot and body facts from the same IFC inspection.
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ifc/plate-hole.ifc");
-        let Some(mut app) = headless_source_at(&fixture, &cli) else {
+        let Some(mut app) = headless_source_at(&fixture) else {
             return;
         };
         // The refresh of a real file: both CLI processes, the pin check between them.
@@ -9997,7 +9954,7 @@ pub(crate) mod tests {
     /// A window on the received IFC file `file`, refreshes driven by the real `cli`, on a
     /// scratch configuration. `None` on a machine without a usable GPU adapter, like
     /// [`headless`].
-    fn headless_source_at(file: &Path, cli: &Path) -> Option<App> {
+    fn headless_source_at(file: &Path) -> Option<App> {
         let gpu = match pollster::block_on(Gpu::headless()) {
             Ok(gpu) => gpu,
             Err(Error::NoAdapter) => {
@@ -10029,7 +9986,6 @@ pub(crate) mod tests {
         let source = Source {
             store: file.to_path_buf(),
             ifc_source: Some(file.to_path_buf()),
-            cli: cli.to_path_buf(),
             workspace: None,
             published: None,
             samples: None,
@@ -11849,7 +11805,6 @@ pub(crate) mod tests {
             Source {
                 store: missing.clone(),
                 ifc_source: None,
-                cli: missing,
                 workspace: None,
                 published: None,
                 samples: None,
@@ -12925,15 +12880,8 @@ mod navigation_tests {
             "attach-to-assembly",
             &["--id", plate_id, "--assembly-id", assembly],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let plate = {
             let loaded = app.loaded.as_ref().unwrap();
@@ -13096,15 +13044,8 @@ mod navigation_tests {
                 "true",
             ],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let book = crate::views::load(&root).unwrap();
         app.views.baseline = book.clone();
@@ -13256,15 +13197,8 @@ mod navigation_tests {
             args.extend_from_slice(plane);
             run("save-view", &args);
         }
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let book = crate::views::load(&root).unwrap();
         app.views.baseline = book.clone();
@@ -13518,8 +13452,7 @@ mod navigation_tests {
         let store = app.source.config_dir.clone().unwrap().join("column-point");
         std::fs::create_dir(&store).unwrap();
         app.source.store = store.clone();
-        app.source.cli = crate::app::tests::workspace_cli();
-        let cli = app.source.cli.clone();
+        let cli = crate::app::tests::workspace_cli();
         let run = |args: &[&str]| {
             let out = std::process::Command::new(&cli)
                 .args(args)
@@ -13831,7 +13764,6 @@ mod navigation_tests {
         let store = root.join("model");
         std::fs::create_dir(&store).unwrap();
         app.source.store = store;
-        assert!(!app.source.cli.exists());
         app.reload_job = None;
         app.start_define_profile();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

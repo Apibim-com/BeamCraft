@@ -3,17 +3,15 @@
 V03: the native window and viewport. It shows the accepted (published) revision of a store.
 
 ```text
-beamcraft-ui --store ROOT [--cli PATH]
-beamcraft-ui --store ROOT --metrics FRAMES [--width W] [--height H] [--samples 1|4] [--cli PATH]
-beamcraft-ui --store ROOT --screenshot FILE [--width W] [--height H] [--samples 1|4] [--cli PATH]
+beamcraft-ui --store ROOT
+beamcraft-ui --store ROOT --metrics FRAMES [--width W] [--height H] [--samples 1|4]
+beamcraft-ui --store ROOT --screenshot FILE [--width W] [--height H] [--samples 1|4]
 beamcraft-ui --synthetic COUNT --metrics FRAMES [--width W] [--height H] [--samples 1|4]
-beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
+beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4]
 ```
 
-- Store refresh and IFC source views use typed requests to the sibling
-  `beamcraft-usd-worker`. One verified store read supplies the view, grids, definitions
-  and presets. Workspace publication and IFC export also use the worker. Build
-  the worker along with the UI. The CLI is still used by modelling workflows awaiting migration.
+- Install `beamcraft-usd-worker` beside `beamcraft-ui`. Model operations use its typed API.
+  One verified store read supplies the view, grids, definitions and presets.
 - Each distinct mesh is uploaded once and drawn with one instance per element placement.
   Attached read-only references in the [R01 translation-only display profile](../../docs/design/r01-readonly-reference.md#translation-only-viewport-path-issue-137)
   use the same path and contribute to camera fit; unsupported foreign transforms are explicit
@@ -197,8 +195,8 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   `orbit:K`, `reload:K`, `select:K` (clicks onto box elements), `cancel:K` (a click, Esc while its
   lookup runs, another click), `edit:K` (creates K plates in the store through the Create panel's
   command path) and `resize:K`. Each phase reports frames, 3D draws, submits, uploads and bytes,
-  pipeline and target builds, CLI processes (started, killed) and their time, selection errors,
-  refresh timings and, on Linux, the CPU time of the process and of its CLI children and the
+  pipeline and target builds, selection errors, model work and refresh timings. On Linux, the
+  report includes CPU time of the process and its children and the
   resident set size; the exit status is 1 when a phase failed. See `src/perf.rs` and
   [the issue 26 design note](../../docs/design/issue-26-viewport-performance.md).
 - The UI font is the admitted Inter, read at run time from `assets/fonts/inter`; without it the

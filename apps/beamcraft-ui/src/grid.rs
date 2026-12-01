@@ -6,28 +6,17 @@
 use crate::camera::View;
 use crate::props::RevisionStamp;
 use crate::scene::SceneSummary;
-use crate::tools::{FormError, ToolError, decode, rejection, text};
+use crate::tools::{FormError, ToolError};
 use crate::{command, theme};
 use beamcraft_commands::worker::{
     DrawnEdit, DrawnLine, EditGrid, GridOperation, GridPatch, NewGrid, NewGridFamily,
     RegularFamily, RegularFamilyPatch, edit_grid_at,
 };
 use beamcraft_host::control::Cancellation;
-use beamcraft_json::Json;
-use beamcraft_model::grid::{
-    GridLabelError, MAX_GRID_LINES_PER_FAMILY, MAX_GRIDS, parse_grid_expression, parse_grid_labels,
-};
+use beamcraft_model::grid::{GridLabelError, parse_grid_expression, parse_grid_labels};
 use beamcraft_model::grid_edit::GridFamilyId;
 use beamcraft_model::id::ElementId;
 use std::path::Path;
-
-fn pair(json: &Json, key: &str) -> Option<[f64; 2]> {
-    let [a, b] = json.get(key).ok()?.array().ok()? else {
-        return None;
-    };
-    let values = [a.float().ok()?, b.float().ok()?];
-    values.iter().all(|n| n.is_finite()).then_some(values)
-}
 
 /// Whether the grid line between `points` belongs to `shown`, the view a pane displays; a pane
 /// with no saved view shows every line. A grid line stands for the vertical grid plane through
@@ -867,6 +856,15 @@ impl GridScene {
         for grid in guides.grids {
             let first = scene.lines.len();
             let [u, v] = grid.families;
+            let half = grid.rotation / 2.0;
+            let frame = Grid {
+                id: grid.id,
+                name: grid.name.clone(),
+                translation_mm: grid.origin,
+                orientation_zw: [half.sin(), half.cos()],
+                u: GridFamily::Drawn(Vec::new()),
+                v: GridFamily::Drawn(Vec::new()),
+            };
             let mut family = |family: beamcraft_commands::view::GridFamilyView| {
                 let mut lines = Vec::new();
                 for line in family.lines {
@@ -875,6 +873,17 @@ impl GridScene {
                         .into_iter()
                         .flatten()
                         .any(|n| !n.is_finite() || n.abs() > 1e7)
+                        || line
+                            .local
+                            .into_iter()
+                            .zip(line.world)
+                            .any(|(local, world)| {
+                                let expected =
+                                    beamcraft_engine::grid_query::local_to_world(&frame, local);
+                                world[2] != 0.0
+                                    || (expected[0] - world[0]).abs() > 1e-6
+                                    || (expected[1] - world[1]).abs() > 1e-6
+                            })
                     {
                         return Err(bad());
                     }
@@ -914,14 +923,10 @@ impl GridScene {
             };
             let (u, query_u, editable_u) = family(u)?;
             let (v, query_v, editable_v) = family(v)?;
-            let half = grid.rotation / 2.0;
             scene.query_grids.push(Grid {
-                id: grid.id,
-                name: grid.name.clone(),
-                translation_mm: grid.origin,
-                orientation_zw: [half.sin(), half.cos()],
                 u: query_u,
                 v: query_v,
+                ..frame
             });
             scene.grids.push(GridProperties {
                 id: grid.id.to_string(),
@@ -938,249 +943,6 @@ impl GridScene {
         }
         beamcraft_engine::grid_query::validate(&scene.query_grids).map_err(|_| bad())?;
         Ok(scene)
-    }
-
-    /// Reads a bounded `list-grids`-shaped reply. An absent legacy frame means no grids.
-    pub fn from_reply(bytes: &[u8]) -> Result<Self, ToolError> {
-        if bytes.is_empty() {
-            return Ok(Self::default());
-        }
-        let json = decode(bytes)?;
-        if let Some(error) = rejection(&json, Some(0)) {
-            return Err(error);
-        }
-        let bad = || {
-            ToolError::local(
-                "UNREADABLE_REPLY",
-                "The model returned invalid grid display data.",
-            )
-        };
-        if text(&json, "outcome").as_deref() != Some("grids") {
-            return Err(bad());
-        }
-        let grids = json.get("grids").and_then(Json::array).map_err(|_| bad())?;
-        if grids.len() > MAX_GRIDS {
-            return Err(bad());
-        }
-        let mut lines = Vec::new();
-        let mut properties = Vec::new();
-        let mut query_grids = Vec::new();
-        let mut member_axes = Vec::new();
-        if let Ok(axes) = json.get("member_axes") {
-            let axes = axes.array().map_err(|_| bad())?;
-            if axes.len() > beamcraft_engine::query::pick::MAX_SCANNED_ELEMENTS {
-                return Err(bad());
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for axis in axes {
-                let id = text(axis, "element_id")
-                    .and_then(|s| ElementId::parse(&s).ok())
-                    .ok_or_else(bad)?;
-                if !seen.insert(id) {
-                    return Err(bad());
-                }
-                let points = axis
-                    .get("points_mm")
-                    .and_then(Json::array)
-                    .map_err(|_| bad())?;
-                if !(2..=beamcraft_model::limits::CONTOUR_POINT_CAP).contains(&points.len()) {
-                    return Err(bad());
-                }
-                let points_mm = points
-                    .iter()
-                    .map(|p| {
-                        let [x, y, z] = p.array().map_err(|_| bad())? else {
-                            return Err(bad());
-                        };
-                        let point = [
-                            x.float().map_err(|_| bad())?,
-                            y.float().map_err(|_| bad())?,
-                            z.float().map_err(|_| bad())?,
-                        ];
-                        if point.iter().any(|v| {
-                            !v.is_finite() || v.abs() > beamcraft_model::limits::COORDINATE_CAP_MM
-                        }) {
-                            return Err(bad());
-                        }
-                        Ok(point)
-                    })
-                    .collect::<Result<Vec<_>, ToolError>>()?;
-                member_axes.push(beamcraft_engine::query::pick::MemberSnapAxis {
-                    element_id: id,
-                    points_mm,
-                });
-            }
-        }
-        let mut part_classes = std::collections::BTreeMap::new();
-        if let Ok(classes) = json.get("part_classes") {
-            let classes = classes.array().map_err(|_| bad())?;
-            if classes.len() > beamcraft_engine::query::pick::MAX_SCANNED_ELEMENTS {
-                return Err(bad());
-            }
-            for item in classes {
-                let id = text(item, "element_id")
-                    .and_then(|s| ElementId::parse(&s).ok())
-                    .ok_or_else(bad)?;
-                let value = item.get("class").and_then(Json::float).map_err(|_| bad())?;
-                if !value.is_finite()
-                    || value.fract() != 0.0
-                    || value < f64::from(i32::MIN)
-                    || value > f64::from(i32::MAX)
-                {
-                    return Err(bad());
-                }
-                part_classes.insert(id, value as i32);
-            }
-        }
-        let mut identities = std::collections::BTreeSet::new();
-        for grid in grids {
-            let initial_count = lines.len();
-            let id = text(grid, "id")
-                .filter(|id| ElementId::parse(id).is_ok() && identities.insert(id.clone()))
-                .ok_or_else(bad)?;
-            let name = text(grid, "name")
-                .filter(|name| !name.is_empty() && name.len() <= 256)
-                .ok_or_else(bad)?;
-            let origin = pair(grid, "origin_mm").ok_or_else(bad)?;
-            let rotation = grid
-                .get("rotation_rad")
-                .and_then(Json::float)
-                .map_err(|_| bad())?;
-            if origin.iter().any(|n| n.abs() > 1e9)
-                || !rotation.is_finite()
-                || rotation.abs() > std::f64::consts::TAU + 1e-9
-            {
-                return Err(bad());
-            }
-            let mut form = GridForm {
-                name,
-                origin: origin.map(|n| n.to_string()),
-                rotation: display_rotation(rotation),
-                ..GridForm::default()
-            };
-            let mut editable = true;
-            let mut labels = Vec::new();
-            let mut query_grid = beamcraft_model::grid::Grid {
-                id: ElementId::parse(&id).map_err(|_| bad())?,
-                name: form.name.clone(),
-                translation_mm: origin,
-                orientation_zw: [(rotation / 2.0).sin(), (rotation / 2.0).cos()],
-                u: beamcraft_model::grid::GridFamily::Drawn(Vec::new()),
-                v: beamcraft_model::grid::GridFamily::Drawn(Vec::new()),
-            };
-            for family in ["u", "v"] {
-                let family_start = labels.len();
-                let family_json = grid.get(family).map_err(|_| bad())?;
-                let axes = grid
-                    .get(family)
-                    .and_then(|f| f.get("lines"))
-                    .and_then(Json::array)
-                    .map_err(|_| bad())?;
-                if axes.len() > MAX_GRID_LINES_PER_FAMILY {
-                    return Err(bad());
-                }
-                let mut query_lines = Vec::new();
-                for axis in axes {
-                    let label = text(axis, "label")
-                        .filter(|s| s.len() <= 64 && s.chars().count() <= 16 && !s.is_empty())
-                        .ok_or_else(bad)?;
-                    labels.push(label.clone());
-                    let point = |key| -> Result<[f64; 3], ToolError> {
-                        let coords = axis.get(key).and_then(Json::array).map_err(|_| bad())?;
-                        let [x, y, z] = coords else {
-                            return Err(bad());
-                        };
-                        let point = [
-                            x.float().map_err(|_| bad())?,
-                            y.float().map_err(|_| bad())?,
-                            z.float().map_err(|_| bad())?,
-                        ];
-                        if point.iter().any(|n| !n.is_finite() || n.abs() > 1e7) || point[2] != 0.0
-                        {
-                            return Err(bad());
-                        }
-                        Ok(point)
-                    };
-                    let points = [point("start_mm")?, point("end_mm")?];
-                    let local = |key, p: [f64; 3]| {
-                        let result = if axis.get(key).is_ok() {
-                            pair(axis, key).ok_or_else(bad)?
-                        } else {
-                            beamcraft_engine::grid_edit::world_to_local(&query_grid, [p[0], p[1]])
-                        };
-                        let world =
-                            beamcraft_engine::grid_query::local_to_world(&query_grid, result);
-                        if (world[0] - p[0]).abs() > 1e-6 || (world[1] - p[1]).abs() > 1e-6 {
-                            return Err(bad());
-                        }
-                        Ok(result)
-                    };
-                    query_lines.push(beamcraft_model::grid::DrawnGridLine {
-                        axis_id: ElementId::parse(&text(axis, "axis_id").ok_or_else(bad)?)
-                            .map_err(|_| bad())?,
-                        label: label.clone(),
-                        start_mm: local("start_local_mm", points[0])?,
-                        end_mm: local("end_local_mm", points[1])?,
-                    });
-                    lines.push(GridLine { label, points });
-                }
-                let family_form = match text(family_json, "mode").as_deref() {
-                    Some("regular") => {
-                        let expression = text(family_json, "expression").ok_or_else(bad)?;
-                        let (_, positions) =
-                            parse_grid_expression(&expression).map_err(|_| bad())?;
-                        let span = pair(family_json, "span_mm").ok_or_else(bad)?;
-                        if positions.len() != axes.len()
-                            || span.iter().any(|n| n.abs() > 1e6)
-                            || span[1] - span[0] < 1.0
-                        {
-                            return Err(bad());
-                        }
-                        FamilyForm {
-                            expression,
-                            labels: labels.get(family_start..).ok_or_else(bad)?.join(" "),
-                            span: [span[0].abs().to_string(), span[1].to_string()],
-                        }
-                    }
-                    Some("drawn") => {
-                        editable &= axes.is_empty();
-                        FamilyForm {
-                            expression: String::new(),
-                            labels: String::new(),
-                            span: [String::new(), String::new()],
-                        }
-                    }
-                    _ => return Err(bad()),
-                };
-                if family == "u" {
-                    form.u = family_form;
-                    query_grid.u = beamcraft_model::grid::GridFamily::Drawn(query_lines);
-                } else {
-                    form.v = family_form;
-                    query_grid.v = beamcraft_model::grid::GridFamily::Drawn(query_lines);
-                }
-            }
-            if lines.len() == initial_count
-                || beamcraft_model::grid::validate_grid_labels(&labels).is_err()
-            {
-                return Err(bad());
-            }
-            query_grids.push(query_grid);
-            properties.push(GridProperties {
-                id,
-                form,
-                editable,
-                lines: initial_count..lines.len(),
-            });
-        }
-        beamcraft_engine::grid_query::validate(&query_grids).map_err(|_| bad())?;
-        Ok(Self {
-            lines,
-            grids: properties,
-            query_grids,
-            member_axes,
-            part_classes,
-        })
     }
 
     /// Finds an identity in the displayed revision.

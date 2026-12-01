@@ -110,6 +110,71 @@ fn sets_file(sets: &[(&str, [u8; 3])]) -> Vec<u8> {
 }
 
 #[test]
+fn standalone_viewport_opens_a_model_without_the_cli() {
+    use beamcraft_commands::part_creation::{NewPart, Outline, Shape};
+    use beamcraft_commands::worker::create_part_at;
+    use beamcraft_host::control::{Cancellation, Control};
+
+    let ui = Path::new(env!("CARGO_BIN_EXE_beamcraft-ui"));
+    let worker = support::worker_for(ui);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("screenshot-tests")
+        .join(format!("standalone-{}", support::boot_nonce()));
+    let bin = root.join("bin");
+    let store = root.join("store");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    let installed_ui = bin.join(ui.file_name().unwrap());
+    let installed_worker = bin.join(worker.file_name().unwrap());
+    std::fs::copy(ui, &installed_ui).unwrap();
+    std::fs::copy(worker, &installed_worker).unwrap();
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
+
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    create_part_at(
+        &installed_worker,
+        NewPart {
+            store: store.clone(),
+            actor: None,
+            name: Some("Standalone plate".to_owned()),
+            class: 0,
+            material: None,
+            plane: None,
+            shape: Shape::Plate {
+                outline: Outline::Rectangle {
+                    width_mm: 300.0,
+                    length_mm: 600.0,
+                },
+                thickness_mm: 20.0,
+                thickness_side: None,
+            },
+        },
+        &control,
+    )
+    .unwrap();
+    let image = root.join("standalone.png");
+    let output = Command::new(installed_ui)
+        .env("PATH", &bin)
+        .arg("--store")
+        .arg(store)
+        .arg("--screenshot")
+        .arg(&image)
+        .args(["--width", "320", "--height", "240"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let image = image::open(image).unwrap().to_rgba8();
+    assert_eq!(image.dimensions(), (320, 240));
+    assert!(image.pixels().any(|pixel| !is_background(pixel.0)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn screenshot_view_renders_a_received_ifc_with_a_see_through_hole() {
     // The display issue: BeamCraft could write an IFC but nothing could render it back.
     // `screenshot-view --source` reads the committed export path end to end: the CLI reads

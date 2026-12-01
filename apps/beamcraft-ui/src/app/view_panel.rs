@@ -4335,7 +4335,6 @@ mod tests {
         let store = app.source.config_dir.as_ref().unwrap().join("view-store");
         std::fs::create_dir(&store).unwrap();
         app.source.store = store.clone();
-        assert!(!app.source.cli.exists());
         let worker = crate::command::model_worker().unwrap();
         let control = crate::command::control_for(Cancellation::default()).unwrap();
         edit_level_at(
@@ -4450,7 +4449,6 @@ mod tests {
             "true",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let refresh = |app: &mut App| {
             app.reload();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -4594,7 +4592,6 @@ mod tests {
             "true",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         app.reload();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.reload_job.is_some() && std::time::Instant::now() < deadline {
