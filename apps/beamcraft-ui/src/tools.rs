@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! V05.1 create tools, as pure logic: the entered parameters become the argument list of the same
-//! `beamcraft create-plate` / `create-member` commands the CLI user types, and the CLI's JSON
-//! reply becomes a result or an error to show. Nothing here touches a window, a GPU or a process,
-//! so all of it is unit-testable; [`crate::command`] runs the process.
-//!
-//! The UI never computes engineering geometry. It checks only that a number is a finite decimal
-//! and that required choices are made, then forwards the text. Every rule about shapes, limits,
-//! profiles and materials stays in the engine, and its refusal (a stable code and a message) is
-//! kept intact; the UI shows the message without its technical code prefix.
+//! Plate and member forms, placement input and creation results. The forms prepare typed
+//! operations for the model worker. The engine owns geometry admission and returns stable refusals.
 
+pub use beamcraft_commands::part_creation::StraightKind as MemberKind;
+use beamcraft_commands::part_creation::{Member, NewPart, Outline, Profile, Shape};
 use beamcraft_json::{Json, Limits};
 use std::fmt;
 use std::path::Path;
@@ -28,42 +23,6 @@ pub enum ToolKind {
     Plate,
     /// A straight beam or column (`create-member`).
     Member,
-}
-
-impl ToolKind {
-    /// The CLI command this tool runs.
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::Plate => "create-plate",
-            Self::Member => "create-member",
-        }
-    }
-
-    fn noun(self) -> &'static str {
-        match self {
-            Self::Plate => "plate",
-            Self::Member => "member",
-        }
-    }
-}
-
-/// The member kinds the CLI accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemberKind {
-    /// `--kind beam`.
-    Beam,
-    /// `--kind column`.
-    Column,
-}
-
-impl MemberKind {
-    /// The value of `--kind`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Beam => "beam",
-            Self::Column => "column",
-        }
-    }
 }
 
 /// A refused form field: shown next to the tool, nothing is run.
@@ -216,32 +175,16 @@ pub fn orientation_or_identity(text: &str) -> Option<[f64; 4]> {
         .ok()
 }
 
-/// One command, ready to run: the arguments after the binary name and a display summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One typed creation, ready to submit to the model worker.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prepared {
-    /// The tool.
+    /// The active tool.
     pub kind: ToolKind,
-    /// The arguments exactly as passed to the CLI, starting with the command name.
-    pub args: Vec<String>,
+    /// Part parameters and their target store.
+    pub request: NewPart,
 }
 
-impl Prepared {
-    /// The argument list, one JSON string per line. It is not a shell command line: no shell
-    /// quoting rule is claimed, and every argument (spaces, quotes, backslashes, control
-    /// characters) is shown unambiguously as the process receives it.
-    pub fn argument_list(&self) -> String {
-        let mut list = String::new();
-        for arg in &self.args {
-            if !list.is_empty() {
-                list.push('\n');
-            }
-            list.push_str(&crate::json_string(arg));
-        }
-        list
-    }
-}
-
-fn number(field: &'static str, text: &str) -> Result<String, FormError> {
+fn number(field: &'static str, text: &str) -> Result<f64, FormError> {
     let text = text.trim();
     if text.is_empty() || text.len() > 32 {
         return Err(FormError {
@@ -250,7 +193,7 @@ fn number(field: &'static str, text: &str) -> Result<String, FormError> {
         });
     }
     match text.parse::<f64>() {
-        Ok(value) if value.is_finite() => Ok(text.to_owned()),
+        Ok(value) if value.is_finite() => Ok(value),
         // Say why the text does not parse: a decimal comma is the usual reason, and the value
         // itself may well be finite.
         Ok(_) => Err(FormError {
@@ -266,44 +209,48 @@ fn number(field: &'static str, text: &str) -> Result<String, FormError> {
 
 fn point(field: &'static str, parts: &[String; 3]) -> Result<String, FormError> {
     let [x, y, z] = parts;
-    Ok(format!(
-        "{},{},{}",
-        number(field, x)?,
-        number(field, y)?,
-        number(field, z)?
-    ))
+    for part in parts {
+        number(field, part)?;
+    }
+    Ok(format!("{},{},{}", x.trim(), y.trim(), z.trim()))
 }
 
-/// `X,Y,Z,W`, each a finite decimal: the quaternion form of `--orientation-xyzw`.
-fn quaternion(field: &'static str, text: &str) -> Result<String, FormError> {
-    let text = text.trim();
-    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
-    if parts.len() != 4 {
+fn quaternion(field: &'static str, text: &str) -> Result<[f64; 4], FormError> {
+    let parts: Vec<_> = text.split(',').take(5).collect();
+    let [x, y, z, w] = parts.as_slice() else {
         return Err(FormError {
             field,
             message: "enter four numbers X,Y,Z,W".into(),
         });
-    }
-    for part in &parts {
-        number(field, part)?;
-    }
-    Ok(text.to_owned())
+    };
+    Ok([
+        number(field, x)?,
+        number(field, y)?,
+        number(field, z)?,
+        number(field, w)?,
+    ])
 }
 
-fn push_name(args: &mut Vec<String>, name: &str) -> Result<(), FormError> {
-    let name = name.trim();
-    // The engine admits labels by byte length; counting characters let a Cyrillic name pass
-    // the field and Preview and fail at Commit.
-    if name.len() > MAX_TEXT {
+fn name(text: &str) -> Result<Option<String>, FormError> {
+    let text = text.trim();
+    if text.len() > MAX_TEXT {
         return Err(FormError {
             field: "Name",
             message: format!("at most {MAX_TEXT} bytes"),
         });
     }
-    if !name.is_empty() {
-        args.extend(["--name".into(), name.to_owned()]);
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+fn part_class(text: &str) -> Result<i32, FormError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
     }
-    Ok(())
+    text.parse().map_err(|_| FormError {
+        field: "Class",
+        message: "enter an integer in the int32 range".into(),
+    })
 }
 
 /// Appends `--actor-id` when the window records an author.
@@ -313,54 +260,41 @@ pub(crate) fn push_actor(args: &mut Vec<String>, actor: Option<&str>) {
     }
 }
 
-fn push_material(args: &mut Vec<String>, material: Option<&String>) {
-    if let Some(digest) = material {
-        args.extend(["--material-digest".into(), digest.clone()]);
-    }
-}
-
 impl PlateForm {
-    /// The `create-plate` command for this form on `store`.
+    /// Prepares a plate input from the current form.
     pub fn prepare(&self, store: &Path) -> Result<Prepared, FormError> {
-        let mut args = vec![
-            "create-plate".to_owned(),
-            "--store".into(),
-            store.to_string_lossy().into_owned(),
-        ];
-        if self.contour.is_empty() {
-            args.extend([
-                "--width".into(),
-                number("Width", &self.width)?,
-                "--length".into(),
-                number("Length", &self.length)?,
-            ]);
+        let outline = if self.contour.is_empty() {
+            Outline::Rectangle {
+                width_mm: number("Width", &self.width)?,
+                length_mm: number("Length", &self.length)?,
+            }
         } else {
-            // The CLI adapter admits at most 4096 bytes in one argument.
             if self.contour.len() > 4096 {
                 return Err(FormError {
                     field: "Contour",
                     message: "The contour exceeds the supported coordinate text limit (4096 bytes). Use fewer vertices or simpler coordinates.".into(),
                 });
             }
-            args.extend(["--contour".into(), self.contour.clone()]);
-            args.extend(["--normalize-winding".into(), "true".into()]);
-        }
-        args.extend(["--thickness".into(), number("Thickness", &self.thickness)?]);
-        if !matches!(self.thickness_side.as_str(), "" | "top") {
-            args.extend(["--thickness-side".into(), self.thickness_side.clone()]);
-        }
-        push_name(&mut args, &self.name)?;
-        if !self.class.trim().is_empty() {
-            let class = self.class.trim().parse::<i32>().map_err(|_| FormError {
-                field: "Class",
-                message: "enter an integer in the int32 range".into(),
-            })?;
-            args.extend(["--class".into(), class.to_string()]);
-        }
-        push_material(&mut args, self.material.as_ref());
+            Outline::Contour(self.contour.clone())
+        };
+        let thickness_mm = number("Thickness", &self.thickness)?;
+        let thickness_side = (!matches!(self.thickness_side.as_str(), "" | "top"))
+            .then(|| self.thickness_side.clone());
         Ok(Prepared {
             kind: ToolKind::Plate,
-            args,
+            request: NewPart {
+                store: store.to_path_buf(),
+                actor: None,
+                name: name(&self.name)?,
+                class: part_class(&self.class)?,
+                material: self.material.clone(),
+                plane: None,
+                shape: Shape::Plate {
+                    outline,
+                    thickness_mm,
+                    thickness_side,
+                },
+            },
         })
     }
 }
@@ -442,52 +376,40 @@ impl MemberForm {
             field: "Profile",
             message: "choose a profile definition of the store".into(),
         })?;
-        let mut args = vec![
-            "create-member".to_owned(),
-            "--store".into(),
-            store.to_string_lossy().into_owned(),
-            "--kind".into(),
-            self.kind.as_str().into(),
-            "--start".into(),
-            start,
-            "--end".into(),
-            end,
-            if profile.starts_with(BY_NAME) {
-                "--profile"
-            } else {
-                "--profile-digest"
-            }
-            .into(),
-            profile.strip_prefix(BY_NAME).unwrap_or(profile).to_owned(),
-        ];
-        push_name(&mut args, &self.name)?;
-        if !self.class.trim().is_empty() {
-            let class = self.class.trim().parse::<i32>().map_err(|_| FormError {
-                field: "Class",
-                message: "enter an integer in the int32 range".into(),
-            })?;
-            args.extend(["--class".into(), class.to_string()]);
-        }
-        push_material(&mut args, self.material.as_ref());
-        // An empty field keeps the flag absent, so the planar form builds exactly the command it
-        // always did; the engine owns every rule about rolls and quaternions.
-        if self.axis_lock != beamcraft_engine::coordinate::AxisLock::None {
-            args.extend(["--axis-lock".into(), self.axis_lock.token().into()]);
-        }
-        self.push_position(&mut args)?;
-        if let Some(radians) = self.roll_radians()? {
-            args.extend(["--roll".into(), radians.to_string()]);
-        }
+        let profile = match profile.strip_prefix(BY_NAME) {
+            Some(name) => Profile::Named(name.to_owned()),
+            None => Profile::Pinned(profile.clone()),
+        };
         let orientation = self.orientation.trim();
-        if !orientation.is_empty() {
-            args.extend([
-                "--orientation-xyzw".into(),
-                quaternion("Orientation", orientation)?,
-            ]);
+        if plane.is_some() && !orientation.is_empty() {
+            return Err(FormError {
+                field: "Work plane",
+                message: "clear the explicit orientation before using a work plane".into(),
+            });
         }
+        let orientation_xyzw = (!orientation.is_empty())
+            .then(|| quaternion("Orientation", orientation))
+            .transpose()?;
         Ok(Prepared {
             kind: ToolKind::Member,
-            args,
+            request: NewPart {
+                store: store.to_path_buf(),
+                actor: None,
+                name: name(&self.name)?,
+                class: part_class(&self.class)?,
+                material: self.material.clone(),
+                plane: plane.map(Into::into),
+                shape: Shape::Member(Member {
+                    kind: self.kind,
+                    start,
+                    end,
+                    axis_lock: self.axis_lock.token().to_owned(),
+                    profile,
+                    roll_rad: self.roll_radians()?,
+                    orientation_xyzw,
+                    position: self.section_placement()?.map(Into::into),
+                }),
+            },
         })
     }
 
@@ -508,66 +430,25 @@ impl MemberForm {
         Ok(Some(degrees.to_radians()))
     }
 
-    /// Adds the position on the axis. The default position adds nothing; any other replaces the
-    /// position whole, so all six values are sent.
-    fn push_position(&self, args: &mut Vec<String>) -> Result<(), FormError> {
-        let default = Self::default();
-        let position = |f: &Self| {
-            [
-                f.plane.trim().to_owned(),
-                f.plane_offset.trim().to_owned(),
-                f.depth.trim().to_owned(),
-                f.depth_offset.trim().to_owned(),
-                f.start_offset.trim().to_owned(),
-                f.end_offset.trim().to_owned(),
-            ]
-        };
-        if position(self) == position(&default) {
-            return Ok(());
-        }
-        for (flag, label, value) in [
-            (
-                "--section-plane-offset",
-                "On plane offset",
-                &self.plane_offset,
-            ),
-            (
-                "--section-depth-offset",
-                "At depth offset",
-                &self.depth_offset,
-            ),
-            ("--start-offset", "Start offset", &self.start_offset),
-            ("--end-offset", "End offset", &self.end_offset),
-        ] {
-            args.extend([flag.to_owned(), number(label, value.trim())?]);
-        }
-        args.extend([
-            "--section-plane".to_owned(),
-            self.plane.clone(),
-            "--section-depth".to_owned(),
-            self.depth.clone(),
-        ]);
-        Ok(())
+    fn position_fields(&self) -> [&str; 6] {
+        [
+            self.plane.trim(),
+            self.plane_offset.trim(),
+            self.depth.trim(),
+            self.depth_offset.trim(),
+            self.start_offset.trim(),
+            self.end_offset.trim(),
+        ]
     }
 
-    /// The position on the axis as the engine authors it from the flags `push_position` sends:
-    /// `None` for the default position (no flag), otherwise the whole position. The ghost uses
-    /// it, so the preview sits where Commit puts the member.
+    /// The authored section position. The ghost and the committed part use the same terms.
     pub fn section_placement(
         &self,
     ) -> Result<Option<steel::model::command::SectionPlacement>, FormError> {
         use steel::model::command::{SectionDepthPosition, SectionPlanePosition};
-        let mut flags = Vec::new();
-        self.push_position(&mut flags)?;
-        if flags.is_empty() {
+        if self.position_fields() == Self::default().position_fields() {
             return Ok(None);
         }
-        let value = |label, text: &str| -> Result<f64, FormError> {
-            number(label, text)?.parse::<f64>().map_err(|_| FormError {
-                field: label,
-                message: "enter a number".into(),
-            })
-        };
         let plane = SectionPlanePosition::parse(self.plane.trim()).ok_or_else(|| FormError {
             field: "On plane",
             message: "choose left, centre or right".into(),
@@ -578,11 +459,11 @@ impl MemberForm {
         })?;
         Ok(Some(steel::model::command::SectionPlacement {
             plane,
-            plane_offset_mm: value("On plane offset", &self.plane_offset)?,
+            plane_offset_mm: number("On plane offset", &self.plane_offset)?,
             depth,
-            depth_offset_mm: value("At depth offset", &self.depth_offset)?,
-            start_offset_mm: value("Start offset", &self.start_offset)?,
-            end_offset_mm: value("End offset", &self.end_offset)?,
+            depth_offset_mm: number("At depth offset", &self.depth_offset)?,
+            start_offset_mm: number("Start offset", &self.start_offset)?,
+            end_offset_mm: number("End offset", &self.end_offset)?,
         }))
     }
 
@@ -687,59 +568,23 @@ pub(crate) fn rejection(reply: &Json, exit_code: Option<i32>) -> Option<ToolErro
     Some(ToolError { code, message })
 }
 
-/// Reads the reply of a create command: the created element or the CLI's refusal.
-pub fn parse_created(
-    kind: ToolKind,
-    exit_code: Option<i32>,
-    stdout: &[u8],
-) -> Result<Created, ToolError> {
-    let reply = match decode(stdout) {
-        Ok(reply) => reply,
-        Err(unreadable) => {
-            return Err(match exit_code {
-                Some(0) => unreadable,
-                _ => ToolError::local("CLI_FAILED", "the CLI failed without a JSON reply"),
-            });
+impl Created {
+    pub(crate) fn from_part(
+        kind: ToolKind,
+        part: beamcraft_commands::part_creation::CreatedPart,
+    ) -> Self {
+        Self {
+            kind,
+            element_id: part.id.to_string(),
+            name: part.name,
+            mesh_digest: part.mesh_digest,
+            volume_mm3: part.volume_mm3,
+            revision_id: part.revision.id,
+            manifest_digest: part.revision.manifest,
+            sequence: part.revision.sequence,
+            replayed: part.replayed,
         }
-    };
-    if let Some(error) = rejection(&reply, exit_code) {
-        return Err(error);
     }
-    let noun = kind.noun();
-    let outcome = text(&reply, "outcome").unwrap_or_default();
-    let replayed = outcome == format!("{noun}_replayed");
-    if !replayed && outcome != format!("{noun}_created") {
-        return Err(ToolError::local(
-            "UNREADABLE_REPLY",
-            format!(
-                "unexpected outcome \"{}\"",
-                outcome.chars().take(40).collect::<String>()
-            ),
-        ));
-    }
-    let unreadable = || ToolError::local("UNREADABLE_REPLY", "the CLI reply lacks a field");
-    let element = reply.get(noun).map_err(|_| unreadable())?;
-    let revision = reply.get("revision").map_err(|_| unreadable())?;
-    let volume = element
-        .get("quantities")
-        .and_then(|q| q.get("volume"))
-        .ok()
-        .filter(|v| text(v, "status").as_deref() == Some("current"))
-        .and_then(|v| v.get("mm3").ok())
-        .and_then(|v| v.float().ok());
-    Ok(Created {
-        kind,
-        element_id: text(element, "element_id").ok_or_else(unreadable)?,
-        name: text(element, "name").unwrap_or_default(),
-        mesh_digest: text(element, "mesh_digest"),
-        volume_mm3: volume,
-        revision_id: text(revision, "revision_id").ok_or_else(unreadable)?,
-        manifest_digest: text(revision, "manifest_digest").ok_or_else(unreadable)?,
-        sequence: text(revision, "sequence")
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(unreadable)?,
-        replayed,
-    })
 }
 
 /// One definition of the store that a form can choose.
@@ -1359,21 +1204,10 @@ impl Tools {
             ToolKind::Plate => self.plate.prepare(store),
             ToolKind::Member => self.member.prepare_in_plane(store, self.plane),
         }?;
-        let plane = if self.active == ToolKind::Plate {
-            self.plate_plane.or(self.plane)
-        } else {
-            self.plane
-        };
-        if let Some(plane) = plane {
-            if self.active == ToolKind::Member && !self.member.orientation.trim().is_empty() {
-                return Err(FormError {
-                    field: "Work plane",
-                    message: "clear the explicit orientation before using a work plane".into(),
-                });
-            }
-            prepared.args.extend(["--plane".into(), plane.expression()]);
+        if self.active == ToolKind::Plate {
+            prepared.request.plane = self.plate_plane.or(self.plane).map(Into::into);
         }
-        push_actor(&mut prepared.args, self.actor.as_deref());
+        prepared.request.actor.clone_from(&self.actor);
         Ok(prepared)
     }
 
@@ -1461,10 +1295,17 @@ mod tests {
         }
     }
 
+    fn member_input(prepared: Prepared) -> Member {
+        let Shape::Member(member) = prepared.request.shape else {
+            panic!("expected a prepared member");
+        };
+        member
+    }
+
     const DIGEST: &str = "5d660dddce23e62c2544f796a80fd32de3725defa13dee514572833f0d886cb1";
 
     #[test]
-    fn numeric_input_keeps_cli_expressions_and_uses_the_shared_engine_validation() {
+    fn numeric_input_preserves_coordinate_expressions_and_uses_engine_validation() {
         use beamcraft_engine::coordinate::{AxisLock, resolve};
         let mut form = MemberForm {
             profile: Some("profile".into()),
@@ -1473,14 +1314,13 @@ mod tests {
             axis_lock: AxisLock::Y,
             ..MemberForm::default()
         };
-        let prepared = form.prepare(Path::new("S")).unwrap();
-        let option = |name| prepared.args.windows(2).find(|w| w[0] == name).unwrap()[1].clone();
-        let start = resolve(&option("--start"), [0.; 3], AxisLock::None).unwrap();
+        let prepared = member_input(form.prepare(Path::new("S")).unwrap());
+        let start = resolve(&prepared.start, [0.; 3], AxisLock::None).unwrap();
         assert_eq!(
             resolve(
-                &option("--end"),
+                &prepared.end,
                 start,
-                AxisLock::parse(&option("--axis-lock")).unwrap()
+                AxisLock::parse(&prepared.axis_lock).unwrap()
             )
             .unwrap(),
             [100., 600., 300.]
@@ -1492,62 +1332,49 @@ mod tests {
     }
 
     #[test]
-    fn review_contour_cannot_exceed_cli_argument_budget() {
+    fn review_contour_cannot_exceed_its_text_budget() {
         let mut form = plate();
         form.contour = "0,0;".repeat(1024) + "1";
         assert!(form.prepare(store()).is_err());
     }
 
     #[test]
-    fn a_thickness_side_is_sent_only_when_it_is_not_the_default() {
+    fn a_thickness_side_is_supplied_when_it_differs_from_the_default() {
         let mut form = plate();
-        for side in ["", "top"] {
+        for (side, expected) in [("", None), ("top", None), ("bottom", Some("bottom"))] {
             form.thickness_side = side.into();
-            let args = form.prepare(store()).unwrap().args;
-            assert!(!args.iter().any(|a| a == "--thickness-side"), "{side:?}");
+            let Shape::Plate { thickness_side, .. } = form.prepare(store()).unwrap().request.shape
+            else {
+                panic!("expected a plate");
+            };
+            assert_eq!(thickness_side.as_deref(), expected);
         }
-        form.thickness_side = "bottom".into();
-        let args = form.prepare(store()).unwrap().args;
-        let at = args.iter().position(|a| a == "--thickness-side").unwrap();
-        assert_eq!(args.get(at + 1).map(String::as_str), Some("bottom"));
     }
 
     #[test]
-    fn a_plate_maps_to_the_cli_arguments() {
+    fn a_plate_maps_to_typed_dimensions_and_material() {
         let mut form = plate();
-        let args = form.prepare(store()).unwrap().args;
-        assert_eq!(
-            args,
-            [
-                "create-plate",
-                "--store",
-                "S",
-                "--width",
-                "1000",
-                "--length",
-                "500",
-                "--thickness",
-                "10"
-            ]
-        );
         form.name = "  P1 ".into();
         form.material = Some(DIGEST.into());
-        let args = form.prepare(store()).unwrap().args;
+        let request = form.prepare(store()).unwrap().request;
+        assert_eq!(request.store, Path::new("S"));
+        assert_eq!(request.name.as_deref(), Some("P1"));
+        assert_eq!(request.material.as_deref(), Some(DIGEST));
         assert_eq!(
-            args.get(9..),
-            Some(
-                &[
-                    "--name".to_owned(),
-                    "P1".into(),
-                    "--material-digest".into(),
-                    DIGEST.into()
-                ][..]
-            )
+            request.shape,
+            Shape::Plate {
+                outline: Outline::Rectangle {
+                    width_mm: 1000.0,
+                    length_mm: 500.0
+                },
+                thickness_mm: 10.0,
+                thickness_side: None,
+            }
         );
     }
 
     #[test]
-    fn a_member_maps_to_the_cli_arguments() {
+    fn a_member_maps_to_typed_endpoints_and_profile() {
         let mut form = MemberForm {
             kind: MemberKind::Column,
             end: ["0".into(), "0".into(), "3000.5".into()],
@@ -1556,25 +1383,12 @@ mod tests {
         };
         let prepared = form.prepare(store()).unwrap();
         assert_eq!(prepared.kind, ToolKind::Member);
-        assert_eq!(
-            prepared.args,
-            [
-                "create-member",
-                "--store",
-                "S",
-                "--kind",
-                "column",
-                "--start",
-                "0,0,0",
-                "--end",
-                "0,0,3000.5",
-                "--profile-digest",
-                DIGEST
-            ]
-        );
+        let member = member_input(prepared);
+        assert_eq!(member.kind, MemberKind::Column);
+        assert_eq!((&*member.start, &*member.end), ("0,0,0", "0,0,3000.5"));
+        assert_eq!(member.profile, Profile::Pinned(DIGEST.into()));
         form.profile = None;
-        let error = form.prepare(store()).unwrap_err();
-        assert_eq!(error.field, "Profile");
+        assert_eq!(form.prepare(store()).unwrap_err().field, "Profile");
     }
 
     #[test]
@@ -1598,24 +1412,17 @@ mod tests {
             profile: Some(DIGEST.into()),
             ..MemberForm::default()
         };
-        // The planar default keeps today's exact argument list: no roll, no orientation.
-        let args = form.prepare(store()).unwrap().args;
-        assert!(!args.contains(&"--roll".to_owned()));
-        assert!(!args.contains(&"--orientation-xyzw".to_owned()));
+        let defaults = member_input(form.prepare(store()).unwrap());
+        assert!(defaults.roll_rad.is_none());
+        assert!(defaults.orientation_xyzw.is_none());
         form.roll = " 45 ".into();
         form.orientation = "0,0,0.7071067811865476,0.7071067811865476".into();
-        let args = form.prepare(store()).unwrap().args;
-        assert!(!args.contains(&"--section-plane".to_owned()));
+        let authored = member_input(form.prepare(store()).unwrap());
+        assert!(authored.position.is_none());
+        assert_eq!(authored.roll_rad, Some(45.0_f64.to_radians()));
         assert_eq!(
-            args.get(args.len() - 4..),
-            Some(
-                &[
-                    "--roll".to_owned(),
-                    45.0_f64.to_radians().to_string(),
-                    "--orientation-xyzw".to_owned(),
-                    "0,0,0.7071067811865476,0.7071067811865476".into()
-                ][..]
-            )
+            authored.orientation_xyzw,
+            orientation_or_identity(&form.orientation)
         );
         let error_of = |roll: &str, orientation: &str| {
             MemberForm {
@@ -1640,15 +1447,13 @@ mod tests {
         };
         form.plane = "left".into();
         form.start_offset = "25.5".into();
-        let args = form.prepare(store()).unwrap().args;
-        let value = |flag: &str| {
-            let at = args.iter().position(|a| a == flag).unwrap();
-            args[at + 1].clone()
-        };
-        assert_eq!(value("--section-plane"), "left");
-        assert_eq!(value("--section-depth"), "centre");
-        assert_eq!(value("--section-plane-offset"), "0");
-        assert_eq!(value("--start-offset"), "25.5");
+        let position = member_input(form.prepare(store()).unwrap())
+            .position
+            .unwrap();
+        assert_eq!(position.plane, "left");
+        assert_eq!(position.depth, "centre");
+        assert_eq!(position.plane_offset_mm, 0.0);
+        assert_eq!(position.start_offset_mm, 25.5);
         form.end_offset = "x".into();
         assert_eq!(form.prepare(store()).unwrap_err().field, "End offset");
     }
@@ -1697,10 +1502,9 @@ mod tests {
             ["4000".to_owned(), "0".to_owned(), "4000".to_owned()]
         );
         form.profile = Some(DIGEST.into());
-        let args = form.prepare(store()).unwrap().args;
-        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap() + 1;
-        assert_eq!(args[at("--start")], "0,-0.25,1000000");
-        assert_eq!(args[at("--end")], "4000,0,4000");
+        let member = member_input(form.prepare(store()).unwrap());
+        assert_eq!(member.start, "0,-0.25,1000000");
+        assert_eq!(member.end, "4000,0,4000");
     }
 
     #[test]
@@ -1749,9 +1553,8 @@ mod tests {
         tools.member.profile = Some("name:I-300x150".into());
         assert_eq!(tools.apply_definitions(Ok(definitions)), None);
         assert_eq!(tools.member.profile.as_deref(), Some("name:I-300x150"));
-        let args = tools.member.prepare(store()).unwrap().args;
-        assert!(args.windows(2).any(|w| w == ["--profile", "I-300x150"]));
-        assert!(!args.iter().any(|a| a == "--profile-digest"));
+        let member = member_input(tools.member.prepare(store()).unwrap());
+        assert_eq!(member.profile, Profile::Named("I-300x150".into()));
 
         // Once a member defined it, the model lists it with a digest and the selection follows.
         let defined = Definitions {
@@ -1830,9 +1633,12 @@ mod tests {
         assert_eq!(tools.member.class, "1");
         assert_eq!(tools.member.profile.as_deref(), Some("name:H-200x200"));
         assert!(tools.member.material.is_some());
-        let args = tools.member.prepare(store()).unwrap().args;
-        assert!(args.windows(2).any(|w| w == ["--profile", "H-200x200"]));
-        assert!(args.windows(2).any(|w| w == ["--class", "1"]));
+        let prepared = tools.member.prepare(store()).unwrap();
+        assert_eq!(prepared.request.class, 1);
+        assert_eq!(
+            member_input(prepared).profile,
+            Profile::Named("H-200x200".into())
+        );
 
         tools.active = ToolKind::Plate;
         tools.use_preset("plate", None);
@@ -1920,103 +1726,6 @@ mod tests {
             message: "no revision".into(),
         };
         assert_eq!(tools.apply_definitions(Err(empty)), None);
-    }
-
-    #[test]
-    fn the_argument_list_round_trips_every_argument() {
-        let mut form = plate();
-        form.name = "Plate \"A\" \\ $x `y` 'z' é\nend".into();
-        let prepared = form.prepare(Path::new("my store\\a b")).unwrap();
-        let shown = prepared.argument_list();
-        assert_eq!(shown.lines().count(), prepared.args.len());
-        let array = format!("[{}]", shown.replace('\n', ","));
-        let decoded = beamcraft_json::decode(array.as_bytes(), &Limits::DEFAULT).unwrap();
-        let back: Vec<&str> = decoded
-            .array()
-            .unwrap()
-            .iter()
-            .map(|a| a.string().unwrap())
-            .collect();
-        assert_eq!(back, prepared.args);
-        assert!(shown.contains("\"Plate \\\"A\\\" \\\\ $x"));
-    }
-
-    const CREATED: &str = r#"{"footprint":{},"op_id":"o","outcome":"plate_created","plate":{"element_id":"e1","mesh_digest":"m1","name":"P1","quantities":{"mass":{"status":"unknown"},"volume":{"mm3":200000,"status":"current"}}},"revision":{"manifest_digest":"d1","revision_id":"r1","sequence":"3"}}"#;
-
-    #[test]
-    fn a_created_reply_is_read() {
-        let created = parse_created(ToolKind::Plate, Some(0), CREATED.as_bytes()).unwrap();
-        assert_eq!(created.element_id, "e1");
-        assert_eq!(created.name, "P1");
-        assert_eq!(created.mesh_digest, Some("m1".to_owned()));
-        assert_eq!(created.volume_mm3, Some(200_000.0));
-        assert_eq!(created.revision_id, "r1");
-        assert_eq!(created.manifest_digest, "d1");
-        assert_eq!(created.sequence, 3);
-        assert!(!created.replayed);
-        // A member reply is not a plate reply.
-        let error = parse_created(ToolKind::Member, Some(0), CREATED.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "UNREADABLE_REPLY");
-    }
-
-    #[test]
-    fn a_degenerate_created_reply_has_no_mesh_or_volume() {
-        let reply = CREATED
-            .replace("\"mesh_digest\":\"m1\"", "\"mesh_digest\":null")
-            .replace(
-                "\"mm3\":200000,\"status\":\"current\"",
-                "\"mm3\":null,\"status\":\"degenerate\"",
-            );
-        let created = parse_created(ToolKind::Plate, Some(0), reply.as_bytes()).unwrap();
-        assert_eq!(created.mesh_digest, None);
-        assert_eq!(created.volume_mm3, None);
-    }
-
-    #[test]
-    fn a_stale_volume_is_not_shown_as_current() {
-        let reply = CREATED.replace("\"current\"", "\"stale\"");
-        let created = parse_created(ToolKind::Plate, Some(0), reply.as_bytes()).unwrap();
-        assert_eq!(created.volume_mm3, None);
-    }
-
-    #[test]
-    fn a_refusal_keeps_the_code_and_message() {
-        let reply = r#"{"code":"INVALID_ARGUMENT","diagnostics":[],"message":"dimension is not positive","observed_context":null,"outcome":"rejected"}"#;
-        let error = parse_created(ToolKind::Plate, Some(2), reply.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT");
-        assert_eq!(error.message, "dimension is not positive");
-        assert_eq!(error.to_string(), "dimension is not positive");
-        // Even a zero exit status cannot turn a rejection into a success.
-        assert!(parse_created(ToolKind::Plate, Some(0), reply.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn an_unknown_outcome_says_so() {
-        let reply = r#"{"code":"OUTCOME_UNKNOWN","message":"commit not confirmed","outcome":"outcome_unknown"}"#;
-        let error = parse_created(ToolKind::Plate, Some(4), reply.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "OUTCOME_UNKNOWN");
-        assert!(error.message.contains("reload"));
-    }
-
-    #[test]
-    fn garbage_and_failures_are_errors_never_successes() {
-        for (code, bytes) in [
-            (Some(0), &b""[..]),
-            (Some(0), b"not json"),
-            (Some(2), b"not json"),
-            (None, b"{}"),
-            (Some(1), CREATED.as_bytes()),
-            (Some(0), b"{\"outcome\":\"plate_created\"}"),
-        ] {
-            assert!(
-                parse_created(ToolKind::Plate, code, bytes).is_err(),
-                "{code:?} {bytes:?}"
-            );
-        }
-        // A forged code is not echoed.
-        let reply = r#"{"code":"drop <b>","message":"m","outcome":"rejected"}"#;
-        let error = parse_created(ToolKind::Plate, Some(2), reply.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "CLI_FAILED");
     }
 
     #[test]

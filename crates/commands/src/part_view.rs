@@ -50,7 +50,7 @@ pub struct Contour {
 }
 
 /// Section position of a straight member.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SectionPosition {
     /// Position across the width.
     pub plane: String,

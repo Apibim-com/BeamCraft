@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: [u8; 8] = *b"BCWORK06";
+const MAGIC: [u8; 8] = *b"BCWORK07";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
@@ -36,6 +36,7 @@ enum Request {
     WorkspaceStatus(crate::workspace::Target),
     WorkspacePublish(crate::workspace::Target),
     CreateProject(NewProject),
+    CreatePart(Box<crate::part_creation::NewPart>),
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -54,6 +55,7 @@ enum Reply {
     WorkspaceStatus(WorkspaceStatus),
     WorkspacePublished(WorkspacePublished),
     CreatedProject(PathBuf),
+    CreatedPart(crate::part_creation::CreatedPart),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -216,7 +218,7 @@ fn exchange(
 ) -> Result<(Reply, Vec<u8>), Failure> {
     let writes = matches!(
         request,
-        Request::WorkspacePublish(_) | Request::CreateProject(_)
+        Request::WorkspacePublish(_) | Request::CreateProject(_) | Request::CreatePart(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -436,6 +438,27 @@ fn create_project(request: &NewProject) -> Result<(Reply, Vec<u8>), session::Ref
         &context,
     )?;
     Ok((Reply::CreatedProject(project.info.path), Vec::new()))
+}
+
+/// Authors a plate or member in the isolated model worker.
+pub fn create_part_at(
+    executable: &Path,
+    request: crate::part_creation::NewPart,
+    control: &Control,
+) -> Result<crate::part_creation::CreatedPart, Failure> {
+    let request = Request::CreatePart(Box::new(request));
+    match exchange(executable, request, Some(control))? {
+        (Reply::CreatedPart(part), bundle) if bundle.is_empty() => Ok(part),
+        _ => Err(unknown_outcome()),
+    }
+}
+
+fn create_part(
+    input: &crate::part_creation::NewPart,
+) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    steel::layer::install();
+    let part = crate::part_creation::create(input)?;
+    Ok((Reply::CreatedPart(part), Vec::new()))
 }
 
 /// Facts of the verified head that supplied a store snapshot.
@@ -677,6 +700,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::WorkspaceStatus(target) => build_workspace_status(&target),
         Request::WorkspacePublish(target) => build_workspace_publication(&target),
         Request::CreateProject(request) => create_project(&request),
+        Request::CreatePart(request) => create_part(&request),
         Request::ForeignView {
             source,
             include_bodies,

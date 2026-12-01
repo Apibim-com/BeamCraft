@@ -28,6 +28,8 @@ use beamcraft_commands::member::{
     CreateCurvedBeamRequest, CreateMemberRequest, CreatePolybeamRequest, create_curved_beam,
     create_member, create_polybeam,
 };
+pub(crate) use beamcraft_commands::part_creation::digest_option;
+use beamcraft_commands::part_creation::parse_contour as contour_points;
 use beamcraft_commands::part_view::{definition_name, display_kg, shared_definition};
 use beamcraft_commands::plate::{
     AcceptedBinding, CreateRequest, Created, Inspection, QuantityReport, accepted_binding, inspect,
@@ -719,11 +721,6 @@ pub(crate) fn check_project_option(
     }
 }
 
-pub(crate) fn digest_option(text: &str) -> Run<ContentDigest> {
-    text.parse::<ContentDigest>()
-        .map_err(|_| invalid("a digest is not 64 lower-case hexadecimal characters"))
-}
-
 /// Most candidates of an ambiguous name that an error response lists; the rest is counted and
 /// listed by `definitions --name NAME --offset N`. Sized so the response stays far inside the
 /// shared JSON encoder budgets whatever the number of definitions.
@@ -900,31 +897,6 @@ fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<SectionSha
     Ok(SectionShape::Parametric(ParametricSection::new(
         family, values,
     )?))
-}
-
-/// The plate contour of `--contour "X,Y[,Z];..."`: two or three components, in the order
-/// given. Winding, simplicity and the size floor are the kernel's to decide.
-fn contour_points(text: &str) -> Run<Vec<[f64; 3]>> {
-    if text.split(';').count() > 1024 {
-        return Err(Refusal {
-            rule_id: None,
-            code: ErrorCode::LimitExceeded,
-            message: "more than 1024 contour points",
-        });
-    }
-    text.split(';')
-        .map(|pair| {
-            let bad = || invalid("a contour point is not two or three numbers");
-            let mut parts = pair.split(',').map(|v| v.trim().parse::<f64>());
-            let mut next = || parts.next().transpose().map_err(|_| bad());
-            let (x, y, z) = (next()?, next()?, next()?);
-            match (x, y, z, next()?) {
-                (Some(x), Some(y), None, None) => Ok([x, y, 0.0]),
-                (Some(x), Some(y), Some(z), None) => Ok([x, y, z]),
-                _ => Err(bad()),
-            }
-        })
-        .collect()
 }
 
 /// The profile definition that explicit `define-profile`-style options describe: a rectangle from
