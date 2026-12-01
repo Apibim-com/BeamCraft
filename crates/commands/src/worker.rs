@@ -19,18 +19,21 @@ mod annotation;
 mod assembly;
 mod element;
 mod filters;
+mod history;
 mod ifc_export;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
 pub use element::{
-    ChangedElement, DeleteElement, DeleteSelection, delete_element_at, delete_selection_at,
+    ChangedElement, CopyPart, DeleteElement, DeleteSelection, copy_part_at, delete_element_at,
+    delete_selection_at,
 };
 pub use filters::matching_elements_at;
+pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK12";
+const MAGIC: [u8; 8] = *b"BCWORK13";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -63,6 +66,8 @@ enum Request {
     CreateAnnotation(crate::annotation::CreatePlacement),
     DeleteElement(DeleteElement),
     DeleteSelection(DeleteSelection),
+    CopyPart(CopyPart),
+    StepHistory(HistoryStep),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
     ListAssemblies {
@@ -107,6 +112,8 @@ enum Reply {
     CreatedAnnotation,
     DeletedElement(ChangedElement),
     SelectionDeleted(ChangedElement),
+    CopiedPart(ChangedElement),
+    HistoryStepped(HistoryChange),
     ExportedIfc(ExportedIfc),
     UpdatedElement(ChangedElement),
     Assemblies(Vec<crate::assembly::AssemblyView>),
@@ -280,6 +287,8 @@ fn exchange(
             | Request::CreateAnnotation(_)
             | Request::DeleteElement(_)
             | Request::DeleteSelection(_)
+            | Request::CopyPart(_)
+            | Request::StepHistory(_)
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
             | Request::EditAssembly(_)
@@ -772,6 +781,8 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::CreateAnnotation(request) => annotation::create(request),
         Request::DeleteElement(request) => element::delete(&request),
         Request::DeleteSelection(request) => element::delete_selection(&request),
+        Request::CopyPart(request) => element::copy_part(&request),
+        Request::StepHistory(request) => history::run(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
         Request::ListAssemblies { store } => assembly::list(&store),

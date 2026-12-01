@@ -14,6 +14,7 @@ use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use session::{Refusal, pipeline::host_uuid};
 use std::path::{Path, PathBuf};
+use steel::model::command::CopyElement;
 
 pub(super) fn mutation_context(actor: Option<&str>) -> Result<crate::level::LevelContext, Refusal> {
     let actor = match actor {
@@ -30,7 +31,7 @@ pub(super) fn mutation_context(actor: Option<&str>) -> Result<crate::level::Leve
 }
 
 /// Deletes one element from its current model.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteElement {
     /// Model store.
     pub store: PathBuf,
@@ -39,6 +40,22 @@ pub struct DeleteElement {
     pub id: ElementId,
     /// Acting identity when supplied by the client.
     pub actor: Option<String>,
+}
+
+/// Copies a part, either independently or as an instance of its shared definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopyPart {
+    /// Model store.
+    pub store: PathBuf,
+    /// Part to copy.
+    #[serde(with = "crate::view::identity")]
+    pub source: ElementId,
+    /// Acting profile when supplied by the client.
+    pub actor: Option<String>,
+    /// Model-space displacement in millimetres.
+    pub offset_mm: [f64; 3],
+    /// Whether the copy shares its canonical definition with the source.
+    pub instance: bool,
 }
 
 /// Removes selected elements, adjusting affected assembly memberships first.
@@ -94,6 +111,55 @@ pub fn delete_selection_at(
         (Reply::SelectionDeleted(last), bundle) if bundle.is_empty() => Ok(last),
         _ => Err(unknown_outcome()),
     }
+}
+
+/// Copies one part through the same application operation used by the CLI.
+pub fn copy_part_at(
+    executable: &Path,
+    request: CopyPart,
+    control: &Control,
+) -> Result<ChangedElement, Failure> {
+    let source = request.source;
+    match exchange(executable, Request::CopyPart(request), Some(control))? {
+        (Reply::CopiedPart(change), bundle) if change.id != source && bundle.is_empty() => {
+            Ok(change)
+        }
+        _ => Err(unknown_outcome()),
+    }
+}
+
+pub(super) fn copy_part(input: &CopyPart) -> Result<(Reply, Vec<u8>), Refusal> {
+    steel::layer::install();
+    let store = crate::view::open_store(&input.store)?;
+    let context = mutation_context(input.actor.as_deref())?;
+    let id = ElementId::from_uuid(fresh_id()?);
+    let request = crate::copy::CopyRequest {
+        op_id: context.op_id,
+        revision_id: context.revision_id,
+        actor: context.actor,
+        project: context.project,
+        workspace: context.workspace,
+        command: CopyElement {
+            source_id: input.source,
+            new_id: id,
+            name: None,
+            offset_mm: input.offset_mm,
+        },
+    };
+    let copy = if input.instance {
+        crate::copy::copy_instance
+    } else {
+        crate::copy::copy_element
+    };
+    let change = copy(&store, &request, &mut NoFault)?;
+    Ok((
+        Reply::CopiedPart(ChangedElement {
+            id: change.element.id(),
+            revision: (&change.revision).into(),
+            replayed: change.replayed,
+        }),
+        Vec::new(),
+    ))
 }
 
 pub(super) fn delete(input: &DeleteElement) -> Result<(Reply, Vec<u8>), Refusal> {

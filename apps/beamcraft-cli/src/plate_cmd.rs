@@ -16,7 +16,7 @@ use beamcraft_commands::definition::{
     DefineRequest, Defined, DefinitionRecord, define, definition_path,
 };
 use beamcraft_commands::delete::{DeleteRequest, DeletedKind, delete_element};
-use beamcraft_commands::edit::{UpdateRequest, UpdatedPart, update_element};
+use beamcraft_commands::edit::{UpdateRequest, UpdatedPart, translation_between, update_element};
 use beamcraft_commands::history::{Direction, Step, project_step, step, timeline};
 use beamcraft_commands::hole::{AddHoleRequest, add_hole_command};
 use beamcraft_commands::library::{
@@ -1464,7 +1464,7 @@ fn update_command(
     }
     let move_mm = move_from
         .zip(move_to)
-        .map(|(from, to)| [to[0] - from[0], to[1] - from[1], to[2] - from[2]]);
+        .map(|(from, to)| translation_between(from, to));
     let rotate = match (
         given("--rotate-about"),
         given("--rotate-axis"),
@@ -2730,7 +2730,7 @@ fn copy_command(
         return Err(invalid("--offset and --copy-from/--copy-to are exclusive"));
     }
     let offset_mm = if let Some((from, to)) = copy_from.zip(copy_to) {
-        [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
+        translation_between(from, to)
     } else {
         given("--offset").map_or(Ok([0.0; 3]), translation)?
     };

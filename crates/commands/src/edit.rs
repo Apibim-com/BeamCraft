@@ -45,6 +45,13 @@ use steel::engine::update::{UpdateEffect, effect};
 use steel::layer as steel_layer;
 use steel::model::command::UpdateElement;
 
+/// The world translation between two picked positions, in millimetres.
+pub fn translation_between(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let [from_x, from_y, from_z] = from;
+    let [to_x, to_y, to_z] = to;
+    [to_x - from_x, to_y - from_y, to_z - from_z]
+}
+
 /// Inputs of one `update_element` call beyond the command itself.
 #[derive(Debug, Clone)]
 pub struct UpdateRequest {
