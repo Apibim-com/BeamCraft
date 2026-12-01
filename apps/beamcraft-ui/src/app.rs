@@ -48,7 +48,6 @@ use session::settings::{self, CameraPreference, Settings};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use steel::engine::member::{AuthoredMember, ProfileInfo};
@@ -379,7 +378,7 @@ struct SelectJob {
 struct ColourJob {
     set: String,
     rx: Receiver<Result<crate::colour_sets::Overlay, String>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Cancellation,
     auto: bool,
 }
 
@@ -3530,7 +3529,7 @@ impl App {
             return;
         }
         // Built-in synchronous overlays (`Catalogue` from element kinds and `Part classes` from
-        // the inspection's `steel:class` map) apply on the spot with no CLI round trip.
+        // the inspection's `steel:class` map) apply directly from the snapshot.
         let instant = name == crate::colour_sets::CATALOGUE_SET_NAME
             || (name == crate::colour_sets::CLASS_SET_NAME
                 && !self.source.read_only()
@@ -3574,17 +3573,23 @@ impl App {
         let Some(set) = self.colour_sets.find(name).cloned() else {
             return;
         };
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let stats = Arc::clone(&self.stats);
+        let store = self.source.store.clone();
+        let manifest = self
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.snapshot.pin().revision());
+        let cancel = Cancellation::default();
+        let flag = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-colour".into())
             .spawn(move || {
-                let _ = tx.send(crate::colour_sets::evaluate(
-                    &cli, &store, &set, &flag, &stats,
-                ));
+                let result = command::model_worker()
+                    .and_then(|worker| {
+                        crate::colour_sets::evaluate(&worker, &store, &set, manifest, &flag)
+                    })
+                    .map_err(|error| format!("{}: {}", error.code, error.message));
+                let _ = tx.send(result);
             });
         match spawned {
             Ok(_) => {
@@ -3639,7 +3644,7 @@ impl App {
     /// catalogue default does not return while this window shows this model.
     fn clear_colour(&mut self) {
         if let Some(job) = &self.colour_job {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel.cancel();
         }
         self.colour_job = None;
         self.colour = None;
@@ -5150,7 +5155,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn applying_a_set_without_a_cli_reports_and_colours_nothing() {
+    fn applying_a_set_to_an_unusable_store_reports_and_colours_nothing() {
         let Some(mut app) = headless() else { return };
         app.apply_colour(crate::colour_sets::CLASS_SET_NAME);
         assert!(app.colour_job.is_some());
@@ -5161,7 +5166,10 @@ pub(crate) mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(app.colour_job.is_none(), "the missing CLI answers quickly");
+        assert!(
+            app.colour_job.is_none(),
+            "the unusable store is reported promptly"
+        );
         assert!(app.colour.is_none());
         assert!(matches!(app.colour_note, Some(Err(_))));
     }
@@ -5207,7 +5215,7 @@ pub(crate) mod tests {
             super::ColourJob {
                 set: crate::colour_sets::CATALOGUE_SET_NAME.into(),
                 rx,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: beamcraft_host::control::Cancellation::default(),
                 auto,
             }
         };

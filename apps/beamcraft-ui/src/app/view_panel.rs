@@ -2735,15 +2735,12 @@ impl App {
     /// time) and rebuilds the overlay of a view whose overrides, filters, matches or colour set
     /// changed. Views without overrides need none.
     pub(crate) fn poll_filter_overlays(&mut self) {
-        let Some(token) = self
-            .loaded
-            .as_ref()
-            .map(|l| l.snapshot.token().as_str().to_owned())
-        else {
+        let Some(loaded) = &self.loaded else {
             self.views.overlays.clear();
             return;
         };
-        self.views.matches.follow(&token);
+        let manifest = loaded.snapshot.pin().revision();
+        self.views.matches.follow(loaded.snapshot.token().as_str());
         self.views.matches.poll();
         let base = self.colour.as_ref().map(|(_, o)| std::sync::Arc::clone(o));
         let open: Vec<Uuid7> = self
@@ -2801,10 +2798,9 @@ impl App {
             );
         }
         if !wanted.is_empty() {
-            let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
             self.views
                 .matches
-                .request(&cli, &store, &self.stats, wanted);
+                .request(&self.source.store, manifest, wanted);
         }
     }
 

@@ -17,15 +17,20 @@ use std::path::{Path, PathBuf};
 
 mod annotation;
 mod element;
+mod filters;
 mod ifc_export;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use element::{ChangedElement, DeleteElement, delete_element_at};
+pub use filters::matching_elements_at;
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK10";
+const MAGIC: [u8; 8] = *b"BCWORK11";
 const MAX_REQUEST: usize = 32 * 1024;
+// Rule text uses its persistence codec inside the typed envelope. Escaping it can double
+// its byte length. Ordinary operations keep the smaller request budget.
+const MAX_FILTER_REQUEST: usize = MAX_REQUEST + 2 * crate::filters::MAX_RULE_BYTES;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -53,10 +58,25 @@ enum Request {
     DeleteElement(DeleteElement),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
+    MatchFilter {
+        store: String,
+        rule: String,
+        manifest: Option<String>,
+    },
     ForeignView {
         source: String,
         include_bodies: bool,
     },
+}
+
+impl Request {
+    fn byte_limit(&self) -> usize {
+        if matches!(self, Self::MatchFilter { .. }) {
+            MAX_FILTER_REQUEST
+        } else {
+            MAX_REQUEST
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,6 +97,7 @@ enum Reply {
     DeletedElement(ChangedElement),
     ExportedIfc(ExportedIfc),
     UpdatedElement(ChangedElement),
+    FilterMatches(Vec<filters::Match>),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -249,7 +270,7 @@ fn exchange(
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
-    if bytes.len() > MAX_REQUEST {
+    if bytes.len() > request.byte_limit() {
         return Err(request_limit());
     }
     let bundle_limit = if matches!(
@@ -710,13 +731,16 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut bytes = Vec::new();
     input
-        .take((MAX_REQUEST + 1) as u64)
+        .take((MAX_FILTER_REQUEST + 1) as u64)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_REQUEST {
+    if bytes.len() > MAX_FILTER_REQUEST {
         return Err(invalid());
     }
     let request = bytes.strip_prefix(&MAGIC).ok_or_else(invalid)?;
-    let request = serde_json::from_slice(request).map_err(|_| invalid())?;
+    let request: Request = serde_json::from_slice(request).map_err(|_| invalid())?;
+    if bytes.len() > request.byte_limit() {
+        return Err(invalid());
+    }
     let result = match request {
         Request::StoreView {
             store,
@@ -733,6 +757,11 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::DeleteElement(request) => element::delete(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
+        Request::MatchFilter {
+            store,
+            rule,
+            manifest,
+        } => filters::matches(&store, &rule, manifest.as_deref()),
         Request::ForeignView {
             source,
             include_bodies,
