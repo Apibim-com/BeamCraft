@@ -1152,7 +1152,6 @@ mod tests {
             .join("profile-store");
         std::fs::create_dir(&store).unwrap();
         app.source.store = store.clone();
-        assert!(!app.source.cli.exists());
 
         app.profile_catalog.creator_family = CreatorFamily::Chs;
         app.profile_catalog.creator = CreatorFamily::Chs.defaults();

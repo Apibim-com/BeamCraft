@@ -24,8 +24,6 @@ use beamcraft_ui::command;
 use beamcraft_ui::edit::Ray;
 use beamcraft_ui::props::{Properties, State};
 use beamcraft_ui::publish::{Phase, Publisher};
-use beamcraft_ui::source;
-use beamcraft_ui::stats::Stats;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -259,8 +257,7 @@ fn a_click_selects_what_is_on_screen_with_one_element_lookup() {
     let max = corner(at(element, &["world_max_mm"]));
     let centre = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
     let ray = |origin: [f64; 3], direction: [f64; 3]| Ray { origin, direction };
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &store, &stats).unwrap();
+    let snapshot = support::load_store(&store).unwrap();
     let installed = support::worker_for(&cli);
     let worker = stores.root.join(installed.file_name().unwrap());
     std::fs::copy(installed, &worker).unwrap();
@@ -462,10 +459,7 @@ fn a_reading_older_than_the_head_is_stale_and_is_never_edited() {
         PLATE,
         command::element_details(&support::worker_for(&cli), &ui, PLATE),
     );
-    let listed = command::definitions(&cli, &ui, &Stats::default())
-        .unwrap()
-        .head
-        .unwrap();
+    let listed = support::definitions(&ui).unwrap().head.unwrap();
     // The reading and the listing name the same revision.
     let read = props.details().unwrap().revision.clone();
     assert_eq!(read, listed);
@@ -487,11 +481,7 @@ fn a_reading_older_than_the_head_is_stale_and_is_never_edited() {
             "Elsewhere",
         ],
     );
-    props.observe_head(
-        command::definitions(&cli, &ui, &Stats::default())
-            .unwrap()
-            .head,
-    );
+    props.observe_head(support::definitions(&ui).unwrap().head);
     let Some(State::Stale { read, head: newest }) = props.state() else {
         panic!("expected stale");
     };

@@ -60,13 +60,12 @@ pub mod view_overlay;
 pub mod views;
 pub mod work_plane;
 
-/// A CLI rejection as the CLI reported it: the stable F04 code, its message and its
-/// diagnostics array (encoded JSON), each bounded by the reply cap of the caller.
+/// A model rejection with its stable code, message and encoded diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     /// The stable F04 code (`UNSUPPORTED_VERSION`, ...).
     pub code: String,
-    /// The CLI's message.
+    /// The operation diagnostic.
     pub message: String,
     /// The encoded `diagnostics` array; `[]` when the reply carried none.
     pub diagnostics: String,
@@ -79,8 +78,6 @@ pub enum Error {
     Input(&'static str),
     /// The engine refused the snapshot or one of its meshes.
     View(beamcraft_engine::ViewError),
-    /// The CLI process failed or answered without a readable rejection.
-    Cli(String),
     /// A model operation returned a rejection: its stable code, message and diagnostics, kept as
     /// they were so a caller of the window (`screenshot-view`) can relay them unchanged
     /// (issue 555 finding 6).
@@ -102,7 +99,6 @@ impl std::fmt::Display for Error {
         match self {
             Self::Input(what) => write!(f, "invalid input: {what}"),
             Self::View(e) => write!(f, "view snapshot refused: {}", e.code().as_str()),
-            Self::Cli(message) => write!(f, "beamcraft CLI: {message}"),
             Self::Rejected(r) => write!(f, "{}: {}", r.code, r.message),
             Self::NoRevision => f.write_str("the store has no revision yet"),
             Self::NoAdapter => f.write_str("no native graphics adapter"),

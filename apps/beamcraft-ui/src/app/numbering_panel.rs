@@ -552,7 +552,6 @@ mod tests {
             .join("numbering-store");
         std::fs::create_dir(&path).unwrap();
         app.source.store = path.clone();
-        assert!(!app.source.cli.exists());
         let worker = command::model_worker().unwrap();
         let control = command::control_for(Cancellation::default()).unwrap();
         let plate = worker::create_part_at(

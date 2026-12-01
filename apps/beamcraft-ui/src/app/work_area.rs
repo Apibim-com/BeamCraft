@@ -2046,7 +2046,7 @@ mod tests {
             .and_then(|j| j.string().ok())
             .map(str::to_owned)
             .unwrap_or_else(|| panic!("the group lists its id"));
-        let snapshot = crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap();
+        let snapshot = crate::source::load_store(&store).unwrap();
         let id = beamcraft_engine::ElementId::parse(&group).unwrap();
         assert!(
             beamcraft_engine::query::feature::element_edges(&snapshot, &id).is_err(),

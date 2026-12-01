@@ -15,7 +15,6 @@
 use beamcraft_engine::Representation;
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::scene::Scene;
-use beamcraft_ui::stats::Stats;
 use beamcraft_ui::tools::{BY_NAME, MemberKind, PlateForm, ToolKind, Tools};
 use beamcraft_ui::{Error, command, source};
 use std::path::{Path, PathBuf};
@@ -213,7 +212,7 @@ fn a_plate_from_the_tool_equals_the_plate_made_by_hand() {
     // Preview and cancel publish nothing: the store has no revision at all.
     tools.cancel();
     assert!(tools.begin_commit(&ui).is_none());
-    match source::load(&cli, &ui, &Stats::default()) {
+    match support::load_store(&ui) {
         Err(Error::NoRevision) => (),
         other => panic!("a cancelled preview must publish nothing, got {other:?}"),
     }
@@ -277,7 +276,7 @@ fn a_plate_from_the_tool_equals_the_plate_made_by_hand() {
     assert_eq!(text(&a, &["element_id"]), created.element_id);
 
     // The viewport reload sees the accepted revision the command reported.
-    let snapshot = source::load(&cli, &ui, &Stats::default()).unwrap();
+    let snapshot = support::load_store(&ui).unwrap();
     assert_eq!(
         snapshot.pin().revision().to_string(),
         created.manifest_digest
@@ -324,7 +323,7 @@ fn a_member_from_the_tool_equals_the_member_made_by_hand() {
     // The choices come from the store's definitions, as the panel lists them: the generated
     // display name (A07.2) leads, the dimensions follow. The store defines no environment, so
     // the neutral fallback of the layered lookup offers the shipped generic sections beside it.
-    let definitions = command::definitions(&cli, &ui, &Stats::default()).unwrap();
+    let definitions = support::definitions(&ui).unwrap();
     let defined = definitions
         .profiles
         .iter()
@@ -414,7 +413,7 @@ fn a_member_from_the_tool_equals_the_member_made_by_hand() {
         assert_eq!(at(&a, path), at(&b, path), "{path:?}");
     }
     assert_eq!(bounds(&cli, &ui), bounds(&cli, &hand));
-    let snapshot = source::load(&cli, &ui, &Stats::default()).unwrap();
+    let snapshot = support::load_store(&ui).unwrap();
     assert_eq!(
         snapshot.pin().revision().to_string(),
         created.manifest_digest
@@ -463,10 +462,7 @@ fn an_engine_refusal_reaches_the_panel_and_publishes_nothing() {
     assert_eq!(error.code, "INVALID_ARGUMENT");
     assert_eq!(error.code, text(&reply, &["code"]));
     assert_eq!(error.message, text(&reply, &["message"]));
-    assert!(matches!(
-        source::load(&cli, &ui, &Stats::default()),
-        Err(Error::NoRevision)
-    ));
+    assert!(matches!(support::load_store(&ui), Err(Error::NoRevision)));
 
     // A member that names a profile the store does not have.
     let mut member = Tools::default();
@@ -500,26 +496,16 @@ fn a_refresh_runs_off_the_ui_thread_and_keeps_its_two_results_apart() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
     let ui = stores.ui();
-    let refresh = |cli: PathBuf, store: PathBuf| {
-        std::thread::spawn(move || {
-            source::reload(
-                &cli,
-                &store,
-                &source::Known::default(),
-                None,
-                &Stats::default(),
-            )
-        })
-        .join()
-        .unwrap()
+    let refresh = |store: PathBuf| {
+        std::thread::spawn(move || support::refresh_store(&store, &source::Known::default(), None))
+            .join()
+            .unwrap()
     };
-    // No revision yet: the scene reports the typed empty state and the definitions listing
-    // answers with the CLI's own NOT_FOUND.
-    let empty = refresh(cli.clone(), ui.clone());
+    // The typed empty scene and catalogue refusal come from one worker read.
+    let empty = refresh(ui.clone());
     assert!(matches!(&empty.scene, Err(Error::NoRevision)));
     assert_eq!(empty.definitions.unwrap_err().code, "NOT_FOUND");
-    // The failed export, then the definitions on their own.
-    assert_eq!(empty.timing.processes, 2);
+    assert_eq!(empty.timing.processes, 1);
 
     let store = ui.to_str().unwrap();
     ok(
@@ -548,7 +534,7 @@ fn a_refresh_runs_off_the_ui_thread_and_keeps_its_two_results_apart() {
             "5",
         ],
     );
-    let full = refresh(cli.clone(), ui.clone());
+    let full = refresh(ui.clone());
     let source::Refreshed::New(new) = full.scene.unwrap() else {
         panic!("a first refresh reads a new snapshot");
     };
@@ -573,8 +559,7 @@ fn a_refresh_runs_off_the_ui_thread_and_keeps_its_two_results_apart() {
         token: Some(snapshot.token().clone()),
         resident: scene.meshes.iter().map(|m| m.digest).collect(),
     };
-    let stats = Stats::default();
-    let again = std::thread::spawn(move || source::reload(&cli, &ui, &known, None, &stats))
+    let again = std::thread::spawn(move || support::refresh_store(&ui, &known, None))
         .join()
         .unwrap();
     assert!(matches!(again.scene, Ok(source::Refreshed::Unchanged)));
@@ -608,21 +593,22 @@ fn a_snapshot_export_that_misses_its_deadline_is_a_typed_error() {
             "5",
         ],
     );
-    // A zero deadline cannot be met by a process that has just started: it is stopped.
-    match source::load_within(&cli, &ui, std::time::Duration::ZERO, &Stats::default()) {
-        Err(Error::Cli(message)) => {
-            assert!(message.contains("did not finish in time"), "{message}")
-        }
-        other => panic!("expected a deadline error, got {other:?}"),
-    }
-    // The same call within the default deadline succeeds.
-    assert!(source::load(&cli, &ui, &Stats::default()).is_ok());
-    let missing = source::load(
-        &stores.root.join("no-such-beamcraft"),
-        &ui,
-        &Stats::default(),
-    );
-    assert!(matches!(missing, Err(Error::Cli(m)) if m.contains("CLI_UNAVAILABLE")));
+    use beamcraft_host::control::{Cancellation, Control};
+    use beamcraft_model::ErrorCode;
+    let expired = Control {
+        deadline: std::time::Instant::now(),
+        cancellation: Cancellation::default(),
+    };
+    let worker = support::worker_for(&cli);
+    let view = |worker: &Path, control| {
+        beamcraft_commands::worker::store_view_at(worker, ui.to_str().unwrap(), false, control)
+    };
+    let error = view(&worker, Some(&expired)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::BackendUnavailable);
+    assert!(error.message.contains("did not finish in time"));
+    assert!(support::load_store(&ui).is_ok());
+    let missing = view(&stores.root.join("no-such-worker"), None).unwrap_err();
+    assert_eq!(missing.code, ErrorCode::BackendUnavailable);
 }
 
 #[test]
@@ -670,7 +656,7 @@ fn a_work_plane_plate_from_the_ui_matches_explicit_cli_plane_input() {
         assert_eq!(a.get(key).unwrap(), b.get(key).unwrap(), "{key}");
     }
     assert_eq!(bounds(&cli, &ui), bounds(&cli, &hand));
-    let snapshot = source::load(&cli, &ui, &Stats::default()).unwrap();
+    let snapshot = support::load_store(&ui).unwrap();
     let token = snapshot.token().clone();
     let plane = pick_work_plane(&snapshot, [100., 0., 50.], [0., 1., 0.])
         .unwrap()
