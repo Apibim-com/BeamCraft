@@ -26,6 +26,17 @@ pub fn cli(ui: &Path) -> Option<PathBuf> {
     Some(cli)
 }
 
+/// Resolves the model worker beside either test client.
+pub fn worker_for(client: &Path) -> PathBuf {
+    let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+    let worker = client.with_file_name(name);
+    assert!(
+        worker.is_file(),
+        "build beamcraft-usd-worker before UI acceptance"
+    );
+    worker
+}
+
 #[test]
 #[should_panic(expected = "required CLI binary is missing")]
 fn a_missing_cli_is_a_failed_check_not_a_successful_skip() {

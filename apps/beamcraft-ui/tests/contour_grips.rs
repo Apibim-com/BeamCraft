@@ -388,8 +388,7 @@ fn the_selection_carries_the_contour_and_the_placement() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
     twin_plates(&cli, &stores);
-    let stats = Stats::default();
-    let info = command::element_info(&cli, &stores.ui(), ID, &stats).unwrap();
+    let info = command::element_info(&support::worker_for(&cli), &stores.ui(), ID).unwrap();
     let contour = info.contour.expect("a flat plate carries its contour");
     assert_eq!(contour.points.len(), 5);
     // The placement the reply reports maps the authored points back onto themselves.
@@ -441,7 +440,7 @@ fn the_selection_carries_the_contour_and_the_placement() {
             MEMBER,
         ],
     );
-    let member = command::element_info(&cli, &stores.ui(), MEMBER, &stats).unwrap();
+    let member = command::element_info(&support::worker_for(&cli), &stores.ui(), MEMBER).unwrap();
     assert!(
         member.contour.is_none(),
         "a member carries no contour, so it gets no grips"
@@ -468,7 +467,7 @@ fn a_rotated_plate_still_maps_its_drag_onto_its_own_plane() {
             ID,
         ],
     );
-    let info = command::element_info(&cli, &stores.ui(), ID, &Stats::default()).unwrap();
+    let info = command::element_info(&support::worker_for(&cli), &stores.ui(), ID).unwrap();
     let contour: PlateContour = info
         .contour
         .expect("a rotated flat plate carries its contour");
@@ -521,7 +520,7 @@ fn an_applied_corner_matches_the_hand_typed_command_and_the_selection_sees_it() 
         "the applied form and the hand-typed command save the same result"
     );
     // The selection carries the treatment, prefilled for the next edit of that corner.
-    let contour = command::element_info(&cli, &stores.ui(), ID, &Stats::default())
+    let contour = command::element_info(&support::worker_for(&cli), &stores.ui(), ID)
         .unwrap()
         .contour
         .expect("the plate still carries its contour");

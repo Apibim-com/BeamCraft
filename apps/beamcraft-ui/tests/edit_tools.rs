@@ -19,6 +19,7 @@
 
 use beamcraft_engine::Representation;
 use beamcraft_engine::query::pick::SelectionFilter;
+use beamcraft_host::control::Cancellation;
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::camera::Camera;
 use beamcraft_ui::edit::{EditKind, Editor, Target, ndc_of, pick_in, pick_point_in, ray_through};
@@ -27,7 +28,7 @@ use beamcraft_ui::stats::Stats;
 use beamcraft_ui::{command, source};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -191,7 +192,7 @@ fn target(store: &Path) -> Target<'_> {
 
 /// Selects `id` the way the window does after a click: the details from the engine's inspection.
 fn select(cli: &Path, store: &Path, editor: &mut Editor, id: &str) {
-    editor.select(command::element_info(cli, store, id, &Stats::default()).unwrap());
+    editor.select(command::element_info(&support::worker_for(cli), store, id).unwrap());
 }
 
 /// Runs a staged edit exactly as the window's Commit does.
@@ -275,12 +276,11 @@ fn a_click_selects_what_the_engine_picks() {
         let ray = ray_through(&view, ndc, scene.origin_mm).unwrap();
         // The window picks in its own process on the snapshot it shows.
         let selected = command::select(
-            &cli,
+            &support::worker_for(&cli),
             &stores.ui(),
             &snapshot,
             &ray,
-            &AtomicBool::new(false),
-            &Stats::default(),
+            &Cancellation::default(),
             SelectionFilter::ALL,
             None,
             None,
@@ -310,12 +310,11 @@ fn a_click_selects_what_the_engine_picks() {
         None
     );
     let picked = command::select(
-        &cli,
+        &support::worker_for(&cli),
         &stores.ui(),
         &snapshot,
         &ray,
-        &AtomicBool::new(false),
-        &Stats::default(),
+        &Cancellation::default(),
         SelectionFilter::ALL,
         None,
         None,
@@ -421,12 +420,11 @@ fn a_click_selects_an_i_section_member_and_a_holed_plate() {
         let ndc = ndc_of(pixel, [0.0, 0.0], size).unwrap();
         let ray = ray_through(&view, ndc, scene.origin_mm).unwrap();
         let selected = command::select(
-            &cli,
+            &support::worker_for(&cli),
             &stores.ui(),
             &snapshot,
             &ray,
-            &AtomicBool::new(false),
-            &Stats::default(),
+            &Cancellation::default(),
             SelectionFilter::ALL,
             None,
             None,
@@ -535,7 +533,7 @@ fn a_copy_and_a_delete_from_the_tool_equal_the_same_by_hand() {
     assert_eq!(state(&cli, &ui).len(), 2);
     // The deleted element is gone from the accepted revision.
     assert_eq!(
-        command::element_info(&cli, &ui, &copy_id, &Stats::default())
+        command::element_info(&support::worker_for(&cli), &ui, &copy_id)
             .unwrap_err()
             .code,
         "NOT_FOUND"

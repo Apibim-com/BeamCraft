@@ -49,6 +49,7 @@ pub mod magnetic;
 pub mod member;
 pub mod numbering;
 pub mod numbering_approval;
+pub mod part_view;
 pub mod plate;
 pub mod plate_draft;
 pub mod preset;

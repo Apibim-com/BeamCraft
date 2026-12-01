@@ -187,7 +187,7 @@ pub fn guides(inspection: &Inspection) -> Result<ViewGuides, Refusal> {
     })
 }
 
-mod identity {
+pub(crate) mod identity {
     use super::ElementId;
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 

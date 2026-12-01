@@ -28,6 +28,7 @@ use beamcraft_commands::member::{
     CreateCurvedBeamRequest, CreateMemberRequest, CreatePolybeamRequest, create_curved_beam,
     create_member, create_polybeam,
 };
+use beamcraft_commands::part_view::{definition_name, display_kg, shared_definition};
 use beamcraft_commands::plate::{
     AcceptedBinding, CreateRequest, Created, Inspection, QuantityReport, accepted_binding, inspect,
 };
@@ -4079,19 +4080,6 @@ pub(crate) fn triple(values: [f64; 3]) -> Run<Json> {
     ))
 }
 
-/// A mass rounded to the human reports' shared display precision — the BOM's two decimals
-/// (axisrow/BeamCraft#490 finding 3, visual audit axisrow/BeamCraft#562 item 40: `inspect` printed `22.5` where the BOM and
-/// the schedule printed `22.54`). A non-zero mass never displays as zero (visual audit
-/// axisrow/BeamCraft#562 item 39): the exact value keeps the cell instead. The stored and exact fields are
-/// never rounded.
-fn display_kg(kg: f64) -> f64 {
-    let rounded = (kg * 100.0).round() / 100.0;
-    if rounded == 0.0 && kg != 0.0 {
-        return kg;
-    }
-    rounded
-}
-
 /// The quantities of a plate or a member.
 ///
 /// `volume.mm3`, `volume.m3` and `mass.kg` are the NET values and keep the names of the first
@@ -4480,12 +4468,11 @@ pub(crate) fn definitions_json(
 
 /// The levels of the model as pickers need them: identity, name and elevation.
 fn level_choices_json(inspection: &Inspection) -> Run<Json> {
-    beamcraft_commands::level::views(&inspection.levels)
-        .iter()
+    beamcraft_commands::catalog::level_choices(inspection)
         .map(|level| {
             Ok(Json::object([
-                ("id", Json::text(level.id.to_string())),
-                ("name", Json::text(level.name.clone())),
+                ("id", Json::text(level.id)),
+                ("name", Json::text(level.name)),
                 ("elevation_mm", num(level.elevation_mm)?),
             ]))
         })
@@ -4919,24 +4906,15 @@ fn with_stored(element: Json, id: ElementId, inspection: &Inspection) -> Run<Jso
     let Json::Object(mut object) = element else {
         return Ok(element);
     };
-    let count = match inspection.instances.group_size(id) {
-        Ok(count) => count,
-        Err(error) if error.code == ErrorCode::NotFound => 1,
-        Err(error) => return Err(error.into()),
-    };
+    let shared = shared_definition(inspection, id)?;
     object.insert(
         "shared_definition".into(),
-        if count > 1 {
+        shared.map_or(Json::Null, |shared| {
             Json::object([
-                (
-                    "id",
-                    Json::text(inspection.instances.definition(id)?.to_string()),
-                ),
-                ("part_count", Json::uint(count as u64)),
+                ("id", Json::text(shared.owner.to_string())),
+                ("part_count", Json::uint(shared.part_count as u64)),
             ])
-        } else {
-            Json::Null
-        },
+        }),
     );
     if let Some(report) = inspection.quantities.get(&id) {
         object.insert("stored_quantities".into(), stored_json(report)?);
@@ -4964,8 +4942,7 @@ fn with_names(
     };
     let name = |digest: Option<ContentDigest>| {
         digest
-            .and_then(|d| inspection.definitions.get(&d))
-            .and_then(|record| record.display_name())
+            .and_then(|digest| definition_name(inspection, digest))
             .map_or(Json::Null, Json::text)
     };
     if profile.is_some() {
