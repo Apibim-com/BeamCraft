@@ -24,14 +24,14 @@ use crate::plate::{check_footprint, number, prior_op_with, property, replay_summ
 use crate::publication::{PublishRequest, changed_layers, publish_revision};
 use beamcraft_engine::footprint::Footprint;
 use beamcraft_engine::level::{HolderKind, LevelRecord, Levels};
-use beamcraft_host::revision::{CommitHook, CommitOutcome, RevisionError, RevisionStore, Uuid7};
+use beamcraft_host::revision::{CommitHook, CommitOutcome, RevisionError, RevisionStore};
 use beamcraft_layer_engine::authored::{
     Change, Element, Placement as LayerPlacement, Prepare, Shape, schema_identity, validate_layers,
 };
 use beamcraft_layer_engine::{Control, OpenRequest, Prim, Reader};
 use beamcraft_model::command::{CommandError, CreateLevel, UpdateLevel};
 use beamcraft_model::error::ErrorCode;
-use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
+use beamcraft_model::id::{ElementId, ProjectId, WorkspaceId};
 use beamcraft_model::level::CreateLevels;
 use session::Refusal;
 use session::pipeline::{
@@ -42,19 +42,7 @@ use std::collections::BTreeMap;
 use steel::engine::transaction::PriorOp;
 
 /// Identities of one D2 call beyond the command itself.
-#[derive(Debug, Clone)]
-pub struct LevelContext {
-    /// The logical operation.
-    pub op_id: OpId,
-    /// Identity of the revision this call creates.
-    pub revision_id: RevisionId,
-    /// The acting user (trusted context).
-    pub actor: Uuid7,
-    /// Project of a store that has no revision yet; its first revision records it.
-    pub project: ProjectId,
-    /// Workspace of a store that has no revision yet.
-    pub workspace: WorkspaceId,
-}
+pub type LevelContext = crate::CommandContext;
 
 /// One level of the head.
 #[derive(Debug, Clone, PartialEq)]

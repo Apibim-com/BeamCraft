@@ -20,14 +20,16 @@
 
 use super::{App, field, workbench};
 use crate::command;
-use crate::edit::{ContourEdit, PlateContour, Ray, ndc_of, ray_through};
+use crate::edit::{PlateContour, Ray, ndc_of, ray_through};
 use crate::theme::{BRAND, BRAND_LIGHT, TEAL};
-use beamcraft_engine::solid::rotate_vector;
+use beamcraft_commands::edit::ContourEdit;
+use beamcraft_commands::worker::{EditContour, edit_contour_at};
+use beamcraft_engine::{ElementId, solid::rotate_vector};
+use beamcraft_host::control::Cancellation;
 use beamcraft_model::limits::COORDINATE_CAP_MM;
 #[cfg(test)]
 use egui::Color32;
 use egui::{Pos2, Rect, Response, Stroke, Vec2};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use steel::model::command::CornerTreatment;
 
@@ -196,12 +198,7 @@ pub(crate) struct Grips {
     /// The corner editor open on one vertex, if any.
     corner: Option<CornerEditor>,
     /// The contour edit running on a worker thread.
-    job: Option<
-        Receiver<(
-            ContourEdit,
-            Result<command::Output, crate::tools::ToolError>,
-        )>,
-    >,
+    job: Option<Receiver<Result<&'static str, crate::tools::ToolError>>>,
 }
 
 impl Grips {
@@ -607,7 +604,7 @@ impl App {
         false
     }
 
-    /// Runs one contour edit through the same CLI command a user types, on a worker thread.
+    /// Commits one contour edit in the isolated model worker.
     /// One command is one revision, so a released drag is exactly one undo unit.
     pub(crate) fn start_contour_commit(&mut self, edit: ContourEdit) {
         if self.other_command_running() {
@@ -619,16 +616,41 @@ impl App {
         let Some(selected) = self.editor.selected() else {
             return;
         };
-        let args = edit.args(&self.source.store, &selected.id);
-        let cli = self.source.cli.clone();
+        let id = match ElementId::parse(&selected.id) {
+            Ok(id) => id,
+            Err(error) => {
+                self.edit_note = Some(Err(error.to_string()));
+                return;
+            }
+        };
+        let done = match edit {
+            ContourEdit::MoveVertex { .. } => "Moved the contour vertex",
+            ContourEdit::InsertVertex { .. } => "Inserted a contour vertex",
+            ContourEdit::DeleteVertex { .. } => "Deleted the contour vertex",
+            ContourEdit::SetCorner { .. } => "Set the corner treatment",
+            ContourEdit::MoveEdge { .. } => "Moved the contour edge",
+        };
+        let request = EditContour {
+            store: self.source.store.clone(),
+            id,
+            expected_manifest: self
+                .loaded
+                .as_ref()
+                .map(|loaded| loaded.snapshot.pin().revision().to_string()),
+            edit,
+        };
         let (tx, rx) = channel();
         self.contour.job = Some(rx);
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-contour".into())
             .spawn(move || {
-                let output = command::run(&cli, &args, command::DEADLINE, &stats);
-                let _ = tx.send((edit, output));
+                let result = (|| {
+                    let worker = command::model_worker()?;
+                    let control = command::control_for(Cancellation::default())?;
+                    edit_contour_at(&worker, request, &control)?;
+                    Ok(done)
+                })();
+                let _ = tx.send(result);
             });
         if spawned.is_err() {
             self.contour.job = None;
@@ -706,38 +728,31 @@ impl App {
         let Some(rx) = &self.contour.job else {
             return;
         };
-        let received = match rx.try_recv() {
-            Ok(received) => received,
+        let result = match rx.try_recv() {
+            Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                // The thread died before sending: nothing was committed by it, so nothing is
-                // reloaded; the note says the run failed.
-                (
-                    ContourEdit::DeleteVertex { vertex: usize::MAX },
-                    Err(crate::tools::ToolError::local(
-                        "CLI_FAILED",
-                        "the contour edit thread ended without a result",
-                    )),
-                )
-            }
+            Err(TryRecvError::Disconnected) => Err(crate::tools::ToolError::local(
+                "OUTCOME_UNKNOWN",
+                "the contour edit thread ended without a result",
+            )),
         };
         self.contour.job = None;
-        let (edit, output) = received;
-        let parsed =
-            output.and_then(|o| crate::edit::parse_contour_edited(&edit, o.code, &o.stdout));
-        match parsed {
-            Ok(_) => {
+        match result {
+            Ok(done) => {
                 // An accepted edit may have shifted the vertex indices (an insert or a
                 // delete): an open corner editor would name the wrong vertex after this.
                 self.contour.corner = None;
                 self.invalidate_select();
                 self.reload();
-                self.edit_note = Some(Ok(format!("{}.", edit.done())));
+                self.edit_note = Some(Ok(format!("{done}.")));
                 self.refresh_selection();
                 self.refresh_status();
             }
             Err(e) => {
-                if e.code == "OUTCOME_UNKNOWN" {
+                if matches!(
+                    e.code.as_str(),
+                    "OUTCOME_UNKNOWN" | "BASE_REVISION_MISMATCH"
+                ) {
                     // The command may have committed before it was stopped: the same index
                     // hazard as an accepted edit.
                     self.contour.corner = None;
@@ -756,7 +771,6 @@ impl App {
 mod tests {
     use super::*;
     use crate::camera::Camera;
-    use std::path::Path;
 
     /// A unit-placement square, plate-local millimetres.
     fn square() -> PlateContour {
@@ -944,97 +958,6 @@ mod tests {
         let [vertex, edge] = grip_colours();
         assert_eq!(vertex, BRAND);
         assert_eq!(edge, TEAL);
-    }
-
-    #[test]
-    fn args_match_what_a_user_types() {
-        let store = Path::new("/tmp/store");
-        let move_edit = ContourEdit::MoveVertex {
-            vertex: 2,
-            to: [1.0, -2.0],
-        };
-        assert_eq!(
-            move_edit.args(store, "id-1"),
-            vec![
-                "move-plate-vertex",
-                "--store",
-                "/tmp/store",
-                "--id",
-                "id-1",
-                "--vertex",
-                "2",
-                "--to",
-                "1.0,-2.0"
-            ]
-        );
-        let insert = ContourEdit::InsertVertex {
-            edge: 0,
-            at: [3.5, 4.0],
-        };
-        assert_eq!(
-            insert.args(store, "id-1")[..2],
-            ["insert-plate-vertex", "--store"]
-        );
-        let delete = ContourEdit::DeleteVertex { vertex: 1 };
-        assert_eq!(
-            delete.args(store, "id-1")[..2],
-            ["delete-plate-vertex", "--store"]
-        );
-        let sharp = ContourEdit::SetCorner {
-            vertex: 3,
-            treatment: None,
-        };
-        let args = sharp.args(store, "id-1");
-        assert_eq!(args.first(), Some(&"set-plate-corner".to_owned()));
-        assert_eq!(args.last(), Some(&"sharp".to_owned()));
-        let round = ContourEdit::SetCorner {
-            vertex: 0,
-            treatment: Some(CornerTreatment::Round { radius_mm: 25.0 }),
-        };
-        assert_eq!(
-            round.args(store, "id-1").last(),
-            Some(&"round:25.0".to_owned())
-        );
-        let chamfer = ContourEdit::SetCorner {
-            vertex: 0,
-            treatment: Some(CornerTreatment::Chamfer {
-                d1_mm: 100.0,
-                d2_mm: 50.0,
-            }),
-        };
-        assert_eq!(
-            chamfer.args(store, "id-1").last(),
-            Some(&"chamfer:100.0,50.0".to_owned())
-        );
-        let symmetric = ContourEdit::SetCorner {
-            vertex: 0,
-            treatment: Some(CornerTreatment::Chamfer {
-                d1_mm: 100.0,
-                d2_mm: 100.0,
-            }),
-        };
-        assert_eq!(
-            symmetric.args(store, "id-1").last(),
-            Some(&"chamfer:100.0".to_owned())
-        );
-        let edge = ContourEdit::MoveEdge {
-            edge: 3,
-            delta: [12.0, -7.5],
-        };
-        assert_eq!(
-            edge.args(store, "id-1"),
-            vec![
-                "move-plate-edge",
-                "--store",
-                "/tmp/store",
-                "--id",
-                "id-1",
-                "--edge",
-                "3",
-                "--delta",
-                "12.0,-7.5"
-            ]
-        );
     }
 
     #[test]
