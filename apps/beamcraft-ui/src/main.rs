@@ -425,32 +425,14 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             Some(&overlay),
             beamcraft_engine::KindFilter::SHOW_ALL,
         )?;
-        // The resolved D06 annotations ride the screenshot like the grid guides (issue 562
-        // item 37): the same `annotation-list` query the window's panel runs, painted by the
-        // same painter. A store without annotations or a failed query renders without them;
-        // a source file has no store to query, so it renders without them.
         let annotations = if ifc_source.is_some() {
             Vec::new()
         } else {
-            beamcraft_ui::command::run(
-                &cli()?,
-                &[
-                    "annotation-list".to_owned(),
-                    "--store".to_owned(),
-                    store
-                        .as_deref()
-                        .ok_or_else(usage)?
-                        .to_string_lossy()
-                        .into_owned(),
-                ],
-                std::time::Duration::from_secs(30),
-                &stats,
-            )
-            .ok()
-            .and_then(|out| {
-                beamcraft_ui::app::annotation_panel::parse_rows(out.code, &out.stdout).ok()
-            })
-            .unwrap_or_default()
+            beamcraft_ui::app::annotation_panel::load(store.as_deref().ok_or_else(usage)?)
+                .ok()
+                .filter(|view| view.token == snapshot.token().as_str())
+                .map(|view| view.rows)
+                .unwrap_or_default()
         };
         let saved = screenshot::capture(
             &scene,

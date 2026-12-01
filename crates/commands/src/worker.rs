@@ -15,7 +15,12 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: [u8; 8] = *b"BCWORK07";
+mod annotation;
+mod element;
+pub use annotation::{annotations_at, create_annotation_at};
+pub use element::{ChangedElement, DeleteElement, delete_element_at};
+
+const MAGIC: [u8; 8] = *b"BCWORK08";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
@@ -37,6 +42,11 @@ enum Request {
     WorkspacePublish(crate::workspace::Target),
     CreateProject(NewProject),
     CreatePart(Box<crate::part_creation::NewPart>),
+    ListAnnotations {
+        store: String,
+    },
+    CreateAnnotation(crate::annotation::CreatePlacement),
+    DeleteElement(DeleteElement),
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -56,6 +66,9 @@ enum Reply {
     WorkspacePublished(WorkspacePublished),
     CreatedProject(PathBuf),
     CreatedPart(crate::part_creation::CreatedPart),
+    Annotations(crate::annotation::View),
+    CreatedAnnotation,
+    DeletedElement(ChangedElement),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -218,7 +231,11 @@ fn exchange(
 ) -> Result<(Reply, Vec<u8>), Failure> {
     let writes = matches!(
         request,
-        Request::WorkspacePublish(_) | Request::CreateProject(_) | Request::CreatePart(_)
+        Request::WorkspacePublish(_)
+            | Request::CreateProject(_)
+            | Request::CreatePart(_)
+            | Request::CreateAnnotation(_)
+            | Request::DeleteElement(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -701,6 +718,9 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::WorkspacePublish(target) => build_workspace_publication(&target),
         Request::CreateProject(request) => create_project(&request),
         Request::CreatePart(request) => create_part(&request),
+        Request::ListAnnotations { store } => annotation::read(&store),
+        Request::CreateAnnotation(request) => annotation::create(request),
+        Request::DeleteElement(request) => element::delete(&request),
         Request::ForeignView {
             source,
             include_bodies,
