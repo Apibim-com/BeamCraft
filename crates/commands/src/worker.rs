@@ -16,6 +16,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 mod annotation;
+mod array;
 mod assembly;
 mod contour;
 mod element;
@@ -26,6 +27,7 @@ mod ifc_export;
 mod level;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
+pub use array::{ArrayParts, array_parts_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
 pub use contour::{EditContour, edit_contour_at};
 pub use element::{
@@ -42,7 +44,7 @@ pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK16";
+const MAGIC: [u8; 8] = *b"BCWORK17";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -76,6 +78,7 @@ enum Request {
     DeleteElement(DeleteElement),
     DeleteSelection(DeleteSelection),
     CopyPart(CopyPart),
+    ArrayParts(ArrayParts),
     StepHistory(HistoryStep),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
@@ -125,6 +128,9 @@ enum Reply {
     DeletedElement(ChangedElement),
     SelectionDeleted(ChangedElement),
     CopiedPart(ChangedElement),
+    ArrayCreated {
+        copies: usize,
+    },
     HistoryStepped(HistoryChange),
     ExportedIfc(ExportedIfc),
     UpdatedElement(ChangedElement),
@@ -305,6 +311,7 @@ fn exchange(
             | Request::DeleteElement(_)
             | Request::DeleteSelection(_)
             | Request::CopyPart(_)
+            | Request::ArrayParts(_)
             | Request::StepHistory(_)
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
@@ -802,6 +809,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::DeleteElement(request) => element::delete(&request),
         Request::DeleteSelection(request) => element::delete_selection(&request),
         Request::CopyPart(request) => element::copy_part(&request),
+        Request::ArrayParts(request) => array::commit(request),
         Request::StepHistory(request) => history::run(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
