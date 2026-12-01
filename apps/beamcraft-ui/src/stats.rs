@@ -46,6 +46,19 @@ impl Counter {
     pub fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
+
+    pub(crate) fn track(&self) -> Active<'_> {
+        self.add(1);
+        Active(self)
+    }
+}
+
+pub(crate) struct Active<'a>(&'a Counter);
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.decrement();
+    }
 }
 
 impl Default for Counter {
@@ -87,6 +100,8 @@ pub struct Stats {
     pub reloads_applied: Counter,
     /// Current selection answers with an error in the pick, the details or the properties.
     pub select_errors: Counter,
+    /// Gauge of active selection reads, including cancelled reads still being reaped.
+    pub(crate) select_reads: Counter,
     /// Gauge: CPU bytes of display buffers (expanded vertices, instances) the loaded scene keeps.
     pub retained_display_bytes: Counter,
     /// Gauge: mesh blob bytes of the loaded view snapshot.

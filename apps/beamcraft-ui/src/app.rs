@@ -1924,9 +1924,11 @@ impl App {
             }
             return;
         }
+        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-pick".into())
             .spawn(move || {
+                let _read = stats.select_reads.track();
                 let picked = command::model_worker().and_then(|worker| {
                     command::select(
                         &worker,
@@ -2513,9 +2515,11 @@ impl App {
         if let Some(job) = self.select_job.as_mut() {
             job.refresh = true;
         }
+        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-info".into())
             .spawn(move || {
+                let _read = stats.select_reads.track();
                 let details = command::model_worker()
                     .and_then(|worker| command::lookup(&worker, &store, &id, &cancel));
                 // An element the revision no longer holds clears the selection; any other
@@ -3992,6 +3996,7 @@ impl App {
             last_commit_ok: self.last_commit_ok,
             selects_finished: self.selects_finished,
             select_busy: self.select_job.is_some(),
+            active_select_reads: self.stats.select_reads.get(),
             target: self
                 .views
                 .active_pane()
