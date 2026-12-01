@@ -52,7 +52,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   active view there whenever the model is left (window closed, another model opened, back to the
   library), so the library reads no geometry for it. A `thumbnail.png` a person put there (one
   without BeamCraft's PNG text marker) is shown and never replaced. A model with no picture yet
-  gets a geometry thumbnail from the CLI snapshot on a single background worker, cached for up to
+  gets a geometry thumbnail from the model worker on a background thread, cached for up to
   20 models, with an 8,192-triangle budget; failures and larger models show an explicit message
   and Retry, not a fabricated or incomplete preview. Uninspected rows retain generic symbols.
 - The window controls are always the operating system's own: on macOS the traffic lights over a
@@ -134,7 +134,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   saved preference automatically.
 - New model uses `session::project::next_project_name` and numbered default names (`New Model`,
   `New Model 1`, etc.). Suggestions run off-thread and never overwrite a typed name; the
-  CLI's final exclusive-create check remains authoritative.
+  model worker reserves the final name and applies the chosen environment template.
 - The native Menu follows the prototype's dark 232-point navigation, section headings and
   flat 42-point command rows. New shows the model-creation form and Open lists recent models
   with Browse…, both inside the menu (Esc returns to the model); only windows started from the
