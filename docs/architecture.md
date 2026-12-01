@@ -299,6 +299,9 @@ operations as the CLI. The worker submits typed part identities, millimetres and
 Level and assembly views resolve their planes through the same verified model read used by
 the CLI. The native window saves the resulting display settings through its view book.
 
+Reference browsing, attachment, placement and unit correction run through the worker and
+share the pinned reference operations with the CLI.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on
