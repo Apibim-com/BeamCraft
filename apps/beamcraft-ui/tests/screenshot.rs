@@ -1086,8 +1086,9 @@ fn native_offscreen_views_run_without_a_cli_binary() {
         .join(format!("standalone-ifc-{}", support::boot_nonce()));
     std::fs::create_dir_all(&root).unwrap();
     let installed = root.join(ui.file_name().unwrap());
+    let installed_worker = root.join(&worker_name);
     std::fs::copy(ui, &installed).unwrap();
-    std::fs::copy(worker, root.join(worker_name)).unwrap();
+    std::fs::copy(worker, &installed_worker).unwrap();
     let source = root.join("plate-hole.ifc");
     std::fs::copy(workspace.join("tests/fixtures/ifc/plate-hole.ifc"), &source).unwrap();
     let screenshot = root.join("view.png");
@@ -1149,11 +1150,11 @@ fn native_offscreen_views_run_without_a_cli_binary() {
         &mut NoFault,
     )
     .unwrap();
-    let output = Command::new(installed)
+    let output = Command::new(&installed)
         .current_dir(&root)
         .env("PATH", &root)
         .arg("--store")
-        .arg(store_path)
+        .arg(&store_path)
         .args(["--metrics", "1", "--width", "320", "--height", "240"])
         .output()
         .unwrap();
@@ -1164,5 +1165,80 @@ fn native_offscreen_views_run_without_a_cli_binary() {
     );
     let metrics = beamcraft_json::decode(&output.stdout, &beamcraft_json::Limits::DEFAULT).unwrap();
     assert_eq!(metrics.get("elements").unwrap().float().unwrap(), 1.0);
+
+    use beamcraft_commands::annotation::{CreatePlacement, Placement as AnnotationPlacement};
+    use beamcraft_commands::worker::{self, DeleteElement};
+    use beamcraft_host::control::{Cancellation, Control};
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let store = store_path.to_str().unwrap();
+    let snapshot = worker::refresh_store_at(&installed_worker, store, &control)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let (anchor, _) = beamcraft_ui::edit::feature_pick(
+        &snapshot,
+        &beamcraft_ui::edit::Ray {
+            origin: [45.0, 35.0, 100.0],
+            direction: [0.0, 0.0, -1.0],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    worker::create_annotation_at(
+        &installed_worker,
+        CreatePlacement {
+            store: store_path.clone(),
+            name: "Leader".into(),
+            placement: AnnotationPlacement::Leader {
+                anchor,
+                text: "Plate edge".into(),
+                end_mm: [85.0, 68.0, 10.0],
+            },
+        },
+        &control,
+    )
+    .unwrap();
+    let overlay = worker::annotations_at(&installed_worker, store, &control).unwrap();
+    let [record] = overlay.rows.as_slice() else {
+        panic!("one placed annotation expected")
+    };
+    assert_eq!(record.status, "current");
+    assert_eq!(record.hosts, [id]);
+    assert_eq!(record.text.as_deref(), Some("Plate edge"));
+    let render_store = |name| {
+        let path = root.join(name);
+        let output = Command::new(&installed)
+            .current_dir(&root)
+            .env("PATH", &root)
+            .args(["--store", store, "--screenshot", path.to_str().unwrap()])
+            .args(["--width", "320", "--height", "240"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        image::open(path).unwrap().to_rgba8()
+    };
+    let with_annotation = render_store("with-annotation.png");
+    worker::delete_element_at(
+        &installed_worker,
+        DeleteElement {
+            store: store_path.clone(),
+            id: ElementId::parse(&record.id).unwrap(),
+            actor: None,
+        },
+        &control,
+    )
+    .unwrap();
+    assert!(
+        worker::annotations_at(&installed_worker, store, &control)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_ne!(with_annotation, render_store("without-annotation.png"));
     std::fs::remove_dir_all(root).unwrap();
 }

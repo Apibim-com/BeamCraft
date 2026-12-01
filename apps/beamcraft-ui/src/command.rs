@@ -381,7 +381,7 @@ pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
         .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
 }
 
-fn control_for(cancellation: Cancellation) -> Result<Control, ToolError> {
+pub(crate) fn control_for(cancellation: Cancellation) -> Result<Control, ToolError> {
     Control::new(Some(DEADLINE.as_secs() * 1000), cancellation)
         .map_err(beamcraft_commands::worker::Failure::from)
         .map_err(ToolError::from)
