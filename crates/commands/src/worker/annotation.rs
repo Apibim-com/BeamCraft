@@ -51,7 +51,7 @@ pub fn create_annotation_at(
 
 pub(super) fn create(input: CreatePlacement) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
-    let store = crate::view::open_store(&input.store.to_string_lossy())?;
+    let store = crate::view::open_store(&input.store)?;
     let context = super::element::mutation_context(None)?;
     let id = ElementId::from_uuid(crate::project::creation::fresh_id()?);
     let command = placement(id, input.name, input.placement.payload()?);

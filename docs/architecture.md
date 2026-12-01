@@ -258,6 +258,9 @@ Annotation placement and deletion use the same write operations as the CLI. View
 screenshots resolve the anchor positions and bound text from one verified revision. The native
 overlay accepts the reading for its matching snapshot token.
 
+The native IFC export form invokes the same IFC export and atomic file installation as the
+CLI. The worker returns the completed file's digest and report counts.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on

@@ -64,7 +64,7 @@ pub fn delete_element_at(
 
 pub(super) fn delete(input: &DeleteElement) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
-    let store = crate::view::open_store(&input.store.to_string_lossy())?;
+    let store = crate::view::open_store(&input.store)?;
     let context = mutation_context(input.actor.as_deref())?;
     let request = crate::delete::DeleteRequest {
         op_id: context.op_id,
