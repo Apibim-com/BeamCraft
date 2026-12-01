@@ -411,7 +411,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
                     // The screenshot entry point reports an unusable set as invalid input.
                     code: "INVALID_ARGUMENT".to_owned(),
                     message: format!("{}: {}", error.code, error.message),
-                    diagnostics: "[]".to_owned(),
+                    rule_id: None,
                 })
             })?
         };
@@ -593,14 +593,18 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
         Ok(None) => ExitCode::SUCCESS,
-        // A relayed CLI rejection keeps its own code, message and diagnostics (issue 555
-        // finding 6): `screenshot-view` re-issues them unchanged.
+        // Keep the model's diagnostic in the public screenshot reply.
         Err(Error::Rejected(r)) => {
+            let code = json_string(&r.code);
+            let message = json_string(&r.message);
+            let diagnostics = r.rule_id.map_or_else(|| "[]".to_owned(), |rule| {
+                format!(
+                    "[{{\"rule_id\":{},\"severity\":\"error\",\"code\":{code},\"message\":{message}}}]",
+                    json_string(&rule)
+                )
+            });
             println!(
-                "{{\"outcome\":\"rejected\",\"code\":{},\"message\":{},\"diagnostics\":{}}}",
-                json_string(&r.code),
-                json_string(&r.message),
-                r.diagnostics
+                "{{\"outcome\":\"rejected\",\"code\":{code},\"message\":{message},\"diagnostics\":{diagnostics}}}",
             );
             ExitCode::from(2)
         }

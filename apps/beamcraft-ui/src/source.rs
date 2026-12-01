@@ -50,7 +50,7 @@ pub fn load_with_grids(store: &Path) -> Result<(ViewSnapshot, crate::grid::GridS
         Error::Rejected(crate::Rejection {
             code: error.code,
             message: error.message,
-            diagnostics: "[]".to_owned(),
+            rule_id: None,
         })
     })?;
     Ok((snapshot, grids))
@@ -106,7 +106,7 @@ fn worker_error(error: beamcraft_commands::worker::Failure) -> Error {
     Error::Rejected(crate::Rejection {
         code: error.code.as_str().to_owned(),
         message: error.message,
-        diagnostics: "[]".to_owned(),
+        rule_id: error.rule_id,
     })
 }
 
@@ -224,7 +224,7 @@ pub fn file_store_root(path: &Path) -> Option<Error> {
             message:
                 "the store root is a file and not a store; render an IFC file with --source FILE"
                     .to_owned(),
-            diagnostics: "[]".to_owned(),
+            rule_id: None,
         }))
     } else {
         None
