@@ -27,6 +27,7 @@ mod grid;
 mod history;
 mod ifc_export;
 mod level;
+mod numbering;
 mod reference;
 mod update;
 mod weld;
@@ -49,6 +50,10 @@ pub use grid::{
 pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use level::{EditLevel, LevelEdit, edit_level_at};
+pub use numbering::{
+    ApprovalCounts, NumberingApproval, NumberingGroup, NumberingPreview, approve_numbering_at,
+    preview_numbering_at,
+};
 pub use reference::{
     EditReference, ReferenceEdit, ReferencePosition, ReferenceUnits, edit_reference_at,
     references_at,
@@ -56,7 +61,7 @@ pub use reference::{
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK21";
+const MAGIC: [u8; 8] = *b"BCWORK22";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -107,6 +112,12 @@ enum Request {
     ListReferences {
         store: PathBuf,
     },
+    PreviewNumbering {
+        store: PathBuf,
+        #[serde(with = "numbering::SettingsWire")]
+        settings: beamcraft_engine::numbering::Settings,
+    },
+    ApproveNumbering(NumberingApproval),
     MatchFilter {
         store: String,
         rule: String,
@@ -165,6 +176,8 @@ enum Reply {
     GridChanged(ChangedElement),
     ReferenceEdited(ChangedElement),
     References(Vec<crate::reference::Summary>),
+    NumberingPreview(NumberingPreview),
+    NumberingApproved(ApprovalCounts),
     LevelEdited {
         moved: usize,
     },
@@ -369,6 +382,7 @@ fn exchange(
             | Request::EditLevel(_)
             | Request::EditGrid(_)
             | Request::EditReference(_)
+            | Request::ApproveNumbering(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -872,6 +886,8 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::EditGrid(request) => grid::commit(*request),
         Request::EditReference(request) => reference::commit(request),
         Request::ListReferences { store } => reference::list(&store),
+        Request::PreviewNumbering { store, settings } => numbering::preview(&store, &settings),
+        Request::ApproveNumbering(request) => numbering::approve(&request),
         Request::MatchFilter {
             store,
             rule,
