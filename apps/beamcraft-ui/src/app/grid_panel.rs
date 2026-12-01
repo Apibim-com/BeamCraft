@@ -21,14 +21,13 @@ pub(super) struct GridEdit {
 
 /// One text property of the grid form as a table row, with a muted hint while it is empty.
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
-    crate::kit::prop_row(ui, label, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .desired_width((ui.available_width() - crate::kit::SPACE_XS).max(30.0))
-                .char_limit(4096),
-        );
-    });
+    crate::kit::prop_text_edit(
+        ui,
+        label,
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .char_limit(4096),
+    );
 }
 
 fn family(ui: &mut Ui, title: &str, form: &mut FamilyForm, hint: &str) {

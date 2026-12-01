@@ -605,7 +605,7 @@ fn choice_combo(
     // The label sits in the properties grid's label column, as with the text fields.
     crate::kit::prop_row(ui, label, |ui| {
         egui::ComboBox::from_id_salt(id)
-            .width((ui.available_width() - crate::kit::FIT).max(80.0))
+            .width(ui.available_width())
             .truncate()
             .selected_text(selected)
             .show_ui(ui, |ui| {
@@ -643,9 +643,10 @@ pub(super) fn profile_row(
         .unwrap_or_else(|| if required { "choose…" } else { "none" }.to_owned());
     crate::kit::prop_row(ui, "Profile", |ui| {
         ui.horizontal(|ui| {
-            let btn_space = 32.0;
+            let button_width = 26.0;
+            let bounds = ui.available_width() - button_width - ui.spacing().item_spacing.x;
             egui::ComboBox::from_id_salt(id)
-                .width((ui.available_width() - crate::kit::FIT - btn_space).max(60.0))
+                .width(bounds.max(0.0))
                 .truncate()
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
@@ -661,7 +662,10 @@ pub(super) fn profile_row(
                     }
                 });
             if ui
-                .button("…")
+                .add_sized(
+                    [button_width, ui.spacing().interact_size.y],
+                    egui::Button::new("…"),
+                )
                 .on_hover_text("Open Profile Catalogue (browse, preview & create profiles)")
                 .clicked()
             {
@@ -785,20 +789,13 @@ fn display_round(value: f64) -> String {
     format!("{:.1}", (value * 10.0).round() / 10.0)
 }
 
-/// One text property: the label in the properties grid's label column, the field filling the
-/// value column (`width` is the most it takes, so a short number stays short).
-fn field(ui: &mut egui::Ui, label: &str, text: &mut String, width: f32) {
-    crate::kit::prop_row(ui, label, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(
-                    width
-                        .max(160.0)
-                        .min((ui.available_width() - crate::kit::FIT).max(40.0)),
-                )
-                .char_limit(MAX_TEXT),
-        );
-    });
+/// A property field with the modelling tool's text limit.
+fn field(ui: &mut egui::Ui, label: &str, text: &mut String) {
+    crate::kit::prop_text_edit(
+        ui,
+        label,
+        egui::TextEdit::singleline(text).char_limit(MAX_TEXT),
+    );
 }
 
 /// Shared Class input + live USD/viewport class colour swatch (Tekla-style feedback).
@@ -818,15 +815,15 @@ pub(super) fn class_field(ui: &mut egui::Ui, text: &mut String) {
             Err(_) => None,
         };
         ui.horizontal(|ui| {
-            let swatch_space = 24.0;
+            let swatch_size = 16.0;
+            let width = ui.available_width() - swatch_size - ui.spacing().item_spacing.x;
             ui.add(
                 egui::TextEdit::singleline(text)
-                    .desired_width(
-                        (ui.available_width() - crate::kit::FIT - swatch_space).clamp(40.0, 140.0),
-                    )
+                    .desired_width(width.max(0.0))
                     .char_limit(MAX_TEXT),
             );
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::Vec2::splat(swatch_size), egui::Sense::hover());
             if let Some((c, fill)) = swatch {
                 let slot = u64::from(c.unsigned_abs()) % 8;
                 ui.painter().rect_filled(rect, 3.0, fill);
@@ -3004,23 +3001,23 @@ impl App {
                     |ui: &egui::Ui, changed: bool| crate::kit::mark_next_changed(ui, changed);
                 crate::kit::section(ui, "part", "Identity", true, |ui| {
                     mark(ui, self.props.form.name != base.name);
-                    field(ui, "Name", &mut self.props.form.name, 170.0);
+                    field(ui, "Name", &mut self.props.form.name);
                     mark(ui, self.props.form.class != base.class);
                     class_field(ui, &mut self.props.form.class);
                 });
                 crate::kit::section(ui, "part", "Numbering series", false, |ui| {
                     match details.kind.as_str() {
                         "plate" => {
-                            field(ui, "Part prefix", &mut self.numbering.plate_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.plate_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.plate_prefix);
+                            field(ui, "Start number", &mut self.numbering.plate_start);
                         }
                         "column" => {
-                            field(ui, "Part prefix", &mut self.numbering.column_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.column_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.column_prefix);
+                            field(ui, "Start number", &mut self.numbering.column_start);
                         }
                         _ => {
-                            field(ui, "Part prefix", &mut self.numbering.beam_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.beam_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.beam_prefix);
+                            field(ui, "Start number", &mut self.numbering.beam_start);
                         }
                     }
                 });
@@ -3051,7 +3048,7 @@ impl App {
                     );
                     if details.is_plate() {
                         mark(ui, self.props.form.thickness != base.thickness);
-                        field(ui, "Thickness, mm", &mut self.props.form.thickness, 80.0);
+                        field(ui, "Thickness, mm", &mut self.props.form.thickness);
                         mark(ui, self.props.form.thickness_side != base.thickness_side);
                         creation_panel::token_combo(
                             ui,
@@ -3089,9 +3086,9 @@ impl App {
                                 });
                         });
                         mark(ui, form.plane_offset != base.plane_offset);
-                        field(ui, "On plane offset, mm", &mut form.plane_offset, 120.0);
+                        field(ui, "On plane offset, mm", &mut form.plane_offset);
                         mark(ui, form.roll_deg != base.roll_deg);
-                        field(ui, "Rotation, °", &mut form.roll_deg, 120.0);
+                        field(ui, "Rotation, °", &mut form.roll_deg);
                         mark(ui, form.depth != base.depth);
                         crate::kit::prop_row(ui, "At depth", |ui| {
                             egui::ComboBox::from_id_salt("props-depth")
@@ -3116,11 +3113,11 @@ impl App {
                                 });
                         });
                         mark(ui, form.depth_offset != base.depth_offset);
-                        field(ui, "At depth offset, mm", &mut form.depth_offset, 120.0);
+                        field(ui, "At depth offset, mm", &mut form.depth_offset);
                         mark(ui, form.start_offset != base.start_offset);
-                        field(ui, "Start offset, mm", &mut form.start_offset, 120.0);
+                        field(ui, "Start offset, mm", &mut form.start_offset);
                         mark(ui, form.end_offset != base.end_offset);
-                        field(ui, "End offset, mm", &mut form.end_offset, 120.0);
+                        field(ui, "End offset, mm", &mut form.end_offset);
                     });
                 }
                 crate::kit::section(ui, "part", "Placement", true, |ui| {
@@ -3151,7 +3148,7 @@ impl App {
                         .zip(&base.translation)
                     {
                         mark(ui, value != was);
-                        field(ui, axis, value, 170.0);
+                        field(ui, axis, value);
                     }
                 });
             });
@@ -4483,6 +4480,7 @@ impl eframe::App for App {
             // The menu page handles Esc itself (`menu_back`), level by level.
         } else if !wants_text
             && !self.other_command_running()
+            && !(self.profile_catalog.open && ui.ctx().embed_viewports())
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.handle_escape();
@@ -4512,6 +4510,9 @@ impl eframe::App for App {
             self.command_dialog(&ctx);
             if self.menu_open {
                 self.menu_page(ui);
+                if !ctx.embed_viewports() {
+                    self.show_profile_catalog(&ctx);
+                }
                 return;
             }
             self.ribbon(ui);
@@ -5967,6 +5968,35 @@ pub(crate) mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }]
+    }
+
+    #[test]
+    fn profile_catalogue_can_close_while_a_profile_is_being_defined() {
+        use super::profile_catalog::ProfileTarget;
+        use super::workbench::Bench;
+
+        let Some(mut app) = headless() else { return };
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        app.text = true;
+        app.set_bench(Bench::Beam);
+        let (_reply, job) = std::sync::mpsc::channel();
+        app.profile_catalog.define_job = Some(job);
+
+        app.open_profile_catalog(ProfileTarget::MemberTool);
+        app_frame(&mut app, &ctx, vec![]);
+        let labels = app_frame(&mut app, &ctx, vec![]);
+        let (_, close) = labels.iter().find(|(label, _)| label == "Close").unwrap();
+        app_frame(&mut app, &ctx, click(*close));
+        assert!(!app.profile_catalog.open);
+        assert!(app.profile_catalog.running());
+
+        app.open_profile_catalog(ProfileTarget::MemberTool);
+        app_frame(&mut app, &ctx, vec![]);
+        app_frame(&mut app, &ctx, escape());
+        assert!(!app.profile_catalog.open);
+        assert!(app.bench == Bench::Beam);
+        assert!(app.profile_catalog.running());
     }
 
     #[test]

@@ -29,13 +29,11 @@ fn fresh_id() -> Result<Uuid7, String> {
 /// A labelled text field: the label has a fixed width so the fields of a panel line up, and
 /// the field takes the rest of the row.
 fn text(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    row(ui, label, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .desired_width((ui.available_width() - FIT).max(40.0))
-                .char_limit(crate::views::FIELD),
-        );
-    });
+    crate::kit::prop_text_edit(
+        ui,
+        label,
+        egui::TextEdit::singleline(value).char_limit(crate::views::FIELD),
+    );
 }
 
 /// Slack left at the end of a row that fills the panel (the kit's).
@@ -3365,14 +3363,13 @@ impl App {
                         // The field takes the whole value column and Save sits under it: the
                         // two on one line left the name a few letters wide.
                         let renaming = self.views.preset_rename.is_some();
-                        row(ui, "Preset name", |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .hint_text("Name of the preset")
-                                    .desired_width((ui.available_width() - FIT).max(40.0))
-                                    .char_limit(64),
-                            );
-                        });
+                        crate::kit::prop_text_edit(
+                            ui,
+                            "Preset name",
+                            egui::TextEdit::singleline(name)
+                                .hint_text("Name of the preset")
+                                .char_limit(64),
+                        );
                         row(ui, "", |ui| {
                             if ui
                                 .button(if renaming { "Rename" } else { "Save preset" })
@@ -3390,15 +3387,14 @@ impl App {
                             ui,
                             saved.as_ref().is_some_and(|o| o.name != form.name),
                         );
-                        row(ui, "View name", |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.name)
-                                    .hint_text("Unnamed: temporary")
-                                    .desired_width((ui.available_width() - FIT).max(60.0))
-                                    .char_limit(crate::views::FIELD),
-                            )
-                            .on_hover_text("A view without a name is temporary: it is not saved");
-                        });
+                        crate::kit::prop_text_edit(
+                            ui,
+                            "View name",
+                            egui::TextEdit::singleline(&mut form.name)
+                                .hint_text("Unnamed: temporary")
+                                .char_limit(crate::views::FIELD),
+                        )
+                        .on_hover_text("A view without a name is temporary: it is not saved");
                         crate::kit::mark_next_changed(
                             ui,
                             saved.as_ref().is_some_and(|o| o.folder != form.folder),

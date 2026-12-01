@@ -135,20 +135,20 @@ impl App {
     /// The form of the selected level: its name and elevation, and Delete.
     fn level_edit_form(&mut self, ui: &mut Ui, level: &LevelChoice, busy: bool) {
         ui.add_enabled_ui(!busy, |ui| {
-            crate::kit::prop_row(ui, "Name", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.level_panel.form.name)
-                        .hint_text("Level name")
-                        .char_limit(256),
-                );
-            });
-            crate::kit::prop_row(ui, "Elevation (mm)", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.level_panel.form.elevation)
-                        .hint_text("0")
-                        .char_limit(64),
-                );
-            });
+            crate::kit::prop_text_edit(
+                ui,
+                "Name",
+                egui::TextEdit::singleline(&mut self.level_panel.form.name)
+                    .hint_text("Level name")
+                    .char_limit(256),
+            );
+            crate::kit::prop_text_edit(
+                ui,
+                "Elevation (mm)",
+                egui::TextEdit::singleline(&mut self.level_panel.form.elevation)
+                    .hint_text("0")
+                    .char_limit(64),
+            );
             ui.checkbox(
                 &mut self.level_panel.form.move_elements,
                 "Beams and columns on the level follow it",
@@ -183,21 +183,21 @@ impl App {
     /// of what Create makes.
     fn new_levels_form(&mut self, ui: &mut Ui, existing: &[LevelChoice], busy: bool) {
         ui.add_enabled_ui(!busy, |ui| {
-            crate::kit::prop_row(ui, "Elevations (mm)", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.level_panel.batch.elevations)
-                        .hint_text("0 4*3000")
-                        .char_limit(4096),
-                );
-            });
+            crate::kit::prop_text_edit(
+                ui,
+                "Elevations (mm)",
+                egui::TextEdit::singleline(&mut self.level_panel.batch.elevations)
+                    .hint_text("0 4*3000")
+                    .char_limit(4096),
+            );
             ui.small("The first elevation, then spacings: -1000 1000 6*3500.");
-            crate::kit::prop_row(ui, "Names", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.level_panel.batch.names)
-                        .hint_text("Generated: Level 1, Level 2, …")
-                        .char_limit(4096),
-                );
-            });
+            crate::kit::prop_text_edit(
+                ui,
+                "Names",
+                egui::TextEdit::singleline(&mut self.level_panel.batch.names)
+                    .hint_text("Generated: Level 1, Level 2, …")
+                    .char_limit(4096),
+            );
             ui.small("Names separated by commas; the rest continue from the last one.");
         });
         let preview = if self.level_panel.batch.elevations.trim().is_empty() {

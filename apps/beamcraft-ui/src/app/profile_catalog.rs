@@ -833,12 +833,43 @@ impl App {
         }
     }
 
-    /// Renders the Profile Catalogue floating tool window when `self.profile_catalog.open` is true.
+    /// Renders the catalogue as a separate native window on desktop.
     pub(crate) fn show_profile_catalog(&mut self, ctx: &egui::Context) {
         if !self.profile_catalog.open {
             return;
         }
-        let mut open = self.profile_catalog.open;
+        if ctx.embed_viewports() {
+            let mut open = true;
+            crate::kit::tool_window("Profile Catalogue", &mut open, ctx)
+                .default_size([760.0, 520.0])
+                .min_size([520.0, 380.0])
+                .collapsible(false)
+                .show(ctx, |ui| self.profile_catalog_contents(ui));
+            self.profile_catalog.open &= open;
+            return;
+        }
+
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("profile-catalogue"),
+            egui::ViewportBuilder::default()
+                .with_title("Profile Catalogue")
+                .with_inner_size([760.0, 520.0])
+                .with_min_inner_size([520.0, 380.0]),
+            |ui, _| {
+                if ui.input(|input| input.viewport().close_requested()) {
+                    self.profile_catalog.open = false;
+                    return;
+                }
+                egui::CentralPanel::default().show(ui, |ui| self.profile_catalog_contents(ui));
+            },
+        );
+    }
+
+    fn profile_catalog_contents(&mut self, ui: &mut egui::Ui) {
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.profile_catalog.open = false;
+            return;
+        }
         let profiles = self.tools.definitions.profiles.clone();
         let meta_map = self.tools.definitions.profile_meta.clone();
         let busy = self.profile_catalog.running() || self.other_command_running();
@@ -846,17 +877,38 @@ impl App {
         let mut apply_and_close: Option<String> = None;
         let mut trigger_define = false;
 
-        crate::kit::tool_window("Profile Catalogue", &mut open, ctx)
-            .default_size(egui::vec2(660.0, 500.0))
-            .min_size(egui::vec2(520.0, 380.0))
-            .show(ctx, |ui| {
-                // Top filter toolbar: search + source + target badge.
-                ui.horizontal(|ui| {
+        egui::Panel::bottom("profile-catalogue-actions").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if crate::theme::button(
+                    ui,
+                    crate::theme::Kind::Primary,
+                    "Select profile",
+                    !busy && self.profile_catalog.selected_digest.is_some(),
+                )
+                .clicked()
+                {
+                    apply_and_close = self.profile_catalog.selected_digest.clone();
+                }
+                if crate::theme::button(ui, crate::theme::Kind::Secondary, "Close", true).clicked()
+                {
+                    self.profile_catalog.open = false;
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+        });
+        let list_height = (ui.available_height() - 100.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("profile-catalogue-body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     crate::kit::search_field(
                         ui,
                         &mut self.profile_catalog.search,
                         "Search designation or size (e.g. I-300, GOST, 200)",
-                        220.0,
+                        255.0,
                     );
                     egui::ComboBox::from_id_salt("profile-source-filter")
                         .selected_text(match self.profile_catalog.source_filter {
@@ -928,7 +980,6 @@ impl App {
                     .collect();
 
                 let palette = crate::theme::Palette::current(ui);
-                let avail_h = (ui.available_height() - 120.0).max(160.0);
 
                 // Split body: scrollable catalogue list on the left, 2D section sketch & specs on the right.
                 ui.horizontal_top(|ui| {
@@ -942,7 +993,7 @@ impl App {
                         );
                         egui::ScrollArea::vertical()
                             .id_salt("profile-catalog-list")
-                            .max_height(avail_h)
+                            .max_height(list_height)
                             .show(ui, |ui| {
                                 if filtered.is_empty() {
                                     ui.add_space(8.0);
@@ -977,7 +1028,7 @@ impl App {
                                         self.profile_catalog.selected_digest =
                                             Some(choice.digest.clone());
                                     }
-                                    if resp.double_clicked() {
+                                    if resp.double_clicked() && !busy {
                                         apply_and_close = Some(choice.digest.clone());
                                     }
                                 }
@@ -1161,21 +1212,8 @@ impl App {
                     ui.colored_label(color, msg);
                 }
 
-                // Unified bottom action bar.
-                let can_select = self.profile_catalog.selected_digest.is_some();
-                let done =
-                    crate::kit::actions(ui, "Select profile", can_select, "Close", busy);
-                if done.primary
-                    && let Some(digest) = self.profile_catalog.selected_digest.clone()
-                {
-                    apply_and_close = Some(digest);
-                }
-                if done.cancel {
-                    self.profile_catalog.open = false;
-                }
             });
 
-        self.profile_catalog.open = self.profile_catalog.open && open;
         if trigger_define {
             self.start_define_profile();
         }

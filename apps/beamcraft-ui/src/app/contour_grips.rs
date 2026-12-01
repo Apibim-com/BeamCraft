@@ -667,12 +667,12 @@ impl App {
                         ui.label("No treatment: the corner keeps its authored point.");
                     }
                     CornerMode::Chamfer => {
-                        field(ui, "D1", &mut editor.d1, 64.0);
-                        field(ui, "D2", &mut editor.d2, 64.0);
+                        field(ui, "D1", &mut editor.d1);
+                        field(ui, "D2", &mut editor.d2);
                         ui.label("D2 empty cuts the same distance on both edges.");
                     }
                     CornerMode::Round => {
-                        field(ui, "R", &mut editor.radius, 64.0);
+                        field(ui, "R", &mut editor.radius);
                     }
                 }
                 editor.error = editor_treatment(&editor).err();
