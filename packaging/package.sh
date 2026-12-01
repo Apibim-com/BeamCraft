@@ -5,7 +5,7 @@
 #
 # Usage: packaging/package.sh <target-triple> <win|linux|macos> <tag>
 #
-# Prints the archive path. Every package carries the two executables, the admitted
+# Prints the archive path. Every package carries the CLI, UI, model worker, admitted
 # Inter font with its OFL-1.1 licence, the shipped libraries, and the project
 # documents. Signing and notarization are out of scope (owner decision).
 
