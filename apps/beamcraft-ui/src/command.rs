@@ -403,6 +403,102 @@ pub fn commit_property(
     parse_edited(EditKind::Move, output.code, &output.stdout)
 }
 
+/// Commits a set of existing property commands against the revision that supplied their values.
+pub fn commit_properties(
+    cli: &Path,
+    store: &Path,
+    base: &str,
+    edits: Vec<Vec<String>>,
+    stats: &Stats,
+) -> Result<String, ToolError> {
+    use beamcraft_json::{Json, Limits};
+    use std::io::Write;
+
+    let count = edits.len();
+    if count == 0 {
+        return Ok("The selected properties already have these values.".into());
+    }
+    let script = Json::Array(
+        edits
+            .into_iter()
+            .map(|args| Json::Array(args.into_iter().map(Json::text).collect()))
+            .collect(),
+    )
+    .encode(&Limits::DEFAULT)
+    .map_err(|_| {
+        ToolError::local(
+            "LIMIT_EXCEEDED",
+            "the property batch exceeds the command limit",
+        )
+    })?;
+    let id = beamcraft_host::ids::IdSource::system()
+        .next_id()
+        .map_err(|_| {
+            ToolError::local(
+                "BACKEND_UNAVAILABLE",
+                "the property batch could not get a unique file name",
+            )
+        })?;
+    let path = std::env::temp_dir().join(format!("beamcraft-edit-{id}.json"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|_| {
+            ToolError::local(
+                "BACKEND_UNAVAILABLE",
+                "the property batch file could not be created",
+            )
+        })?;
+    let written = file.write_all(&script);
+    drop(file);
+    let output = written
+        .map_err(|_| {
+            ToolError::local(
+                "BACKEND_UNAVAILABLE",
+                "the property batch file could not be written",
+            )
+        })
+        .and_then(|()| {
+            run(
+                cli,
+                &[
+                    "run-script".into(),
+                    "--store".into(),
+                    store.to_string_lossy().into_owned(),
+                    "--file".into(),
+                    path.to_string_lossy().into_owned(),
+                    "--atomic-base".into(),
+                    base.into(),
+                ],
+                DEADLINE,
+                stats,
+            )
+        });
+    let _ = std::fs::remove_file(path);
+    let output = output?;
+    let unknown = || {
+        ToolError::local(
+            "OUTCOME_UNKNOWN",
+            "the CLI did not report whether the properties changed",
+        )
+    };
+    let reply = crate::tools::decode(&output.stdout).map_err(|_| unknown())?;
+    if let Some(error) = crate::tools::rejection(&reply, output.code) {
+        return Err(error);
+    }
+    if !matches!(
+        crate::tools::text(&reply, "outcome").as_deref(),
+        Some("batch_committed" | "batch_replayed")
+    ) {
+        return Err(unknown());
+    }
+    Ok(match count {
+        1 => "Properties updated on 1 element.".into(),
+        count => format!("Properties updated on {count} elements."),
+    })
+}
+
 /// Runs a confirmed `publish-workspace` and reads its reply.
 pub fn publish(cli: &Path, args: &[String], stats: &Stats) -> Result<Published, ToolError> {
     let output = run(cli, args, DEADLINE, stats)?;

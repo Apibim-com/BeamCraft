@@ -443,6 +443,7 @@ impl App {
         } else {
             highlight_ids = group.members.clone();
         }
+        self.reset_part_properties();
         self.selected_many = highlight_ids.clone();
         if let Some(primary) = highlight_ids.first().cloned() {
             self.editor.select_id(primary);

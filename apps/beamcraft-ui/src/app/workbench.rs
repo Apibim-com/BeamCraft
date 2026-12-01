@@ -1319,7 +1319,7 @@ impl App {
             Bench::Reference => self.reference.note.as_ref(),
             Bench::Array => self.array.note.as_ref(),
             Bench::Grid => self.grid_note.as_ref(),
-            Bench::Levels => self.level_panel.note.as_ref(),
+            Bench::Levels => self.level_panel.note.as_ref().or(self.props_note.as_ref()),
             Bench::Plate | Bench::Beam | Bench::Column | Bench::Brace => self.tool_note.as_ref(),
             Bench::Annotations => self.annotation.note.as_ref(),
             Bench::Move | Bench::Copy | Bench::Delete => self.edit_note.as_ref(),

@@ -330,6 +330,8 @@ impl App {
             }
         }
         self.drop_grid_edit();
+        self.pending_selection_clicks.clear();
+        self.reset_part_properties();
         match many.last().cloned() {
             Some(last) => {
                 self.editor.select_id(last);
@@ -1291,7 +1293,9 @@ impl App {
                     response.rect,
                     &view,
                     l.summary.origin_mm,
-                    self.grid_edit.as_ref().map(|edit| edit.id.as_str()),
+                    self.grid_edit
+                        .as_ref()
+                        .map_or(&[][..], |edit| edit.selected.as_slice()),
                     shown,
                     &self
                         .tools
@@ -1309,7 +1313,7 @@ impl App {
                     self.grid_scene.bounds(&l.summary),
                     &self.tools.definitions.levels,
                     crate::levels::SectionMarks {
-                        selected: self.level_panel.selected_id(),
+                        selected: Some(self.level_panel.selected_ids()),
                         avoid: &bubbles,
                     },
                 );
@@ -1446,6 +1450,7 @@ impl App {
         let swallow = self.views.focus_press == Some(draw.key) && !self.focus_click_selects();
         let response = &draw.response;
         let view = &draw.view;
+        let ctrl = ui.input(|input| input.modifiers.ctrl);
         let mut picked = None;
         let mut picked_grid = None;
         let mut picked_level = None;
@@ -1487,7 +1492,8 @@ impl App {
                 .find(|p| p.key == draw.key)
                 .and_then(|p| p.view)
                 .and_then(|id| self.views.book.get(&id));
-            if !self.beam_mode
+            if (!ctrl || self.grid_edit.is_some())
+                && !self.beam_mode
                 && !self.plate_mode
                 && self.views.picking.is_none()
                 && self.grid_line.click.is_none()
@@ -1513,6 +1519,7 @@ impl App {
             // A level drawn edge-on in a section is drawn with the grid guides; clicking its
             // line or caption opens its properties, as clicking a grid bubble does.
             if picked_grid.is_none()
+                && (!ctrl || self.bench == workbench::Bench::Levels)
                 && !self.beam_mode
                 && !self.plate_mode
                 && self.views.picking.is_none()
@@ -1760,11 +1767,19 @@ impl App {
         }
         if let Some(id) = picked_grid {
             if !self.other_command_running() {
-                self.select_grid(&id);
+                if ctrl {
+                    self.toggle_selected_grid(&id);
+                } else {
+                    self.select_grid(&id);
+                }
             }
         } else if let Some(id) = picked_level {
             if !self.other_command_running() {
-                self.select_level(&id);
+                if ctrl {
+                    self.select_level_with_modifier(&id, true);
+                } else {
+                    self.select_level(&id);
+                }
             }
         } else if let Some(ray) = picked {
             if self.views.picking.is_some() {
@@ -1828,9 +1843,7 @@ impl App {
             } else if self.bench == workbench::Bench::Bolt {
                 self.bolt_click(ray);
             } else if !self.other_command_running() {
-                // A click picks one element: the area selection ends.
-                self.selected_many.clear();
-                self.start_select(ray);
+                self.start_select_with_modifier(ray, ctrl);
             }
         }
     }

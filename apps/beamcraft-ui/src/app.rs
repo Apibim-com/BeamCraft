@@ -20,6 +20,7 @@ mod grid_panel;
 mod level_panel;
 mod member_grips;
 mod numbering_panel;
+mod part_properties;
 mod profile_catalog;
 mod reference_panel;
 mod switches;
@@ -198,8 +199,10 @@ pub struct App {
     pub(crate) two_point: Option<TwoPoint>,
     /// Where an area-selection drag started.
     area_start: Option<egui::Pos2>,
-    /// The elements an area selection took; the primary one is `editor.selected`.
+    /// The elements a multi-selection took; the primary one is `editor.selected`.
     selected_many: Vec<String>,
+    pending_selection_clicks: std::collections::VecDeque<crate::edit::Ray>,
+    part_properties: Option<part_properties::Read>,
     /// The outline of the area selection, keyed by its ids and the snapshot token.
     many_edges: (String, Vec<[[f64; 3]; 2]>),
     /// The active viewport input binding preset. A window starts on the side-panel choice
@@ -207,7 +210,7 @@ pub struct App {
     /// (`Trackpad` on macOS, `Mouse` elsewhere); a click in the side panel saves the choice.
     preset: Preset,
     props: Properties,
-    props_job: Option<Receiver<Result<Edited, ToolError>>>,
+    props_job: Option<Receiver<Result<String, ToolError>>>,
     /// The result of the last property Preview, Cancel or Commit.
     props_note: Option<Result<String, String>>,
     /// The D05 sheet editor: hand placement of a drawing document's views.
@@ -369,6 +372,7 @@ struct SelectJob {
     /// The window re-reads the selection after an edit: the user asked for nothing, so its
     /// answer keeps the edit's outcome in the status line and shows no "Looking up…".
     refresh: bool,
+    toggle: bool,
 }
 
 /// A set evaluation in flight (V17): the set it colours, its receiver and the flag that gives
@@ -596,6 +600,9 @@ fn choice_combo(
     let selected = current
         .as_ref()
         .map(|digest| {
+            if digest == crate::props::MIXED_VALUE {
+                return "Mixed".into();
+            }
             choices.iter().find(|c| &c.digest == digest).map_or_else(
                 || "Definition unavailable".to_owned(),
                 |c| definition_choice_label(c, choices),
@@ -635,6 +642,9 @@ pub(super) fn profile_row(
     let selected = current
         .as_ref()
         .map(|digest| {
+            if digest == crate::props::MIXED_VALUE {
+                return "Mixed".into();
+            }
             choices.iter().find(|c| &c.digest == digest).map_or_else(
                 || "Definition unavailable".to_owned(),
                 |c| definition_choice_label(c, choices),
@@ -800,6 +810,10 @@ fn field(ui: &mut egui::Ui, label: &str, text: &mut String) {
 
 /// Shared Class input + live USD/viewport class colour swatch (Tekla-style feedback).
 pub(super) fn class_field(ui: &mut egui::Ui, text: &mut String) {
+    class_field_with_hint(ui, text, "");
+}
+
+fn class_field_with_hint(ui: &mut egui::Ui, text: &mut String, hint: &str) {
     crate::kit::prop_row(ui, "Class", |ui| {
         let parsed = text.trim();
         let class = if parsed.is_empty() {
@@ -820,6 +834,7 @@ pub(super) fn class_field(ui: &mut egui::Ui, text: &mut String) {
             ui.add(
                 egui::TextEdit::singleline(text)
                     .desired_width(width.max(0.0))
+                    .hint_text(hint)
                     .char_limit(MAX_TEXT),
             );
             let (rect, resp) =
@@ -1319,6 +1334,8 @@ impl App {
             two_point: None,
             area_start: None,
             selected_many: Vec::new(),
+            pending_selection_clicks: Default::default(),
+            part_properties: None,
             many_edges: Default::default(),
             preset,
             props: Properties::default(),
@@ -1835,6 +1852,7 @@ impl App {
             rx,
             cancel: Arc::clone(&cancel),
             refresh: false,
+            toggle: false,
         });
         cancel
     }
@@ -1842,19 +1860,36 @@ impl App {
     /// Starts a click selection on a worker: the engine's `pick` along the ray, then the details
     /// of the element it hit, from one lookup ([`command::select`]) on the snapshot on screen.
     fn start_select(&mut self, ray: crate::edit::Ray) {
+        self.start_select_with_modifier(ray, false);
+    }
+
+    fn start_select_with_modifier(&mut self, ray: crate::edit::Ray, toggle: bool) {
         self.drop_grid_edit();
-        if self.select_job.is_some() {
-            return;
+        if toggle {
+            if self.select_job.is_some() {
+                if self.pending_selection_clicks.len() < 32 {
+                    self.pending_selection_clicks.push_back(ray);
+                }
+                return;
+            }
+        } else {
+            self.pending_selection_clicks.clear();
+            self.invalidate_select();
         }
         // The pick runs on the snapshot on screen, so a click selects what the user sees.
         let Some(snapshot) = self.loaded.as_ref().map(|l| Arc::clone(&l.snapshot)) else {
             // Nothing to hit: the click lands on empty space.
-            self.empty_click();
+            if !toggle {
+                self.empty_click();
+            }
             return;
         };
         let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = self.begin_select(rx);
+        if let Some(job) = &mut self.select_job {
+            job.toggle = toggle;
+        }
         let selection = if self.selection.assembly_select_mode() {
             self.selection
                 .filter()
@@ -1960,7 +1995,11 @@ impl App {
 
     fn poll_select(&mut self) {
         let Some(SelectJob {
-            asked, rx, refresh, ..
+            asked,
+            rx,
+            refresh,
+            toggle,
+            ..
         }) = &self.select_job
         else {
             return;
@@ -1970,6 +2009,7 @@ impl App {
         // sentence "Undid the last change." vanished the moment the re-read answered (the 562
         // recheck). A user's own pick still clears it.
         let keep_note = *refresh;
+        let toggle = *toggle;
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
@@ -1997,7 +2037,10 @@ impl App {
             self.stats.select_errors.add(1);
         }
         match result {
+            Ok(None) if toggle => {}
             Ok(None) => {
+                self.selected_many.clear();
+                self.reset_part_properties();
                 self.editor.deselect();
                 self.props.clear();
                 if !keep_note {
@@ -2006,6 +2049,34 @@ impl App {
                 self.empty_click();
             }
             Ok(Some(Selected { id, info, details })) => {
+                if toggle {
+                    self.reset_part_properties();
+                    let mut ids = self.selection_ids();
+                    if let Some(at) = ids.iter().position(|selected| *selected == id) {
+                        ids.remove(at);
+                        self.selected_many = ids;
+                        if self
+                            .editor
+                            .selected()
+                            .is_some_and(|primary| primary.id == id)
+                        {
+                            self.props.clear();
+                            if let Some(last) = self.selected_many.last().cloned() {
+                                self.editor.select_id(last);
+                                self.refresh_selection();
+                            } else {
+                                self.editor.deselect();
+                                self.empty_click();
+                            }
+                        }
+                        return;
+                    }
+                    ids.push(id.clone());
+                    self.selected_many = ids;
+                } else if !keep_note {
+                    self.selected_many.clear();
+                    self.reset_part_properties();
+                }
                 // A picked part shows its own properties. Only a new view's form stays open:
                 // its picks and name are not recoverable. The levels list is closed like the
                 // view panel: nothing on it is lost.
@@ -2048,7 +2119,8 @@ impl App {
                     self.props_note = None;
                 }
                 self.props.load(&id, details);
-                if self.selection.assembly_select_mode()
+                if !toggle
+                    && self.selection.assembly_select_mode()
                     && let Some(row) = self.assembly_for_part(&id).cloned()
                 {
                     self.apply_assembly_highlight(&row);
@@ -2569,6 +2641,15 @@ impl App {
         let Some(edit) = self.props.begin_commit(&self.source.store) else {
             return;
         };
+        self.spawn_property_job(move |cli, stats| {
+            command::commit_property(cli, &edit, stats).map(|_| "Properties updated.".into())
+        });
+    }
+
+    fn spawn_property_job(
+        &mut self,
+        run: impl FnOnce(&Path, &Stats) -> Result<String, ToolError> + Send + 'static,
+    ) {
         let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.props_job = Some(rx);
@@ -2577,7 +2658,7 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-properties".into())
             .spawn(move || {
-                let _ = tx.send(command::commit_property(&cli, &edit, &stats));
+                let _ = tx.send(run(&cli, &stats));
             });
         if spawned.is_err() {
             self.props_job = None;
@@ -2599,16 +2680,24 @@ impl App {
         self.props_job = None;
         self.props.finish();
         match result {
-            Ok(done) => {
+            Ok(note) => {
                 self.invalidate_select();
                 self.reload();
-                let _ = done;
-                self.props_note = Some(Ok("Properties updated.".into()));
+                self.part_properties = None;
+                if self.bench == workbench::Bench::Levels {
+                    self.level_panel.finish_bulk_edit();
+                }
+                self.finish_grid_bulk_edit();
+                self.finish_bulk_bolt_edit();
+                self.props_note = Some(Ok(note));
                 self.refresh_selection();
                 self.refresh_status();
             }
             Err(e) => {
-                if e.code == "OUTCOME_UNKNOWN" {
+                if matches!(
+                    e.code.as_str(),
+                    "OUTCOME_UNKNOWN" | "BASE_REVISION_MISMATCH"
+                ) {
                     self.invalidate_select();
                     self.reload();
                     self.refresh_selection();
@@ -2847,7 +2936,10 @@ impl App {
         {
             members.insert(0, main.clone());
         }
-        self.selected_many = members;
+        if self.selected_many != members {
+            self.reset_part_properties();
+            self.selected_many = members;
+        }
         self.assembly.selected_assembly = Some(row.id.clone());
     }
 
@@ -2874,6 +2966,18 @@ impl App {
     fn props_panel(&mut self, ui: &mut egui::Ui) {
         if self.source.read_only() {
             self.foreign_props_panel(ui);
+            return;
+        }
+        let ids = self.selection_ids();
+        if ids.len() > 1 {
+            if ids.iter().all(|id| {
+                self.unreadable_kind(id)
+                    .is_some_and(|(kind, _)| kind == "bolt group")
+            }) {
+                self.multiple_bolt_properties(ui, &ids);
+            } else {
+                self.multiple_part_properties(ui, &ids);
+            }
             return;
         }
         let Some(_id) = self.props.selected().map(str::to_owned) else {
@@ -2991,167 +3095,42 @@ impl App {
                     });
                 });
             }
-            // Borrowed beside the form (disjoint fields), never copied: the panel is laid out in
-            // every frame the window draws.
-            let materials = &self.tools.definitions.materials;
-            let mut open_profile = false;
-            ui.add_enabled_ui(editable && !busy, |ui| {
-                let base = self.props.baseline().clone();
-                let mark =
-                    |ui: &egui::Ui, changed: bool| crate::kit::mark_next_changed(ui, changed);
-                crate::kit::section(ui, "part", "Identity", true, |ui| {
-                    mark(ui, self.props.form.name != base.name);
-                    field(ui, "Name", &mut self.props.form.name);
-                    mark(ui, self.props.form.class != base.class);
-                    class_field(ui, &mut self.props.form.class);
-                });
-                crate::kit::section(ui, "part", "Numbering series", false, |ui| {
-                    match details.kind.as_str() {
-                        "plate" => {
-                            field(ui, "Part prefix", &mut self.numbering.plate_prefix);
-                            field(ui, "Start number", &mut self.numbering.plate_start);
-                        }
-                        "column" => {
-                            field(ui, "Part prefix", &mut self.numbering.column_prefix);
-                            field(ui, "Start number", &mut self.numbering.column_start);
-                        }
-                        _ => {
-                            field(ui, "Part prefix", &mut self.numbering.beam_prefix);
-                            field(ui, "Start number", &mut self.numbering.beam_start);
-                        }
-                    }
-                });
-                crate::kit::section(ui, "part", "Section and material", true, |ui| {
-                    if !details.is_plate() {
-                        // A member's profile is chosen from the model's and the project
-                        // environment's profiles; the engine rebuilds the body and the mass
-                        // (`update-element`).
-                        mark(ui, self.props.form.profile != base.profile);
-                        if profile_row(
-                            ui,
-                            "props-profile",
-                            &mut self.props.form.profile,
-                            &self.tools.definitions.profiles,
-                            false,
-                        ) {
-                            open_profile = true;
-                        }
-                    }
-                    mark(ui, self.props.form.material != base.material);
-                    choice_combo(
+            let base = self.props.baseline().clone();
+            let open_profile = ui
+                .add_enabled_ui(editable && !busy, |ui| {
+                    crate::kit::section(ui, "part", "Numbering series", false, |ui| {
+                        let (prefix, start) = match details.kind.as_str() {
+                            "plate" => (
+                                &mut self.numbering.plate_prefix,
+                                &mut self.numbering.plate_start,
+                            ),
+                            "column" => (
+                                &mut self.numbering.column_prefix,
+                                &mut self.numbering.column_start,
+                            ),
+                            _ => (
+                                &mut self.numbering.beam_prefix,
+                                &mut self.numbering.beam_start,
+                            ),
+                        };
+                        field(ui, "Part prefix", prefix);
+                        field(ui, "Start number", start);
+                    });
+                    part_properties::draw(
                         ui,
-                        "props-material",
-                        "Material",
-                        &mut self.props.form.material,
-                        materials,
-                        false,
-                    );
-                    if details.is_plate() {
-                        mark(ui, self.props.form.thickness != base.thickness);
-                        field(ui, "Thickness, mm", &mut self.props.form.thickness);
-                        mark(ui, self.props.form.thickness_side != base.thickness_side);
-                        creation_panel::token_combo(
-                            ui,
-                            "props-thickness-side",
-                            "Thickness from",
-                            &mut self.props.form.thickness_side,
-                            creation_panel::THICKNESS_SIDES,
-                        );
-                    }
-                });
-                if !details.is_plate() {
-                    // As a CAD position dialog: where the section sits on the axis, how it is
-                    // turned about it, and how far its ends stand off the axis points.
-                    crate::kit::section(ui, "part", "Position", true, |ui| {
-                        let form = &mut self.props.form;
-                        mark(ui, form.plane != base.plane);
-                        crate::kit::prop_row(ui, "On plane", |ui| {
-                            egui::ComboBox::from_id_salt("props-plane")
-                                .width((ui.available_width() - crate::kit::FIT).max(60.0))
-                                .selected_text(match form.plane.as_str() {
-                                    "left" => "Left",
-                                    "right" => "Right",
-                                    _ => "Middle",
-                                })
-                                .show_ui(ui, |ui| {
-                                    for (token, name) in
-                                        [("left", "Left"), ("centre", "Middle"), ("right", "Right")]
-                                    {
-                                        ui.selectable_value(
-                                            &mut form.plane,
-                                            token.to_owned(),
-                                            name,
-                                        );
-                                    }
-                                });
-                        });
-                        mark(ui, form.plane_offset != base.plane_offset);
-                        field(ui, "On plane offset, mm", &mut form.plane_offset);
-                        mark(ui, form.roll_deg != base.roll_deg);
-                        field(ui, "Rotation, °", &mut form.roll_deg);
-                        mark(ui, form.depth != base.depth);
-                        crate::kit::prop_row(ui, "At depth", |ui| {
-                            egui::ComboBox::from_id_salt("props-depth")
-                                .width((ui.available_width() - crate::kit::FIT).max(60.0))
-                                .selected_text(match form.depth.as_str() {
-                                    "front" => "Front",
-                                    "back" => "Behind",
-                                    _ => "Middle",
-                                })
-                                .show_ui(ui, |ui| {
-                                    for (token, name) in [
-                                        ("front", "Front"),
-                                        ("centre", "Middle"),
-                                        ("back", "Behind"),
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut form.depth,
-                                            token.to_owned(),
-                                            name,
-                                        );
-                                    }
-                                });
-                        });
-                        mark(ui, form.depth_offset != base.depth_offset);
-                        field(ui, "At depth offset, mm", &mut form.depth_offset);
-                        mark(ui, form.start_offset != base.start_offset);
-                        field(ui, "Start offset, mm", &mut form.start_offset);
-                        mark(ui, form.end_offset != base.end_offset);
-                        field(ui, "End offset, mm", &mut form.end_offset);
-                    });
-                }
-                crate::kit::section(ui, "part", "Placement", true, |ui| {
-                    let level_label = self.props.form.level.as_ref().map_or_else(
-                        || LEVEL_NONE.into(),
-                        |id| level_choice_label(id, &details.levels),
-                    );
-                    mark(ui, self.props.form.level != base.level);
-                    crate::kit::prop_row(ui, "Level", |ui| {
-                        egui::ComboBox::from_id_salt("props-level")
-                            .width((ui.available_width() - crate::kit::FIT).max(80.0))
-                            .truncate()
-                            .selected_text(level_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.props.form.level, None, LEVEL_NONE);
-                                for (id, _, _) in &details.levels {
-                                    ui.selectable_value(
-                                        &mut self.props.form.level,
-                                        Some(id.clone()),
-                                        level_choice_label(id, &details.levels),
-                                    );
-                                }
-                            });
-                    });
-                    for ((axis, value), was) in ["X, mm", "Y, mm", "Z, mm"]
-                        .into_iter()
-                        .zip(&mut self.props.form.translation)
-                        .zip(&base.translation)
-                    {
-                        mark(ui, value != was);
-                        field(ui, axis, value);
-                    }
-                });
-            });
+                        &mut self.props.form,
+                        &base,
+                        part_properties::Fields {
+                            plate: details.is_plate(),
+                            profile: !details.is_plate(),
+                            position: !details.is_plate(),
+                            mixed: false,
+                        },
+                        &self.tools.definitions,
+                        &details.levels,
+                    )
+                })
+                .inner;
             if open_profile {
                 self.open_profile_catalog(profile_catalog::ProfileTarget::Properties);
             }
@@ -3213,10 +3192,39 @@ impl App {
         // The outcome of an edit is told in the status bar (`App::status_note`).
     }
 
+    fn reset_part_properties(&mut self) {
+        self.part_properties = None;
+        self.finish_bulk_bolt_edit();
+        if self.profile_catalog.target == profile_catalog::ProfileTarget::PartSelection {
+            self.profile_catalog.open = false;
+            self.profile_catalog.pending_select_digest = None;
+        }
+    }
+
+    fn clear_multi_selection(&mut self) {
+        self.pending_selection_clicks.clear();
+        self.selected_many.clear();
+        self.reset_part_properties();
+    }
+
     fn property_actions(&mut self, ui: &mut egui::Ui) {
-        let editable =
-            self.props.head_known() && matches!(self.props.state(), Some(State::Current));
-        let busy = self.props.busy() || self.other_command_running();
+        let ids = self.selection_ids();
+        let bulk = ids.len() > 1;
+        let editable = if bulk {
+            self.part_properties
+                .as_ref()
+                .and_then(|read| read.loaded.as_ref())
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|properties| {
+                    self.props.head_stamp() == Some(&properties.revision)
+                        && properties.form != properties.baseline
+                })
+        } else {
+            self.props.head_known() && matches!(self.props.state(), Some(State::Current))
+        };
+        let busy = self.props.busy()
+            || self.other_command_running()
+            || (bulk && self.select_job.is_some());
         let mut apply = false;
         let mut reset = false;
         ui.columns(2, |columns| {
@@ -3233,15 +3241,41 @@ impl App {
             }
         });
         if apply {
-            match self.props.preview(&self.source.store) {
-                Ok(_) => self.start_property_commit(),
-                Err(error) => {
-                    self.props.cancel();
-                    self.props_note = Some(Err(error.to_string()));
+            if bulk {
+                let prepared = self
+                    .part_properties
+                    .as_ref()
+                    .and_then(|read| read.loaded.as_ref())
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|properties| {
+                        properties
+                            .prepare(&self.source.store, self.source.actor.as_deref())
+                            .map(|edits| (properties.revision.manifest_digest.clone(), edits))
+                    });
+                match prepared {
+                    Some(Ok((base, edits))) => {
+                        let store = self.source.store.clone();
+                        self.spawn_property_job(move |cli, stats| {
+                            command::commit_properties(cli, &store, &base, edits, stats)
+                        });
+                    }
+                    Some(Err(error)) => self.props_note = Some(Err(error.to_string())),
+                    None => {}
+                }
+            } else {
+                match self.props.preview(&self.source.store) {
+                    Ok(_) => self.start_property_commit(),
+                    Err(error) => {
+                        self.props.cancel();
+                        self.props_note = Some(Err(error.to_string()));
+                    }
                 }
             }
         }
-        if reset && let Some(details) = self.props.details().cloned() {
+        if reset && bulk {
+            self.reset_part_properties();
+            self.props_note = None;
+        } else if reset && let Some(details) = self.props.details().cloned() {
             let id = details.id.clone();
             self.props.load(&id, Ok(details));
             self.props_note = None;
@@ -4418,6 +4452,7 @@ impl App {
             self.invalidate_select();
             self.editor.deselect();
             self.props.clear();
+            self.clear_multi_selection();
             self.set_bench(workbench::Bench::Select);
             self.drop_grid_edit();
         }
@@ -4467,7 +4502,14 @@ impl eframe::App for App {
         self.poll_publish();
         self.poll_status();
         self.poll_select();
+        if self.select_job.is_none()
+            && !self.other_command_running()
+            && let Some(ray) = self.pending_selection_clicks.pop_front()
+        {
+            self.start_select_with_modifier(ray, true);
+        }
         self.poll_reload();
+        self.poll_part_properties();
         self.poll_colour();
         self.selection_shortcuts(ui.ctx());
         self.render_mode_shortcuts(ui.ctx());
@@ -6000,6 +6042,241 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ctrl_click_and_apply_edits_common_beam_and_column_properties_in_one_undo_step() {
+        use crate::command::element_details;
+        use std::time::{Duration, Instant};
+
+        let mut app = headless().expect("a native adapter is required for modelling acceptance");
+        let cli = workspace_cli();
+        let store = app
+            .source
+            .config_dir
+            .as_ref()
+            .unwrap()
+            .join("multi-part-properties-test");
+        std::fs::create_dir_all(&store).unwrap();
+        app.source.store = store.clone();
+        app.source.cli = cli.clone();
+        app.text = true;
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new(&cli)
+                .args(args)
+                .arg("--store")
+                .arg(&store)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            crate::tools::decode(&output.stdout).unwrap()
+        };
+        let profile = |width| {
+            let reply = run(&["define-profile", "--width", width, "--height", "200"]);
+            crate::tools::text(reply.get("definition").unwrap(), "digest").unwrap()
+        };
+        let from = profile("100");
+        let beam_profile = profile("150");
+        let to = profile("250");
+        let columns = [
+            ("019a7bf0-0000-7000-8000-0000000b0001", 0.0),
+            ("019a7bf0-0000-7000-8000-0000000b0002", 4000.0),
+            ("019a7bf0-0000-7000-8000-0000000b0003", 8000.0),
+        ];
+        for (index, (id, x)) in columns.into_iter().enumerate() {
+            let (kind, start, end, profile) = if index == 1 {
+                (
+                    "beam",
+                    format!("{x},-1000,1000"),
+                    format!("{x},1000,1000"),
+                    &beam_profile,
+                )
+            } else {
+                ("column", format!("{x},0,0"), format!("{x},0,3000"), &from)
+            };
+            run(&[
+                "create-member",
+                "--kind",
+                kind,
+                "--start",
+                &start,
+                "--end",
+                &end,
+                "--profile-digest",
+                profile,
+                "--class",
+                if index == 1 { "5" } else { "3" },
+                "--new-id",
+                id,
+            ]);
+        }
+        let details =
+            |id| element_details(&cli, &store, id, &crate::stats::Stats::default()).unwrap();
+        let before = details(columns[0].0).revision;
+        app.reload();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let wait = |app: &mut App, busy: fn(&App) -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while busy(app) && Instant::now() < until {
+                app_frame(app, &ctx, vec![]);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!busy(app), "the UI operation did not finish");
+        };
+        wait(&mut app, |app| {
+            app.loaded.is_none() || app.reload_job.is_some()
+        });
+        let pick_ctx = egui::Context::default();
+        let body = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+        let plane = beamcraft_engine::work_plane::WorkPlane::new(
+            [4000.0, 0.0, 3000.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        )
+        .unwrap();
+        let origin = app.view_origin();
+        let view = crate::camera::Camera::aligned_to(plane, origin, 8000.0, 12000.0)
+            .unwrap()
+            .view(body.width() / body.height())
+            .unwrap();
+        let key = app.views.active_pane().unwrap().key;
+        let viewport_frame = |app: &mut App, events| {
+            pick_ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(body),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let response = ui.interact(
+                            body,
+                            egui::Id::unique("column-selection-test"),
+                            super::viewport_sense(),
+                        );
+                        app.pane_input(
+                            ui,
+                            &super::work_area::PaneDraw {
+                                key,
+                                response,
+                                view,
+                            },
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+        };
+        let pick = |app: &mut App, x, modifiers| {
+            let local = [
+                (x - origin[0]) as f32,
+                -origin[1] as f32,
+                (3000.0 - origin[2]) as f32,
+            ];
+            let [u, v, _] = view.project(local);
+            let pos = egui::pos2(
+                (1.0 + u) * body.width() / 2.0,
+                (1.0 - v) * body.height() / 2.0,
+            );
+            viewport_frame(
+                app,
+                vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::PointerMoved(pos),
+                ],
+            );
+            for pressed in [true, false] {
+                viewport_frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers,
+                    }],
+                );
+            }
+        };
+        pick(&mut app, columns[0].1, egui::Modifiers::NONE);
+        pick(&mut app, columns[1].1, egui::Modifiers::CTRL);
+        wait(&mut app, |app| {
+            app.select_job.is_some()
+                || !app.pending_selection_clicks.is_empty()
+                || app
+                    .part_properties
+                    .as_ref()
+                    .is_none_or(|read| read.loaded.is_none())
+        });
+        assert_eq!(app.selection_ids(), [columns[0].0, columns[1].0]);
+
+        let bulk = app
+            .part_properties
+            .as_mut()
+            .unwrap()
+            .loaded
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap();
+        assert_eq!(
+            bulk.form.profile.as_deref(),
+            Some(crate::props::MIXED_VALUE)
+        );
+        assert!(bulk.form.class.is_empty());
+        bulk.form.class = "7".into();
+        bulk.form.plane_offset = "25".into();
+        app.open_profile_catalog(super::profile_catalog::ProfileTarget::PartSelection);
+        app.apply_profile_selection(to.clone());
+        app.profile_catalog.open = false;
+        let labels = app_frame(&mut app, &ctx, vec![]);
+        assert!(labels.iter().any(|(label, _)| label == "2 parts selected"));
+        for field in [
+            "Name",
+            "Class",
+            "Material",
+            "Profile",
+            "Rotation, °",
+            "On plane offset, mm",
+            "Level",
+            "Z, mm",
+        ] {
+            assert!(
+                labels.iter().any(|(label, _)| label == field),
+                "missing {field}"
+            );
+        }
+        assert!(!labels.iter().any(|(label, _)| label == "Thickness, mm"));
+        let (_, apply) = labels.iter().find(|(label, _)| label == "Apply").unwrap();
+        app_frame(&mut app, &ctx, click(*apply));
+        wait(&mut app, |app| app.props_job.is_some());
+        assert_eq!(
+            app.props_note,
+            Some(Ok("Properties updated on 2 elements.".into()))
+        );
+        assert_eq!(details(columns[0].0).revision.sequence, before.sequence + 1);
+        for (id, _) in columns.iter().take(2) {
+            let changed = details(id);
+            assert_eq!(changed.profile.as_deref(), Some(to.as_str()));
+            assert_eq!(changed.class, 7);
+            assert_eq!(changed.section_placement.unwrap().plane_offset_mm, 25.0);
+        }
+        assert_eq!(
+            details(columns[2].0).profile.as_deref(),
+            Some(from.as_str())
+        );
+        run(&["undo-revision"]);
+        assert_eq!(
+            details(columns[0].0).profile.as_deref(),
+            Some(from.as_str())
+        );
+        assert_eq!(
+            details(columns[1].0).profile.as_deref(),
+            Some(beam_profile.as_str())
+        );
+    }
+
+    #[test]
     fn the_levels_list_closes_on_esc_and_on_a_picked_element() {
         use super::workbench::Bench;
         let Some(mut app) = headless() else { return };
@@ -6025,9 +6302,10 @@ pub(crate) mod tests {
             .unwrap()
             .1;
         app_frame(&mut app, &ctx, click(row));
-        assert_eq!(
-            app.level_panel.selected_id(),
-            Some("01990000-0000-7000-8000-000000000c02")
+        assert!(
+            app.level_panel
+                .selected_ids()
+                .contains("01990000-0000-7000-8000-000000000c02")
         );
         app_frame(&mut app, &ctx, escape());
         assert!(
@@ -10518,18 +10796,63 @@ pub(crate) mod tests {
         ] {
             let mut view = ModelView::new(id(n), name, WorkPlane::default(), 5000.0);
             view.depth = Some([depth, depth]);
+            if n == 2 {
+                view.grids_visible = false;
+                view.hidden_kinds = view
+                    .hidden_kinds
+                    .hiding(beamcraft_engine::ElementKind::Beam);
+            }
             app.views.book.insert(view).unwrap();
         }
-        app.views.selected = [id(1), id(2)].into_iter().collect();
-        app.edit_view(id(1));
+        let order = vec![id(1), id(2), id(3)];
+        app.browser_action(super::view_panel::BrowserAction::Click(
+            id(1),
+            true,
+            false,
+            order.clone(),
+        ));
+        app.browser_action(super::view_panel::BrowserAction::Click(
+            id(2),
+            true,
+            false,
+            order,
+        ));
+        assert_eq!(app.views.form.id, Some(id(1)));
         app.views.form.folder = "Grids".into();
         app.views.form.depth[0] = "500".into();
+        app.views.form.representation = beamcraft_engine::Representation::Simplified;
+        app.views.form.hidden = app
+            .views
+            .form
+            .hidden
+            .hiding(beamcraft_engine::ElementKind::Plate);
+        app.views.use_shown.insert("Grid guides");
         app.submit_view();
         assert!(matches!(&app.views.note, Some(Ok(note)) if note.starts_with("2 views")));
         let view = |app: &App, n| app.views.book.get(&id(n)).unwrap().clone();
         for n in [1, 2] {
             assert_eq!(view(&app, n).folder, "Grids", "view {n}");
+            assert!(view(&app, n).grids_visible);
+            assert_eq!(
+                view(&app, n).representation,
+                beamcraft_engine::Representation::Simplified
+            );
+            assert!(
+                !view(&app, n)
+                    .hidden_kinds
+                    .is_visible(beamcraft_engine::ElementKind::Plate)
+            );
         }
+        assert!(
+            view(&app, 1)
+                .hidden_kinds
+                .is_visible(beamcraft_engine::ElementKind::Beam)
+        );
+        assert!(
+            !view(&app, 2)
+                .hidden_kinds
+                .is_visible(beamcraft_engine::ElementKind::Beam)
+        );
         // Only the changed value travels: each view keeps its own depth behind the plane and
         // its own name.
         assert_eq!(view(&app, 1).depth, Some([500.0, 1000.0]));

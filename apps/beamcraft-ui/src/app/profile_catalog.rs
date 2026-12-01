@@ -17,6 +17,7 @@ pub(crate) enum ProfileTarget {
     #[default]
     MemberTool,
     Properties,
+    PartSelection,
 }
 
 /// Filter by definition location.
@@ -731,6 +732,13 @@ impl App {
         let active = match target {
             ProfileTarget::MemberTool => self.tools.member.profile.clone(),
             ProfileTarget::Properties => self.props.form.profile.clone(),
+            ProfileTarget::PartSelection => self
+                .part_properties
+                .as_ref()
+                .and_then(|read| read.loaded.as_ref())
+                .and_then(|result| result.as_ref().ok())
+                .and_then(|properties| properties.form.profile.clone())
+                .filter(|profile| profile != crate::props::MIXED_VALUE),
         };
         if active.is_some() {
             self.profile_catalog.selected_digest = active;
@@ -756,6 +764,15 @@ impl App {
             }
             ProfileTarget::Properties => {
                 self.props.form.profile = Some(digest.clone());
+            }
+            ProfileTarget::PartSelection => {
+                if let Some(Ok(properties)) = self
+                    .part_properties
+                    .as_mut()
+                    .and_then(|read| read.loaded.as_mut())
+                {
+                    properties.form.profile = Some(digest.clone());
+                }
             }
         }
         self.profile_catalog.selected_digest = Some(digest);

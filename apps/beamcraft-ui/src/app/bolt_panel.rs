@@ -114,7 +114,9 @@ pub(crate) struct Panel {
     pub(super) entries_job: Option<Receiver<Result<Vec<String>, ToolError>>>,
     /// The placed groups the last `bolts` listing reported.
     pub(crate) groups: Vec<Listing>,
-    pub(super) groups_job: Option<Receiver<Result<Vec<Listing>, ToolError>>>,
+    pub(super) groups_job: Option<Receiver<Result<GroupListing, ToolError>>>,
+    groups_base: Option<crate::props::RevisionStamp>,
+    multiple: Option<MultipleGroups>,
     /// The fetched definition of the form's designation, as the read-only `show-library`
     /// reported it: the digest it pins and the specification the preview draws from.
     pub(crate) spec: Option<(ContentDigest, Arc<FastenerSpec>)>,
@@ -173,6 +175,8 @@ impl Default for Panel {
             entries_job: None,
             groups: Vec::new(),
             groups_job: None,
+            groups_base: None,
+            multiple: None,
             spec: None,
             spec_for: None,
             spec_job: None,
@@ -195,6 +199,276 @@ impl Default for Panel {
             count: "2".into(),
             note: None,
         }
+    }
+}
+
+type GroupListing = (Vec<Listing>, Option<crate::props::RevisionStamp>);
+
+struct MultipleGroups {
+    ids: Vec<String>,
+    base: crate::props::RevisionStamp,
+    values: Vec<BoltProperty>,
+    pattern: Option<Spacing>,
+    pattern_edited: bool,
+    spacings: String,
+    pitch: String,
+    end: String,
+    count: String,
+    repin: bool,
+    library: String,
+    designation: String,
+}
+
+struct BoltProperty {
+    label: &'static str,
+    flag: &'static str,
+    read: fn(&Listing) -> String,
+    choices: &'static [(&'static str, &'static str)],
+    value: String,
+    mixed: bool,
+    edited: bool,
+}
+
+impl MultipleGroups {
+    fn new(
+        ids: Vec<String>,
+        base: crate::props::RevisionStamp,
+        groups: &[&Listing],
+    ) -> Option<Self> {
+        const SWITCH: &[(&str, &str)] = &[("true", "Yes"), ("false", "No")];
+        const HOLES: &[(&str, &str)] = &[("generate", "Generate holes"), ("none", "No holes")];
+        let [first, rest @ ..] = groups else {
+            return None;
+        };
+        type Field = (
+            &'static str,
+            &'static str,
+            fn(&Listing) -> String,
+            &'static [(&'static str, &'static str)],
+        );
+        let fields: [Field; 9] = [
+            ("Name", "--name", |row| row.name.clone(), &[]),
+            (
+                "Clearance, mm",
+                "--hole-clearance",
+                |row| row.hole_clearance.map_or_else(String::new, clean),
+                &[],
+            ),
+            ("On plane, mm", "--on-plane", |row| clean(row.on_plane), &[]),
+            (
+                "Rotation, °",
+                "--rotation-deg",
+                |row| clean(row.rotation_rad.to_degrees()),
+                &[],
+            ),
+            ("Depth, mm", "--depth", |row| clean(row.depth), &[]),
+            (
+                "Offset start, mm",
+                "--offset-start",
+                |row| clean(row.offset_start),
+                &[],
+            ),
+            (
+                "Washer under head",
+                "--washer-under-head",
+                |row| row.washer_head.to_string(),
+                SWITCH,
+            ),
+            (
+                "Washer under nut",
+                "--washer-under-nut",
+                |row| row.washer_nut.to_string(),
+                SWITCH,
+            ),
+            ("Holes", "--hole-mode", |row| row.hole_mode.clone(), HOLES),
+        ];
+        let values = fields
+            .into_iter()
+            .map(|(label, flag, read, choices)| {
+                let value = read(first);
+                let mixed = rest.iter().any(|row| read(row) != value);
+                BoltProperty {
+                    label,
+                    flag,
+                    read,
+                    choices,
+                    value: if mixed { String::new() } else { value },
+                    mixed,
+                    edited: false,
+                }
+            })
+            .collect();
+        let pattern = rest
+            .iter()
+            .all(|row| row.spacing_mode == first.spacing_mode)
+            .then(|| match first.spacing_mode.as_str() {
+                "pitch" => Spacing::Pitch,
+                "offset_end" => Spacing::OffsetEnd,
+                _ => Spacing::List,
+            });
+        let mut panel = Panel::default();
+        panel.load_group(first);
+        let same_gaps = rest.iter().all(|row| row.spacings == first.spacings);
+        let same_value = rest
+            .iter()
+            .all(|row| row.spacing_value == first.spacing_value);
+        let same_count = rest
+            .iter()
+            .all(|row| row.spacings.len() == first.spacings.len());
+        Some(Self {
+            ids,
+            base,
+            values,
+            pattern,
+            pattern_edited: false,
+            spacings: if same_gaps && pattern == Some(Spacing::List) {
+                panel.spacings
+            } else {
+                String::new()
+            },
+            pitch: if same_value && pattern == Some(Spacing::Pitch) {
+                panel.pitch
+            } else {
+                String::new()
+            },
+            end: if same_value && pattern == Some(Spacing::OffsetEnd) {
+                panel.offset_end
+            } else {
+                String::new()
+            },
+            count: if same_count {
+                panel.count
+            } else {
+                String::new()
+            },
+            repin: false,
+            library: String::new(),
+            designation: String::new(),
+        })
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui) {
+        for field in &mut self.values {
+            crate::kit::mark_next_changed(ui, field.edited);
+            if field.choices.is_empty() {
+                field.edited |= crate::kit::prop_text_edit(
+                    ui,
+                    field.label,
+                    egui::TextEdit::singleline(&mut field.value)
+                        .hint_text(if field.mixed && !field.edited {
+                            "Mixed"
+                        } else {
+                            ""
+                        })
+                        .char_limit(256),
+                )
+                .changed();
+            } else {
+                crate::kit::prop_row(ui, field.label, |ui| {
+                    let shown = field
+                        .choices
+                        .iter()
+                        .find(|(token, _)| *token == field.value)
+                        .map_or("Mixed", |(_, label)| *label);
+                    egui::ComboBox::from_id_salt(field.flag)
+                        .width(ui.available_width())
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (token, name) in field.choices {
+                                field.edited |= ui
+                                    .selectable_value(&mut field.value, (*token).into(), *name)
+                                    .changed();
+                            }
+                        });
+                });
+            }
+        }
+        crate::kit::prop_row(ui, "Spacing pattern", |ui| {
+            egui::ComboBox::from_id_salt("multi-bolt-spacing")
+                .width(ui.available_width())
+                .selected_text(self.pattern.map_or("Mixed", Spacing::label))
+                .show_ui(ui, |ui| {
+                    for spacing in [Spacing::List, Spacing::Pitch, Spacing::OffsetEnd] {
+                        self.pattern_edited |= ui
+                            .selectable_value(&mut self.pattern, Some(spacing), spacing.label())
+                            .changed();
+                    }
+                });
+        });
+        if let Some(pattern) = self.pattern {
+            let (label, value) = match pattern {
+                Spacing::List => ("Spacings, mm", &mut self.spacings),
+                Spacing::Pitch => ("Pitch, mm", &mut self.pitch),
+                Spacing::OffsetEnd => ("Offset end, mm", &mut self.end),
+            };
+            self.pattern_edited |= crate::kit::prop_text(ui, label, value).changed();
+            if pattern != Spacing::List {
+                self.pattern_edited |=
+                    crate::kit::prop_text(ui, "Count", &mut self.count).changed();
+            }
+        }
+        crate::kit::prop_check(ui, "Change fastener", &mut self.repin);
+        if self.repin {
+            crate::kit::prop_text(ui, "Library (path)", &mut self.library);
+            crate::kit::prop_text(ui, "Designation", &mut self.designation);
+        }
+    }
+
+    fn arguments(&self, group: &Listing) -> Result<Vec<String>, String> {
+        let mut args = Vec::new();
+        for field in self.values.iter().filter(|field| field.edited) {
+            let value = field.value.trim();
+            if (field.read)(group) != value {
+                args.extend([field.flag.into(), value.into()]);
+            }
+        }
+        if self.pattern_edited
+            && let Some(pattern) = self.pattern
+        {
+            let mut original = Panel::default();
+            original.load_group(group);
+            let keep = |typed: &str, previous: &str| -> Result<String, String> {
+                if !typed.trim().is_empty() {
+                    Ok(typed.trim().into())
+                } else if original.spacing == pattern {
+                    Ok(previous.into())
+                } else {
+                    Err("Enter the values for the new spacing pattern.".into())
+                }
+            };
+            let (flag, typed, previous) = match pattern {
+                Spacing::List => ("--spacings", &self.spacings, &original.spacings),
+                Spacing::Pitch => ("--pitch", &self.pitch, &original.pitch),
+                Spacing::OffsetEnd => ("--offset-end", &self.end, &original.offset_end),
+            };
+            let value = keep(typed, previous)?;
+            let count = if pattern == Spacing::List {
+                original.count.clone()
+            } else {
+                keep(&self.count, &original.count)?
+            };
+            if pattern != original.spacing || value != *previous || count != original.count {
+                args.extend([flag.into(), value]);
+                if pattern != Spacing::List {
+                    args.extend(["--count".into(), count]);
+                }
+            }
+        }
+        if self.repin {
+            if self.designation.trim().is_empty() {
+                return Err("Choose a fastener designation.".into());
+            }
+            args.extend([
+                "--repin".into(),
+                "true".into(),
+                "--designation".into(),
+                self.designation.trim().into(),
+            ]);
+            if !self.library.trim().is_empty() {
+                args.extend(["--fastener-library".into(), self.library.trim().into()]);
+            }
+        }
+        Ok(args)
     }
 }
 
@@ -1258,12 +1532,14 @@ impl App {
         let cli = self.source.cli.clone();
         let stats = Arc::clone(&self.stats);
         let args = group_list_args(&self.source.store);
+        let base = self.props.head_stamp().cloned();
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-bolt-groups".into())
             .spawn(move || {
                 let result = command::run(&cli, &args, command::DEADLINE, &stats)
-                    .and_then(|out| parse_groups(out.code, &out.stdout));
+                    .and_then(|out| parse_groups(out.code, &out.stdout))
+                    .map(|groups| (groups, base));
                 let _ = tx.send(result);
             });
         if spawned.is_ok() {
@@ -1400,7 +1676,7 @@ impl App {
                 self.bolt.groups_job = None;
             }
             match outcome {
-                Some(Ok(groups)) => {
+                Some(Ok((groups, base))) => {
                     // A bolt group selected before its listing arrived takes its name now,
                     // so the panel and the status line say which group is selected.
                     if let Some(group) = self
@@ -1413,6 +1689,7 @@ impl App {
                         self.editor.rename_selected(&id, name);
                     }
                     self.bolt.groups = groups;
+                    self.bolt.groups_base = base;
                 }
                 Some(Err(error)) => self.bolt.note = Some(Err(error.to_string())),
                 None => {}
@@ -1480,6 +1757,92 @@ impl App {
                 }
                 self.bolt.note = Some(Err(error.to_string()));
             }
+        }
+    }
+
+    pub(super) fn finish_bulk_bolt_edit(&mut self) {
+        self.bolt.multiple = None;
+    }
+
+    pub(super) fn multiple_bolt_properties(&mut self, ui: &mut egui::Ui, ids: &[String]) {
+        let busy = self.other_command_running() || self.select_job.is_some();
+        crate::kit::type_box(
+            ui,
+            crate::theme::Icon::Bolt,
+            &format!("{} bolt groups selected", ids.len()),
+        );
+        if self.props.head_stamp().is_none()
+            || self.bolt.groups_base.as_ref() != self.props.head_stamp()
+        {
+            if self.bolt.groups_job.is_some() {
+                ui.spinner();
+            } else if ui
+                .add_enabled(!busy, egui::Button::new("Reload properties"))
+                .clicked()
+            {
+                self.bolt_load();
+            }
+            return;
+        }
+        let Some(base) = self.bolt.groups_base.clone() else {
+            return;
+        };
+        let groups: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.bolt.groups.iter().find(|group| group.id == *id))
+            .collect();
+        if groups.len() != ids.len() {
+            ui.label(
+                "The model did not return editable placement data for every selected bolt group.",
+            );
+            return;
+        }
+        if self
+            .bolt
+            .multiple
+            .as_ref()
+            .is_none_or(|edit| edit.ids != ids || edit.base != base)
+        {
+            self.bolt.multiple = MultipleGroups::new(ids.to_vec(), base, &groups);
+        }
+        let Some(edit) = &mut self.bolt.multiple else {
+            return;
+        };
+        ui.add_enabled_ui(!busy, |ui| edit.form(ui));
+        let changed =
+            edit.pattern_edited || edit.repin || edit.values.iter().any(|field| field.edited);
+        let done = crate::kit::actions(ui, "Apply", changed, "Reset", busy);
+        if done.cancel {
+            self.bolt.multiple = None;
+        } else if done.primary {
+            let mut commands = Vec::new();
+            for group in groups {
+                let patch = match edit.arguments(group) {
+                    Ok(patch) => patch,
+                    Err(error) => {
+                        self.props_note = Some(Err(error));
+                        return;
+                    }
+                };
+                if patch.is_empty() {
+                    continue;
+                }
+                let mut args = vec![
+                    "update-bolt-group".into(),
+                    "--store".into(),
+                    self.source.store.to_string_lossy().into_owned(),
+                    "--target".into(),
+                    group.id.clone(),
+                ];
+                args.extend(patch);
+                crate::tools::push_actor(&mut args, self.source.actor.as_deref());
+                commands.push(args);
+            }
+            let base = edit.base.manifest_digest.clone();
+            let store = self.source.store.clone();
+            self.spawn_property_job(move |cli, stats| {
+                command::commit_properties(cli, &store, &base, commands, stats)
+            });
         }
     }
 

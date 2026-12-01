@@ -2924,7 +2924,11 @@ pub const COMMANDS: &[Command] = &[
         "run-script",
         Access::Write,
         Ids::None,
-        &[req("--store", "ROOT"), req("--file", "FILE")],
+        &[
+            req("--store", "ROOT"),
+            req("--file", "FILE"),
+            opt("--atomic-base", "SHA256"),
+        ],
     ),
 ];
 
