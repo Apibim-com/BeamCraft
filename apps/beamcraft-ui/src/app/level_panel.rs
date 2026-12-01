@@ -8,10 +8,10 @@
 
 use super::App;
 use crate::levels::{self, LevelForm, NewLevelsForm};
-use crate::theme;
 use crate::tools::{FormError, LevelChoice, ToolError};
+use crate::{command, theme};
+use beamcraft_commands::worker::EditLevel;
 use egui::Ui;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// What a running command will report when it succeeds.
@@ -245,24 +245,24 @@ impl App {
             self.set_bench(super::workbench::Bench::Select);
         }
     }
-    fn start_level(&mut self, gesture: Gesture, prepared: Result<Vec<String>, FormError>) {
+    fn start_level(&mut self, gesture: Gesture, prepared: Result<EditLevel, FormError>) {
         if self.other_command_running() {
             return;
         }
-        let args = match prepared {
-            Ok(args) => args,
+        let request = match prepared {
+            Ok(request) => request,
             Err(error) => {
                 self.level_panel.note = Some(Err(error.to_string()));
                 return;
             }
         };
-        let cli = self.source.cli.clone();
-        let stats = Arc::clone(&self.stats);
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
             .name("beamcraft-level".into())
             .spawn(move || {
-                let _ = tx.send(levels::commit(&cli, &args, &stats));
+                let _ = tx.send(
+                    command::model_worker().and_then(|worker| levels::commit(&worker, request)),
+                );
             }) {
             Ok(_) => {
                 self.level_panel.job = Some((gesture, rx));
@@ -283,8 +283,8 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError::local(
-                "CLI_FAILED",
-                "The level command ended without a result.",
+                "OUTCOME_UNKNOWN",
+                "The level edit ended without a result.",
             )),
         };
         self.level_panel.job = None;
