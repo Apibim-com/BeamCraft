@@ -4,7 +4,7 @@
 //! Supervised model operations for native tools. Part creation, selection and publication use
 //! typed model requests. The remaining CLI-based workflows use the bounded subprocess runner.
 
-use crate::edit::{Edit, EditKind, Edited, ElementInfo, Ray, parse_edited};
+use crate::edit::{Edit, EditKind, Edited, ElementInfo, Ray};
 use crate::props::{Details, PropertyEdit};
 use crate::publish::{Published, Status};
 use crate::stats::Stats;
@@ -200,27 +200,39 @@ pub fn definitions(cli: &Path, store: &Path, stats: &Stats) -> Result<Definition
     parse_definitions(output.code, &output.stdout)
 }
 
-/// Runs a previewed edit (or an undo or redo) and reads its reply.
-pub fn commit_edit(cli: &Path, edit: &Edit, stats: &Stats) -> Result<Edited, ToolError> {
-    let output = run(cli, &edit.args, DEADLINE, stats)?;
-    parse_edited(edit.kind, output.code, &output.stdout)
+/// Runs one reviewed part edit or history step through the model worker.
+pub fn commit_edit(worker: &Path, edit: Edit) -> Result<Edited, ToolError> {
+    use beamcraft_commands::worker::{
+        copy_part_at, delete_element_at, step_history_at, update_part_at,
+    };
+
+    let control = control_for(Cancellation::default())?;
+    let kind = edit.kind();
+    let change = match edit {
+        Edit::Move(request) => update_part_at(worker, *request, &control)?,
+        Edit::Copy(request) => copy_part_at(worker, request, &control)?,
+        Edit::Delete(request) => delete_element_at(worker, request, &control)?,
+        Edit::History(request) => {
+            let step = step_history_at(worker, request, &control)?;
+            return Ok(Edited {
+                kind,
+                element_id: None,
+                manifest_digest: step.revision.manifest,
+                sequence: step.revision.sequence,
+                replayed: step.replayed,
+            });
+        }
+    };
+    Ok(Edited::from_change(kind, change))
 }
 
-/// Runs `commands` one after another and reports the last accepted revision; the first refusal
-/// stops the run and is returned. A session batch would make them one revision, but the engine's
-/// batch draft cannot yet edit an element that is already in the head, so each is its own step.
-pub fn commit_many(
-    cli: &Path,
-    kind: EditKind,
-    commands: &[Vec<String>],
-    stats: &Stats,
-) -> Result<Edited, ToolError> {
-    let mut last = Err(ToolError::local("INVALID_ARGUMENT", "nothing is selected"));
-    for args in commands {
-        let output = run(cli, args, DEADLINE, stats)?;
-        last = Ok(parse_edited(kind, output.code, &output.stdout)?);
+/// Applies selected edits in order, with one revision per accepted edit.
+pub fn commit_many(worker: &Path, edits: Vec<Edit>) -> Result<Edited, ToolError> {
+    let mut last = None;
+    for edit in edits {
+        last = Some(commit_edit(worker, edit)?);
     }
-    last
+    last.ok_or_else(|| ToolError::local("INVALID_ARGUMENT", "nothing is selected"))
 }
 
 /// What a click found: the element id the engine's `pick` returned and, apart from it, whether
