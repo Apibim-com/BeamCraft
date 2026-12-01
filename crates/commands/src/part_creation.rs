@@ -5,8 +5,7 @@
 
 use crate::catalog::Revision;
 use crate::library::{
-    CreationResolution, Namespace, Resolution, pin_resolved_definition, project_library_chain,
-    resolve_for_creation,
+    CreationResolution, Namespace, Resolution, bind_for_creation, project_library_chain,
 };
 use crate::member::{CreateMemberRequest, create_member};
 use crate::part_view::SectionPosition;
@@ -236,14 +235,17 @@ pub(crate) fn resolve_profile(
         Profile::Named(name) => name,
         Profile::Pinned(digest) => return digest_option(digest),
     };
-    let resolution = resolve_for_creation(store, Namespace::Profile, name, None, || {
-        project_library_chain(root, None)
-    })?;
+    let resolution = bind_for_creation(
+        store,
+        Namespace::Profile,
+        name,
+        None,
+        || project_library_chain(root, None),
+        || actor.map(host_uuid).transpose(),
+    )?;
     match resolution {
         CreationResolution::Accepted(digest) => Ok(digest),
-        CreationResolution::Lookup(Resolution::Found(found)) => {
-            pin_resolved_definition(store, &found, || actor.map(host_uuid).transpose())
-        }
+        CreationResolution::Lookup(Resolution::Found(found)) => Ok(found.digest),
         CreationResolution::Lookup(Resolution::NotFound) => Err(Refusal::new(
             ErrorCode::NotFound,
             "no profile definition in the head or in any library of the lookup has this name",

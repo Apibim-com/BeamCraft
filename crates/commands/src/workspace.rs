@@ -239,6 +239,19 @@ pub fn open_workspace(published: &Path, dir: &Path) -> Result<RevisionStore, Ref
     Ok(RevisionStore::new(blobs))
 }
 
+/// Prepares a workspace location for a fork, retaining an existing directory for replay.
+pub fn open_workspace_for_creation(published: &Path, dir: &Path) -> Result<RevisionStore, Refusal> {
+    if !dir.exists() {
+        std::fs::create_dir(dir).map_err(|_| {
+            Refusal::new(
+                ErrorCode::BackendUnavailable,
+                "workspace directory could not be created",
+            )
+        })?;
+    }
+    open_workspace(published, dir)
+}
+
 impl Target {
     fn open(&self) -> Result<(RevisionStore, RevisionStore), Refusal> {
         let blobs = BlobStore::new(&self.published)

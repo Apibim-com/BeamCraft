@@ -23,8 +23,7 @@ use beamcraft_commands::history::{Direction, Step, project_step, step, timeline}
 use beamcraft_commands::hole::{AddHoleRequest, add_hole_command};
 use beamcraft_commands::library::{
     CreationResolution, EnvironmentCopyLost, Lookup, Namespace, ProjectChain, Resolution, Resolved,
-    Shadowed, open_fastener_lookup, open_lookup, pin_resolved_definition, project_library_chain,
-    resolve_for_creation,
+    Shadowed, bind_for_creation, open_fastener_lookup, open_lookup, project_library_chain,
 };
 use beamcraft_commands::member::{
     CreateCurvedBeamRequest, CreateMemberRequest, CreatePolybeamRequest, create_curved_beam,
@@ -752,7 +751,7 @@ pub(crate) fn ambiguity_diagnostics(found: &[(ContentDigest, DefinitionRecord)])
 }
 
 /// A definition chosen by its full digest (`keys.0`) or by a readable name (`keys.1`), never
-/// both. A name is resolved by [`resolve_for_creation`] in its `namespace`, the model first and then the
+/// both. A name is resolved by [`bind_for_creation`] in its `namespace`, the model first and then the
 /// project's chain; a definition a chain answers is defined in the model when it is first used.
 /// No match is `NOT_FOUND`, and a name the model matches to several definitions is
 /// `INVALID_ARGUMENT` with the first candidates in `candidates`, never a guess. Every name that
@@ -777,17 +776,24 @@ fn selected(
         (Some(text), None) => digest_option(text).map(Some),
         (None, None) => Ok(None),
         (None, Some(name)) => {
-            match resolve_for_creation(store, namespace, name, replay, || project_chain(options))? {
+            let bound = bind_for_creation(
+                store,
+                namespace,
+                name,
+                replay,
+                || project_chain(options),
+                || {
+                    options
+                        .get("--actor-id")
+                        .map(|actor| Uuid7::parse(actor).map_err(Refusal::from))
+                        .transpose()
+                },
+            )?;
+            match bound {
                 CreationResolution::Accepted(digest) => Ok(Some(digest)),
                 CreationResolution::Lookup(Resolution::Found(found)) => {
                     lookups.note(name, &found);
-                    pin_resolved_definition(store, &found, || {
-                        options
-                            .get("--actor-id")
-                            .map(|actor| Uuid7::parse(actor).map_err(Refusal::from))
-                            .transpose()
-                    })
-                    .map(Some)
+                    Ok(Some(found.digest))
                 }
                 CreationResolution::Lookup(Resolution::NotFound) => Err(Refusal {
                     rule_id: None,
@@ -3179,14 +3185,11 @@ fn workspace_command(
             "publish-workspace takes its revision id from the draft head",
         ));
     }
-    if command == "create-workspace" && !dir.exists() {
-        std::fs::create_dir(dir).map_err(|_| Refusal {
-            rule_id: None,
-            code: ErrorCode::BackendUnavailable,
-            message: "workspace directory could not be created",
-        })?;
-    }
-    let workspace = beamcraft_commands::workspace::open_workspace(store.blobs().root(), dir)?;
+    let workspace = if command == "create-workspace" {
+        beamcraft_commands::workspace::open_workspace_for_creation(store.blobs().root(), dir)?
+    } else {
+        beamcraft_commands::workspace::open_workspace(store.blobs().root(), dir)?
+    };
     let uuid = |key: &str, fresh: &mut dyn FnMut() -> Run<String>| -> Run<Uuid7> {
         match given(key) {
             Some(text) => Uuid7::parse(text).map_err(Refusal::from),
@@ -4240,19 +4243,6 @@ pub(crate) fn whole_listing(reply: Json, message: &'static str) -> Run<Json> {
     Ok(reply)
 }
 
-/// The plates that pin each material, in the order of `plates` (element-id order): the
-/// `used_by` list of `definitions`, built once instead of scanning every plate for every listed
-/// definition. Members are not listed, as before.
-fn plate_users(plates: &[PlateRecord]) -> BTreeMap<ContentDigest, Vec<ElementId>> {
-    let mut users: BTreeMap<ContentDigest, Vec<ElementId>> = BTreeMap::new();
-    for plate in plates {
-        if let Some(material) = plate.authored.material {
-            users.entry(material).or_default().push(plate.authored.id);
-        }
-    }
-    users
-}
-
 /// The `definitions` reply for `inspection` (also framed by `export-view --with-definitions`).
 pub(crate) fn definitions_json(
     inspection: &Inspection,
@@ -4267,7 +4257,7 @@ pub(crate) fn definitions_json(
         .collect();
     let total = matching.len();
     let available = total.saturating_sub(offset);
-    let users = plate_users(&inspection.plates);
+    let users = beamcraft_commands::catalog::plate_material_users(inspection);
     let presets = environment_presets(options)?;
     fit_page(available, limit, |count| {
         let definitions = matching

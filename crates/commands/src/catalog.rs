@@ -9,6 +9,7 @@ use crate::plate::Inspection;
 use beamcraft_engine::presets::ViewPreset;
 use beamcraft_engine::views::ViewFilter;
 use beamcraft_json::{Json, Limits};
+use beamcraft_model::{digest::ContentDigest, id::ElementId};
 use serde::{Deserialize, Serialize};
 use session::Refusal;
 use std::collections::BTreeMap;
@@ -19,6 +20,17 @@ use steel::model::section::SectionShape;
 /// The first page of definitions used in the viewport.
 pub const DEFAULT_PAGE: usize = 64;
 const CATALOGUE_CHOICES: usize = 1000;
+
+/// The plates pinning each material definition, in inspection order.
+pub fn plate_material_users(inspection: &Inspection) -> BTreeMap<ContentDigest, Vec<ElementId>> {
+    let mut users: BTreeMap<ContentDigest, Vec<ElementId>> = BTreeMap::new();
+    for plate in &inspection.plates {
+        if let Some(material) = plate.authored.material {
+            users.entry(material).or_default().push(plate.authored.id);
+        }
+    }
+    users
+}
 
 /// Profiles offered by the environment after excluding choices already in the model.
 pub fn available_profiles<'a>(
