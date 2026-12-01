@@ -3,11 +3,13 @@
 
 //! Shared grid input used by interactive tools, command adapters and project templates.
 
+use beamcraft_host::revision::RevisionStore;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::grid::{
-    GridFamily, GridLabelError, GridLabelOrder, generate_grid_labels, parse_grid_expression,
-    parse_grid_labels,
+    DrawnGridLine, Grid, GridFamily, GridLabelError, GridLabelOrder, generate_grid_labels,
+    parse_grid_expression, parse_grid_labels,
 };
+use beamcraft_model::id::ElementId;
 use session::Refusal;
 
 /// Reads a two-dimensional coordinate from comma- or whitespace-separated text.
@@ -46,6 +48,21 @@ pub fn orientation(rotation_deg: f64) -> Result<[f64; 2], Refusal> {
         return Err(Refusal::invalid("grid rotation exceeds 360 degrees"));
     }
     Ok([(rotation_rad / 2.0).sin(), (rotation_rad / 2.0).cos()])
+}
+
+/// Validates a frame update and computes the grid's exact Z/W components.
+pub fn updated_orientation(rotation_deg: f64) -> Result<[f64; 2], Refusal> {
+    if !rotation_deg.is_finite() {
+        return Err(Refusal::new(
+            ErrorCode::NonFiniteNumber,
+            "grid rotation is not finite",
+        ));
+    }
+    if rotation_deg.abs() > 360.0 {
+        return Err(Refusal::invalid("grid rotation exceeds 360 degrees"));
+    }
+    let (z, w) = (rotation_deg.to_radians() / 2.0).sin_cos();
+    Ok([z, w])
 }
 
 /// Parses regular grid spacing with the stable grid refusal reasons.
@@ -112,4 +129,58 @@ pub fn default_span(opposite: &GridFamily) -> [f64; 2] {
     } else {
         [-2000.0, 2000.0]
     }
+}
+
+/// Sets omitted spans of a new grid from its opposite families.
+pub fn apply_default_spans(grid: &mut Grid, explicit: [bool; 2]) {
+    let [u_explicit, v_explicit] = explicit;
+    if !u_explicit && let GridFamily::Regular(u) = &mut grid.u {
+        u.span_mm = default_span(&grid.v);
+    }
+    if !v_explicit && let GridFamily::Regular(v) = &mut grid.v {
+        v.span_mm = default_span(&grid.u);
+    }
+}
+
+/// Places a new drawn axis in the local coordinates of its grid frame.
+pub fn drawn_line(
+    grid: &Grid,
+    id: ElementId,
+    label: String,
+    from: [f64; 2],
+    to: [f64; 2],
+) -> DrawnGridLine {
+    DrawnGridLine {
+        axis_id: id,
+        label,
+        start_mm: beamcraft_engine::grid_edit::world_to_local(grid, from),
+        end_mm: beamcraft_engine::grid_edit::world_to_local(grid, to),
+    }
+}
+
+/// Allocates new axis identities, preserving those whose labels remain in a regular family.
+pub fn new_axis_ids(
+    store: &RevisionStore,
+    target: ElementId,
+    u: bool,
+    labels: &[String],
+    mut fresh: impl FnMut(usize) -> Result<ElementId, Refusal>,
+) -> Result<Vec<ElementId>, Refusal> {
+    let grid = super::grids(store)?
+        .into_iter()
+        .find(|grid| grid.id == target)
+        .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "grid not found"))?;
+    let family = if u { &grid.u } else { &grid.v };
+    let GridFamily::Regular(family) = family else {
+        return Err(Refusal::new(
+            ErrorCode::UnsupportedProperty,
+            "GRID_FAMILY_MODE",
+        ));
+    };
+    labels
+        .iter()
+        .filter(|label| !family.labels.contains(label))
+        .enumerate()
+        .map(|(index, _)| fresh(index))
+        .collect()
 }

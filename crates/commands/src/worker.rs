@@ -20,6 +20,7 @@ mod assembly;
 mod contour;
 mod element;
 mod filters;
+mod grid;
 mod history;
 mod ifc_export;
 mod level;
@@ -32,12 +33,16 @@ pub use element::{
     delete_selection_at,
 };
 pub use filters::matching_elements_at;
+pub use grid::{
+    DrawnEdit, DrawnLine, EditGrid, GridOperation, GridPatch, NewGrid, NewGridFamily,
+    RegularFamily, RegularFamilyPatch, edit_grid_at,
+};
 pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK15";
+const MAGIC: [u8; 8] = *b"BCWORK16";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -80,6 +85,7 @@ enum Request {
     EditAssembly(EditAssembly),
     EditContour(EditContour),
     EditLevel(EditLevel),
+    EditGrid(Box<EditGrid>),
     MatchFilter {
         store: String,
         rule: String,
@@ -125,6 +131,7 @@ enum Reply {
     Assemblies(Vec<crate::assembly::AssemblyView>),
     AssemblyChanged(ChangedElement),
     ContourChanged(ChangedElement),
+    GridChanged(ChangedElement),
     LevelEdited {
         moved: usize,
     },
@@ -304,6 +311,7 @@ fn exchange(
             | Request::EditAssembly(_)
             | Request::EditContour(_)
             | Request::EditLevel(_)
+            | Request::EditGrid(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -801,6 +809,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::EditAssembly(request) => assembly::edit(&request),
         Request::EditContour(request) => contour::commit(&request),
         Request::EditLevel(request) => level::commit(request),
+        Request::EditGrid(request) => grid::commit(*request),
         Request::MatchFilter {
             store,
             rule,

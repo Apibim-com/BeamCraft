@@ -253,13 +253,6 @@ fn part_class(text: &str) -> Result<i32, FormError> {
     })
 }
 
-/// Appends `--actor-id` when the window records an author.
-pub(crate) fn push_actor(args: &mut Vec<String>, actor: Option<&str>) {
-    if let Some(actor) = actor {
-        args.extend(["--actor-id".into(), actor.to_owned()]);
-    }
-}
-
 impl PlateForm {
     /// Prepares a plate input from the current form.
     pub fn prepare(&self, store: &Path) -> Result<Prepared, FormError> {

@@ -5,7 +5,8 @@
 use crate::command_context::{self, CONTEXT_OPTIONS};
 use crate::plate_cmd::{check_project_option, footprint_json, id_error, num, revision_json};
 use beamcraft_commands::grid::input::{
-    Labels, default_span, labels, orientation, parse_pair as pair, spacing,
+    Labels, apply_default_spans, drawn_line, labels, new_axis_ids, orientation, parse_pair as pair,
+    spacing, updated_orientation,
 };
 use beamcraft_commands::grid::{GridContext, create_grid, grids};
 use beamcraft_host::{
@@ -16,8 +17,7 @@ use beamcraft_host::{
 use beamcraft_json::Json;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::grid::{
-    CreateGrid, Grid, GridFamily, GridLabelOrder, RegularGridFamily, parse_grid_expression,
-    parse_grid_labels,
+    CreateGrid, Grid, GridFamily, GridLabelOrder, RegularGridFamily, parse_grid_labels,
 };
 use beamcraft_model::id::{ConnectionId, ElementId, Uuid7};
 use session::Refusal;
@@ -122,14 +122,9 @@ fn family(
                     &mut *fresh,
                 )?),
             };
-            return Ok(GridFamily::Drawn(vec![
-                beamcraft_model::grid::DrawnGridLine {
-                    axis_id,
-                    label,
-                    start_mm: beamcraft_engine::grid_edit::world_to_local(frame, from),
-                    end_mm: beamcraft_engine::grid_edit::world_to_local(frame, to),
-                },
-            ]));
+            return Ok(GridFamily::Drawn(vec![drawn_line(
+                frame, axis_id, label, from, to,
+            )]));
         }
         if [
             "labels",
@@ -510,16 +505,13 @@ fn author_grid(options: &BTreeMap<&str, &str>, fresh: &mut dyn FnMut() -> Run<Uu
     };
     grid.u = family(options, true, &grid, fresh)?;
     grid.v = family(options, false, &grid, fresh)?;
-    if !options.contains_key("--u-span")
-        && let GridFamily::Regular(u) = &mut grid.u
-    {
-        u.span_mm = default_span(&grid.v);
-    }
-    if !options.contains_key("--v-span")
-        && let GridFamily::Regular(v) = &mut grid.v
-    {
-        v.span_mm = default_span(&grid.u);
-    }
+    apply_default_spans(
+        &mut grid,
+        [
+            options.contains_key("--u-span"),
+            options.contains_key("--v-span"),
+        ],
+    );
     Ok(grid)
 }
 
@@ -848,43 +840,14 @@ fn regular_patch(
     if get("expression").is_some() != get("labels").is_some() {
         return Err(invalid("GRID_LABEL_COUNT"));
     }
-    let parsed = get("expression")
-        .map(|text| {
-            parse_grid_expression(text).map_err(|e| {
-                error(
-                    match e {
-                        beamcraft_model::grid::GridExpressionError::Limit => {
-                            ErrorCode::LimitExceeded
-                        }
-                        beamcraft_model::grid::GridExpressionError::NonFinite => {
-                            ErrorCode::NonFiniteNumber
-                        }
-                        _ => ErrorCode::InvalidArgument,
-                    },
-                    match e {
-                        beamcraft_model::grid::GridExpressionError::Spacing => {
-                            "GRID_SPACING_INVALID"
-                        }
-                        _ => "GRID_EXPRESSION_INVALID",
-                    },
-                )
-            })
-        })
-        .transpose()?;
+    let parsed = get("expression").map(spacing).transpose()?;
     let expression = parsed.as_ref().map(|(normalized, _)| normalized.clone());
     let labels = parsed
         .map(|(_, positions)| {
-            parse_grid_labels(
-                get("labels").ok_or_else(|| invalid("GRID_LABEL_COUNT"))?,
+            labels(
+                Labels::Explicit(get("labels").ok_or_else(|| invalid("GRID_LABEL_COUNT"))?),
                 positions.len(),
             )
-            .map_err(|e| {
-                invalid(match e {
-                    beamcraft_model::grid::GridLabelError::Count => "GRID_LABEL_COUNT",
-                    beamcraft_model::grid::GridLabelError::Duplicate => "GRID_LABEL_DUPLICATE",
-                    _ => "GRID_LABEL_INVALID",
-                })
-            })
         })
         .transpose()?;
     let new_axis_ids = match get("new-axis-ids") {
@@ -895,27 +858,14 @@ fn regular_patch(
             .collect::<Run<Vec<_>>>()?,
         None => {
             if let Some(labels) = &labels {
-                let source = grids(store)?
-                    .into_iter()
-                    .find(|g| g.id == target)
-                    .ok_or_else(|| error(ErrorCode::NotFound, "grid not found"))?;
-                let family = if u { &source.u } else { &source.v };
-                let GridFamily::Regular(f) = family else {
-                    return Err(error(ErrorCode::UnsupportedProperty, "GRID_FAMILY_MODE"));
-                };
-                labels
-                    .iter()
-                    .filter(|label| !f.labels.contains(label))
-                    .enumerate()
-                    .map(|(index, _)| {
-                        crate::command_context::default_id(
-                            options.get("--op-id").copied(),
-                            &format!("{}-new_axis_id/{index}", if u { "u" } else { "v" }),
-                            &mut *fresh,
-                        )
-                        .map(ElementId::from_uuid)
-                    })
-                    .collect::<Run<Vec<_>>>()?
+                new_axis_ids(store, target, u, labels, |index| {
+                    crate::command_context::default_id(
+                        options.get("--op-id").copied(),
+                        &format!("{}-new_axis_id/{index}", if u { "u" } else { "v" }),
+                        &mut *fresh,
+                    )
+                    .map(ElementId::from_uuid)
+                })?
             } else {
                 Vec::new()
             }
@@ -943,20 +893,10 @@ fn update_command(
     let orientation_zw = options
         .get("--rotation")
         .map(|s| {
-            let degrees = s
-                .parse::<f64>()
-                .map_err(|_| invalid("invalid grid rotation"))?;
-            if !degrees.is_finite() {
-                return Err(error(
-                    ErrorCode::NonFiniteNumber,
-                    "grid rotation is not finite",
-                ));
-            }
-            if degrees.abs() > 360.0 {
-                return Err(invalid("grid rotation exceeds 360 degrees"));
-            }
-            let (z, w) = (degrees.to_radians() / 2.0).sin_cos();
-            Ok([z, w])
+            updated_orientation(
+                s.parse::<f64>()
+                    .map_err(|_| invalid("invalid grid rotation"))?,
+            )
         })
         .transpose()?;
     let request = beamcraft_model::grid_update::UpdateGrid {
