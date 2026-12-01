@@ -1559,6 +1559,22 @@ pub fn resolve_for_creation(
     resolve(Some(&definitions), chain, namespace, name).map(CreationResolution::Lookup)
 }
 
+/// Selects and pins a named definition for a part creation or edit.
+pub fn bind_for_creation(
+    store: &RevisionStore,
+    namespace: Namespace,
+    name: &str,
+    replay: Option<&AcceptedBinding>,
+    chain: impl FnOnce() -> Result<ProjectChain, Refusal>,
+    actor: impl FnOnce() -> Result<Option<Uuid7>, Refusal>,
+) -> Result<CreationResolution, Refusal> {
+    let mut selection = resolve_for_creation(store, namespace, name, replay, chain)?;
+    if let CreationResolution::Lookup(Resolution::Found(found)) = &mut selection {
+        found.digest = pin_resolved_definition(store, found, actor)?;
+    }
+    Ok(selection)
+}
+
 /// Pins the definition a chain answered into the model and answers its digest: a profile
 /// designation or a material grade is defined in the model when it is first used. Definitions
 /// are content-addressed, so one that is already there is not written again. The model layer is
