@@ -1269,7 +1269,7 @@ impl GridScene {
         rect: egui::Rect,
         view: &View,
         origin: [f64; 3],
-        selected: Option<&str>,
+        selected: &[String],
         shown: Option<&beamcraft_engine::views::ModelView>,
         elevations: &[f64],
     ) -> Vec<egui::Rect> {
@@ -1303,16 +1303,17 @@ impl GridScene {
             .collect();
         let painter = ui.painter_at(rect);
         let palette = theme::Palette::current(ui);
-        let selected_lines = selected
-            .and_then(|id| self.get(id))
-            .map(|g| g.lines.clone());
+        let selected_lines: Vec<_> = selected
+            .iter()
+            .filter_map(|id| self.get(id))
+            .map(|grid| grid.lines.clone())
+            .collect();
+        let is_selected = |index: usize| selected_lines.iter().any(|range| range.contains(&index));
         for (index, points) in segments.iter().enumerate() {
             let Some(points) = points else {
                 continue;
             };
-            let active = selected_lines
-                .as_ref()
-                .is_some_and(|range| range.contains(&index));
+            let active = is_selected(index);
             let color = if active {
                 theme::BRAND
             } else {
@@ -1328,22 +1329,14 @@ impl GridScene {
         // Labels in a second pass, the selected grid first, so its bubbles claim their places;
         // the stable sort keeps the model order within each group.
         let mut order: Vec<usize> = (0..self.lines.len()).collect();
-        order.sort_by_key(|index| {
-            usize::from(
-                !selected_lines
-                    .as_ref()
-                    .is_some_and(|range| range.contains(index)),
-            )
-        });
+        order.sort_by_key(|index| usize::from(!is_selected(*index)));
         let mut placed: Vec<egui::Rect> = Vec::new();
         for index in order {
             let (Some(line), Some(Some(points))) = (self.lines.get(index), segments.get(index))
             else {
                 continue;
             };
-            let active = selected_lines
-                .as_ref()
-                .is_some_and(|range| range.contains(&index));
+            let active = is_selected(index);
             let Some([a, b]) = project_segment(*points, rect, view, origin) else {
                 continue;
             };
@@ -1491,7 +1484,7 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, None, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &[], None, &[]);
             },
         );
         output.textures_delta.clear();
@@ -1660,7 +1653,7 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, shown, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &[], shown, &[]);
             },
         );
         output.textures_delta.clear();
@@ -1962,7 +1955,7 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, None, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &[], None, &[]);
             },
         );
         output.textures_delta.clear();

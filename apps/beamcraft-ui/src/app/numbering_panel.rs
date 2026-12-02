@@ -443,6 +443,7 @@ impl App {
         } else {
             highlight_ids = group.members.clone();
         }
+        self.reset_part_properties();
         self.selected_many = highlight_ids.clone();
         if let Some(primary) = highlight_ids.first().cloned() {
             self.editor.select_id(primary);
@@ -544,22 +545,23 @@ impl App {
             kit::prop_row(ui, "Compare name", |ui| {
                 ui.checkbox(&mut self.numbering.compare_name, "Separate by part name");
             });
-            super::field(ui, "Tolerance, mm", &mut self.numbering.tolerance, 90.0);
+            super::field(ui, "Tolerance, mm", &mut self.numbering.tolerance);
         });
 
         kit::section(ui, "num", "Numbering series", true, |ui| {
             let mut series_row = |label: &str, prefix: &mut String, start: &mut String| {
                 kit::prop_row(ui, label, |ui| {
                     ui.horizontal(|ui| {
+                        let prefix_width = ui.available_width() * 0.5;
                         ui.add(
                             egui::TextEdit::singleline(prefix)
-                                .desired_width(64.0)
+                                .desired_width(prefix_width)
                                 .hint_text("Prefix"),
                         );
                         ui.label(egui::RichText::new(":").color(palette.muted));
                         ui.add(
                             egui::TextEdit::singleline(start)
-                                .desired_width(48.0)
+                                .desired_width(f32::INFINITY)
                                 .hint_text("1"),
                         );
                     });

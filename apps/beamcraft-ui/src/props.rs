@@ -590,6 +590,167 @@ impl Form {
             ),
         }
     }
+
+    fn merge_common(&mut self, other: &Self) {
+        macro_rules! mix_text {
+            ($($field:ident),+ $(,)?) => { $(if self.$field != other.$field { self.$field.clear(); })+ };
+        }
+        mix_text!(
+            name,
+            class,
+            thickness,
+            thickness_side,
+            roll_deg,
+            plane,
+            plane_offset,
+            depth,
+            depth_offset,
+            start_offset,
+            end_offset
+        );
+        for (value, other) in self.translation.iter_mut().zip(&other.translation) {
+            if value != other {
+                value.clear();
+            }
+        }
+        for (value, other) in [
+            (&mut self.level, &other.level),
+            (&mut self.material, &other.material),
+            (&mut self.profile, &other.profile),
+        ] {
+            if value != other {
+                *value = Some(MIXED_VALUE.into());
+            }
+        }
+    }
+
+    fn carry_changes(&self, baseline: &Self, target: &mut Self) {
+        fn carry<T: Clone + PartialEq>(edit: &T, baseline: &T, target: &mut T) {
+            if edit != baseline {
+                target.clone_from(edit);
+            }
+        }
+        macro_rules! fields {
+            ($($field:ident),+ $(,)?) => { $(carry(&self.$field, &baseline.$field, &mut target.$field);)+ };
+        }
+        fields!(
+            level,
+            class,
+            name,
+            material,
+            profile,
+            thickness,
+            thickness_side,
+            roll_deg,
+            plane,
+            plane_offset,
+            depth,
+            depth_offset,
+            start_offset,
+            end_offset
+        );
+        for ((value, before), target) in self
+            .translation
+            .iter()
+            .zip(&baseline.translation)
+            .zip(&mut target.translation)
+        {
+            carry(value, before, target);
+        }
+    }
+
+    fn shared_fields_from(&mut self, other: &Self) {
+        self.material.clone_from(&other.material);
+        self.profile.clone_from(&other.profile);
+        self.thickness.clone_from(&other.thickness);
+        self.thickness_side.clone_from(&other.thickness_side);
+        self.roll_deg.clone_from(&other.roll_deg);
+        self.plane.clone_from(&other.plane);
+        self.plane_offset.clone_from(&other.plane_offset);
+        self.depth.clone_from(&other.depth);
+        self.depth_offset.clone_from(&other.depth_offset);
+        self.start_offset.clone_from(&other.start_offset);
+        self.end_offset.clone_from(&other.end_offset);
+    }
+}
+
+/// A display-only choice for a field whose values differ across the selection.
+pub(crate) const MIXED_VALUE: &str = "\0mixed";
+
+/// The common editing form and the individual values from one pinned model revision.
+pub(crate) struct MultiProperties {
+    pub(crate) details: Vec<Details>,
+    pub(crate) revision: RevisionStamp,
+    pub(crate) baseline: Form,
+    pub(crate) form: Form,
+}
+
+impl MultiProperties {
+    pub(crate) fn new(details: Vec<Details>) -> Result<Self, String> {
+        let first = details
+            .first()
+            .ok_or("Select several parts to edit together.")?;
+        let revision = first.revision.clone();
+        let mut form = Form::of(first);
+        for detail in details.iter().skip(1) {
+            if detail.revision != revision {
+                return Err(
+                    "The model changed while properties were loading. Reload properties.".into(),
+                );
+            }
+            form.merge_common(&Form::of(detail));
+        }
+        Ok(Self {
+            details,
+            revision,
+            baseline: form.clone(),
+            form,
+        })
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        store: &Path,
+        actor: Option<&str>,
+    ) -> Result<Vec<Vec<String>>, FormError> {
+        let mut writes = Vec::new();
+        let mut shared_written = std::collections::BTreeSet::new();
+        for detail in &self.details {
+            let mut target = Properties::default();
+            target.load(&detail.id, Ok(detail.clone()));
+            target.observe_head(Some(self.revision.clone()));
+            target.actor = actor.map(str::to_owned);
+            self.form.carry_changes(&self.baseline, &mut target.form);
+            if let Some((owner, count)) = &detail.shared_definition {
+                let mut without_shared = target.form.clone();
+                without_shared.shared_fields_from(target.baseline());
+                if without_shared != target.form {
+                    let selected = self
+                        .details
+                        .iter()
+                        .filter(|part| {
+                            part.shared_definition
+                                .as_ref()
+                                .is_some_and(|(id, _)| id == owner)
+                        })
+                        .count();
+                    if selected != *count {
+                        return Err(refuse(
+                            "Properties",
+                            "select all linked parts to change their shared shape or material",
+                        ));
+                    }
+                    if !shared_written.insert(owner) {
+                        target.form = without_shared;
+                    }
+                }
+            }
+            if target.form != *target.baseline() {
+                writes.push(target.prepare(store)?.args);
+            }
+        }
+        Ok(writes)
+    }
 }
 
 /// One `update-element` command, ready to run: only the fields that differ from the reading.
@@ -713,6 +874,10 @@ impl Properties {
     /// Whether the head is known, so that a `Current` state has been checked against it.
     pub fn head_known(&self) -> bool {
         self.head.is_some()
+    }
+
+    pub(crate) fn head_stamp(&self) -> Option<&RevisionStamp> {
+        self.head.as_ref()
     }
 
     /// The reading's state, `None` when nothing is selected. A reading is stale when its
@@ -1014,6 +1179,38 @@ mod tests {
 
     fn store() -> &'static Path {
         Path::new("S")
+    }
+
+    #[test]
+    fn multiple_plate_properties_keep_each_targets_unedited_values() {
+        let first = details(ID, 3, "d3");
+        let mut second = first.clone();
+        second.id = OTHER.into();
+        second.name = "P2".into();
+        second.thickness_mm = Some(16.0);
+        second.translation_mm = [200.0, 45.0, 10.0];
+        second.material = None;
+        let mut batch = MultiProperties::new(vec![first, second]).unwrap();
+        assert!(batch.form.thickness.is_empty());
+        assert_eq!(batch.form.material.as_deref(), Some(MIXED_VALUE));
+        batch.form.class = "5".into();
+        batch.form.thickness = "20".into();
+        batch.form.translation[0] = "500".into();
+        let edits = batch.prepare(store(), None).unwrap();
+        assert_eq!(edits.len(), 2);
+        for (args, translation) in edits.iter().zip(["500,-20.5,0", "500,45,10"]) {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--translation", translation])
+            );
+            assert!(args.windows(2).any(|pair| pair == ["--thickness", "20"]));
+            assert!(args.windows(2).any(|pair| pair == ["--class", "5"]));
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "--name" | "--material-digest"))
+            );
+        }
     }
 
     #[test]

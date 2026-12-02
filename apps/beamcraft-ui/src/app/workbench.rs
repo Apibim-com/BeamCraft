@@ -794,14 +794,18 @@ impl App {
                             Icon::Table,
                             "Profiles",
                             self.profile_catalog.open,
-                            edits_free,
+                            self.profile_catalog.open || edits_free,
                         )
                         .on_hover_text("Browse Profile Catalogue or add parametric profiles")
                         .clicked()
                         {
-                            self.open_profile_catalog(
-                                super::profile_catalog::ProfileTarget::MemberTool,
-                            );
+                            if self.profile_catalog.open {
+                                self.profile_catalog.open = false;
+                            } else {
+                                self.open_profile_catalog(
+                                    super::profile_catalog::ProfileTarget::MemberTool,
+                                );
+                            }
                         }
                     });
                     group(ui, "Connect", &mut |ui| {
@@ -1315,7 +1319,7 @@ impl App {
             Bench::Reference => self.reference.note.as_ref(),
             Bench::Array => self.array.note.as_ref(),
             Bench::Grid => self.grid_note.as_ref(),
-            Bench::Levels => self.level_panel.note.as_ref(),
+            Bench::Levels => self.level_panel.note.as_ref().or(self.props_note.as_ref()),
             Bench::Plate | Bench::Beam | Bench::Column | Bench::Brace => self.tool_note.as_ref(),
             Bench::Annotations => self.annotation.note.as_ref(),
             Bench::Move | Bench::Copy | Bench::Delete => self.edit_note.as_ref(),

@@ -29,13 +29,11 @@ fn fresh_id() -> Result<Uuid7, String> {
 /// A labelled text field: the label has a fixed width so the fields of a panel line up, and
 /// the field takes the rest of the row.
 fn text(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    row(ui, label, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .desired_width((ui.available_width() - FIT).max(40.0))
-                .char_limit(crate::views::FIELD),
-        );
-    });
+    crate::kit::prop_text_edit(
+        ui,
+        label,
+        egui::TextEdit::singleline(value).char_limit(crate::views::FIELD),
+    );
 }
 
 /// Slack left at the end of a row that fills the panel (the kit's).
@@ -829,6 +827,7 @@ impl App {
             return;
         }
         self.views.form = form;
+        self.views.use_shown.clear();
         self.views.subject = Subject::SavedView(id);
         self.views.picking = None;
     }
@@ -1040,7 +1039,7 @@ impl App {
                 continue;
             };
             let mut target = Form::from_view(view);
-            form.carry_changes(&baseline, &mut target);
+            form.carry_changes(&baseline, &mut target, &self.views.use_shown);
             writes.push((other, target));
         }
         // A trial on a copy of the book: a change one view refuses writes none of them.
@@ -2051,8 +2050,26 @@ impl App {
             // As in Revit's browser: a click selects the view and shows its properties, a double
             // click opens it.
             BrowserAction::Click(id, ctrl, shift, order) => {
+                self.views.use_shown.clear();
                 if self.views.click(id, ctrl, shift, &order) {
                     self.edit_view(id);
+                } else if !self
+                    .views
+                    .form
+                    .id
+                    .is_some_and(|shown| self.views.selected.contains(&shown))
+                {
+                    let target = self
+                        .views
+                        .selected
+                        .get(&id)
+                        .or_else(|| self.views.selected.first())
+                        .copied();
+                    if let Some(target) = target {
+                        self.edit_view(target);
+                    } else if self.bench == Bench::View {
+                        self.set_bench(Bench::Select);
+                    }
                 }
             }
             BrowserAction::Activate(id) => self.open_view_at(id, None),
@@ -2990,6 +3007,24 @@ impl App {
             .map(|v| (v.id, v.name.clone()))
             .collect();
         let picking = self.views.picking.clone();
+        let mut mixed = std::collections::BTreeSet::new();
+        let multi = self.views.selected.len() > 1
+            && self
+                .views
+                .form
+                .id
+                .is_some_and(|id| self.views.selected.contains(&id));
+        if multi && let Some(primary) = self.views.form.id.and_then(|id| self.views.book.get(&id)) {
+            let baseline = Form::from_view(primary);
+            for other in self
+                .views
+                .selected
+                .iter()
+                .filter_map(|id| self.views.book.get(id))
+            {
+                baseline.mixed_with(&Form::from_view(other), &mut mixed);
+            }
+        }
         let default_locked = self
             .views
             .form
@@ -3065,6 +3100,18 @@ impl App {
                         .and_then(|id| self.views.book.get(&id))
                         .map(crate::views::Form::from_view);
                     let live_span = self.live_span();
+                    if !mixed.is_empty() {
+                        section(ui, "Mixed values", false, |ui| {
+                            ui.small("Edit a field below or select it here to apply the value shown to all selected views.");
+                            for property in &mixed {
+                                let mut use_shown = self.views.use_shown.contains(property);
+                                if ui.checkbox(&mut use_shown, *property).changed() {
+                                    if use_shown { self.views.use_shown.insert(property); }
+                                    else { self.views.use_shown.remove(property); }
+                                }
+                            }
+                        });
+                    }
                     let form = &mut self.views.form;
                     // The type box at the top, as Revit's properties palette shows the kind of
                     // what is selected: the view's kind and its name.
@@ -3365,14 +3412,13 @@ impl App {
                         // The field takes the whole value column and Save sits under it: the
                         // two on one line left the name a few letters wide.
                         let renaming = self.views.preset_rename.is_some();
-                        row(ui, "Preset name", |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .hint_text("Name of the preset")
-                                    .desired_width((ui.available_width() - FIT).max(40.0))
-                                    .char_limit(64),
-                            );
-                        });
+                        crate::kit::prop_text_edit(
+                            ui,
+                            "Preset name",
+                            egui::TextEdit::singleline(name)
+                                .hint_text("Name of the preset")
+                                .char_limit(64),
+                        );
                         row(ui, "", |ui| {
                             if ui
                                 .button(if renaming { "Rename" } else { "Save preset" })
@@ -3390,11 +3436,12 @@ impl App {
                             ui,
                             saved.as_ref().is_some_and(|o| o.name != form.name),
                         );
-                        row(ui, "View name", |ui| {
-                            ui.add(
+                        ui.add_enabled_ui(!multi, |ui| {
+                            crate::kit::prop_text_edit(
+                                ui,
+                                "View name",
                                 egui::TextEdit::singleline(&mut form.name)
                                     .hint_text("Unnamed: temporary")
-                                    .desired_width((ui.available_width() - FIT).max(60.0))
                                     .char_limit(crate::views::FIELD),
                             )
                             .on_hover_text("A view without a name is temporary: it is not saved");
@@ -3441,7 +3488,7 @@ impl App {
                         );
                         row(ui, "Default view", |ui| {
                             ui.add_enabled(
-                                !default_locked,
+                                !default_locked && !multi,
                                 egui::Checkbox::new(&mut form.default, ""),
                             )
                             .on_hover_text(if default_locked {
@@ -3770,12 +3817,13 @@ impl App {
         ui.add_space(4.0);
         let mut cancel = false;
         // A saved view changes only on Apply; the buttons wake up with the first edit.
-        let dirty = self
-            .views
-            .form
-            .id
-            .and_then(|id| self.views.book.get(&id))
-            .is_none_or(|v| self.views.form != crate::views::Form::from_view(v));
+        let dirty = !self.views.use_shown.is_empty()
+            || self
+                .views
+                .form
+                .id
+                .and_then(|id| self.views.book.get(&id))
+                .is_none_or(|v| self.views.form != crate::views::Form::from_view(v));
         // The views an Apply changes: the edited one and, when it is selected, every other
         // selected view.
         let together = match self.views.form.id {

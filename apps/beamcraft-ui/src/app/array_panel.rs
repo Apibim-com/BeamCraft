@@ -340,8 +340,8 @@ impl App {
                         }
                     });
             });
-            super::field(ui, "Copies count", &mut self.array.count, 90.0);
-            super::field(ui, "Name prefix", &mut self.array.name, 130.0);
+            super::field(ui, "Copies count", &mut self.array.count);
+            super::field(ui, "Name prefix", &mut self.array.name);
         });
 
         kit::section(ui, "array", "Geometry", true, |ui| match self.array.kind {
@@ -350,24 +350,24 @@ impl App {
                     .into_iter()
                     .zip(&mut self.array.direction)
                 {
-                    super::field(ui, label, val, 110.0);
+                    super::field(ui, label, val);
                 }
-                super::field(ui, "Spacing, mm", &mut self.array.spacing, 110.0);
+                super::field(ui, "Spacing, mm", &mut self.array.spacing);
             }
             ArrayKind::Polar => {
                 for (label, val) in ["Center X, mm", "Center Y, mm", "Center Z, mm"]
                     .into_iter()
                     .zip(&mut self.array.point)
                 {
-                    super::field(ui, label, val, 110.0);
+                    super::field(ui, label, val);
                 }
                 for (label, val) in ["Axis X", "Axis Y", "Axis Z"]
                     .into_iter()
                     .zip(&mut self.array.axis)
                 {
-                    super::field(ui, label, val, 110.0);
+                    super::field(ui, label, val);
                 }
-                super::field(ui, "Step angle, °", &mut self.array.angle_deg, 110.0);
+                super::field(ui, "Step angle, °", &mut self.array.angle_deg);
             }
         });
     }

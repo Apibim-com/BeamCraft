@@ -41,7 +41,8 @@ pub(super) fn token_combo(
         .map_or("", |(_, name)| *name);
     crate::kit::prop_row(ui, label, |ui| {
         egui::ComboBox::from_id_salt(id)
-            .width((ui.available_width() - crate::kit::FIT).max(60.0))
+            .width(ui.available_width())
+            .truncate()
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (token, name) in options {
@@ -989,7 +990,7 @@ impl App {
         }
     }
 
-    /// Draw an axial distance in the same work frame used to resolve the placement.
+    /// Label an axial placement guide with its displacement along the global model axes.
     pub(super) fn paint_axis_dimension(
         &self,
         painter: &egui::Painter,
@@ -1007,18 +1008,37 @@ impl App {
         let (Ok([x, y, z]), Ok([tx, ty, tz])) = (frame.to_local(from), frame.to_local(to)) else {
             return false;
         };
+        let nonzero = |value: f64| value.abs() > 1e-6;
+        if [tx - x, ty - y, tz - z]
+            .into_iter()
+            .filter(|v| nonzero(*v))
+            .count()
+            != 1
+        {
+            return false;
+        }
+        let [x, y, z] = from;
+        let [tx, ty, tz] = to;
         let axes = [
             ("X", tx - x, egui::Color32::from_rgb(245, 88, 86)),
             ("Y", ty - y, egui::Color32::from_rgb(66, 196, 99)),
             ("Z", tz - z, egui::Color32::from_rgb(69, 148, 255)),
         ];
-        let mut active = axes.into_iter().filter(|(_, v, _)| v.abs() > 1e-6);
-        let Some((axis, value, color)) = active.next() else {
-            return false;
+        let active: Vec<_> = axes.into_iter().filter(|(_, v, _)| nonzero(*v)).collect();
+        let (label, color) = match active.as_slice() {
+            [] => return false,
+            [(axis, value, color)] => (format!("{axis} {value:+.1} mm"), *color),
+            axes => (
+                format!(
+                    "{} mm",
+                    axes.iter()
+                        .map(|(axis, value, _)| format!("{axis} {value:+.1}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ),
+                crate::theme::BRAND,
+            ),
         };
-        if active.next().is_some() {
-            return false;
-        }
         painter.add(egui::Shape::dashed_line(
             &[a, b],
             egui::Stroke::new(2.0, color),
@@ -1030,7 +1050,7 @@ impl App {
         painter.text(
             a.lerp(b, 0.5) - egui::vec2(0.0, 8.0),
             egui::Align2::CENTER_BOTTOM,
-            format!("{axis} {value:+.1} mm"),
+            label,
             egui::FontId::proportional(13.0),
             color,
         );
@@ -1164,21 +1184,21 @@ impl App {
                 ToolKind::Plate => {
                     crate::kit::type_header(ui, crate::theme::Icon::Plate, "Plate", |ui| preset_combo(ui, &mut self.tools));
                     crate::kit::section(ui, "plate", "Part", true, |ui| {
-                        field(ui, "Name", &mut self.tools.plate.name, 160.0);
+                        field(ui, "Name", &mut self.tools.plate.name);
                         super::class_field(ui, &mut self.tools.plate.class);
-                        field(ui, "Thickness, mm", &mut self.tools.plate.thickness, 80.0);
+                        field(ui, "Thickness, mm", &mut self.tools.plate.thickness);
                         token_combo(ui, "plate-thickness-side", "Thickness from", &mut self.tools.plate.thickness_side, THICKNESS_SIDES);
                         choice_combo(ui, "plate-material", "Material", &mut self.tools.plate.material, &self.tools.definitions.materials, false);
                     });
                     crate::kit::section(ui, "plate", "Numbering series", false, |ui| {
-                        field(ui, "Part prefix", &mut self.numbering.plate_prefix, 80.0);
-                        field(ui, "Start number", &mut self.numbering.plate_start, 80.0);
+                        field(ui, "Part prefix", &mut self.numbering.plate_prefix);
+                        field(ui, "Start number", &mut self.numbering.plate_start);
                     });
                     crate::kit::section(ui, "plate", "Placement", true, |ui| {
                     crate::kit::prop_choice(ui, "plate-mode", "Shape", &mut self.tools.plate.by_size, &[(false, "By contour"), (true, "By size")]);
                     if self.tools.plate.by_size {
-                        field(ui, "Width, mm", &mut self.tools.plate.width, 80.0);
-                        field(ui, "Length, mm", &mut self.tools.plate.length, 80.0);
+                        field(ui, "Width, mm", &mut self.tools.plate.width);
+                        field(ui, "Length, mm", &mut self.tools.plate.length);
                         ui.label("Click the centre of the plate (or Ctrl+click a reference point, aim, type offset + Enter). Width runs along the work plane's X, length along its Y.");
                     } else {
                     ui.label("Pick contour vertices in 3D (Ctrl+click sets a reference point for offset). Aim, type a length and press Enter to add a point. O toggles orthogonal X/Y/Z. Enter without a length, right-click, wheel-click or Finish creates the plate.");
@@ -1192,7 +1212,7 @@ impl App {
                         if ui.add_enabled(self.plate_draft.points().len() >= 3, egui::Button::new("Reverse direction")).clicked() { self.plate_draft.reverse(); }
                     });
                     crate::kit::fold(ui, "plate", "Precise point · work-plane mm", false, |ui| {
-                        for (axis, text) in ["X", "Y"].into_iter().zip(&mut self.plate_input) { field(ui, axis, text, 100.0); }
+                        for (axis, text) in ["X", "Y"].into_iter().zip(&mut self.plate_input) { field(ui, axis, text); }
                         if ui.button("Add point").clicked() {
                             let numbers = self.plate_input.clone().map(|s| s.parse::<f64>().ok());
                             if let [Some(x),Some(y)] = numbers {
@@ -1219,7 +1239,7 @@ impl App {
                     };
                     crate::kit::type_header(ui, icon, kind, |ui| preset_combo(ui, &mut self.tools));
                     crate::kit::section(ui, "member", "Part", true, |ui| {
-                    field(ui, "Name", &mut self.tools.member.name, 160.0);
+                    field(ui, "Name", &mut self.tools.member.name);
                     super::class_field(ui, &mut self.tools.member.class);
                     if super::profile_row(
                         ui,
@@ -1237,28 +1257,28 @@ impl App {
                             digest: l.id.clone(),
                             rect_mm: None,
                         }).collect();
-                        field(ui, "Height, mm", &mut self.tools.member.height, 80.0);
+                        field(ui, "Height, mm", &mut self.tools.member.height);
                         choice_combo(ui, "column-top-level", "Top level", &mut self.tools.member.top_level, &levels, false);
                     }
                     });
                     crate::kit::section(ui, "member", "Numbering series", false, |ui| {
                         if column {
-                            field(ui, "Part prefix", &mut self.numbering.column_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.column_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.column_prefix);
+                            field(ui, "Start number", &mut self.numbering.column_start);
                         } else {
-                            field(ui, "Part prefix", &mut self.numbering.beam_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.beam_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.beam_prefix);
+                            field(ui, "Start number", &mut self.numbering.beam_start);
                         }
                     });
                     crate::kit::section(ui, "member", "Position", true, |ui| {
                         let member = &mut self.tools.member;
-                        field(ui, "Rotation, °", &mut member.roll, 80.0);
+                        field(ui, "Rotation, °", &mut member.roll);
                         token_combo(ui, "member-plane", "On plane", &mut member.plane, &[("left", "Left"), ("centre", "Middle"), ("right", "Right")]);
-                        field(ui, "On plane offset, mm", &mut member.plane_offset, 80.0);
+                        field(ui, "On plane offset, mm", &mut member.plane_offset);
                         token_combo(ui, "member-depth", "At depth", &mut member.depth, &[("front", "Front"), ("centre", "Middle"), ("back", "Behind")]);
-                        field(ui, "At depth offset, mm", &mut member.depth_offset, 80.0);
-                        field(ui, "Start offset, mm", &mut member.start_offset, 80.0);
-                        field(ui, "End offset, mm", &mut member.end_offset, 80.0);
+                        field(ui, "At depth offset, mm", &mut member.depth_offset);
+                        field(ui, "Start offset, mm", &mut member.start_offset);
+                        field(ui, "End offset, mm", &mut member.end_offset);
                     });
                     crate::kit::section(ui, "member", "Placement", true, |ui| {
                     ui.label(if column && self.beam.start().is_none() { "Click the base point (or Ctrl+click a reference point, aim, type offset + Enter). Top follows level or height." } else if self.beam.start().is_some() { "Aim, type a length in mm and press Enter, or pick the end point. Ctrl+click sets a reference point. O toggles orthogonal X/Y/Z." } else { "Pick the start point (or Ctrl+click a reference point for offset), then the end point in the model view." });
@@ -1277,8 +1297,8 @@ impl App {
                         for (label, point) in [("Start (mm)", &mut self.tools.member.start), ("End (mm)", &mut self.tools.member.end)] {
                             ui.label(label); super::point_fields(ui, point);
                         }
-                        field(ui, "Start expression", &mut self.tools.member.start_input, 160.0);
-                        field(ui, "End expression", &mut self.tools.member.end_input, 160.0);
+                        field(ui, "Start expression", &mut self.tools.member.start_input);
+                        field(ui, "End expression", &mut self.tools.member.end_input);
                     });
                     });
                 }
@@ -1300,6 +1320,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::guide_edge_on;
+
+    #[test]
+    fn placement_guides_show_global_displacement_in_a_section() {
+        use beamcraft_engine::work_plane::WorkPlane;
+
+        let Some(mut app) = crate::app::tests::headless() else {
+            return;
+        };
+        let origin = [10.0, 20.0, 5.0];
+        app.tools.plane = Some(WorkPlane::vertical(origin, [110.0, 120.0, 5.0]).unwrap());
+        app.selection.orthogonal = true;
+        let ctx = egui::Context::default();
+        for (target, expected) in [
+            ([10.0, 20.0, 212.2], "Z +207.2 mm"),
+            ([40.0, 50.0, 5.0], "X +30.0 · Y +30.0 mm"),
+        ] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(app.paint_axis_dimension(
+                    ui.painter(),
+                    [egui::pos2(100.0, 200.0), egui::pos2(200.0, 100.0)],
+                    origin,
+                    target,
+                ));
+            });
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+            });
+            output.drop_without_applying_deltas();
+            assert!(shown, "expected {expected}");
+        }
+    }
 
     #[test]
     fn a_grid_guide_is_a_line_only_when_seen_edge_on() {
