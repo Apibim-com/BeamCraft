@@ -1155,8 +1155,48 @@ impl App {
         } else {
             crate::render::LIGHT_BACKGROUND
         };
+        let grids = self
+            .loaded
+            .as_ref()
+            .filter(|_| {
+                pane.grids
+                    && shown.is_none_or(|view| view.shows_kind(beamcraft_engine::ElementKind::Grid))
+            })
+            .map(|loaded| {
+                let elevations: Vec<_> = self
+                    .tools
+                    .definitions
+                    .levels
+                    .iter()
+                    .map(|level| level.elevation_mm)
+                    .collect();
+                self.grid_scene.display(
+                    response.rect,
+                    &view,
+                    loaded.summary.origin_mm,
+                    self.grid_edit
+                        .as_ref()
+                        .map_or(&[][..], |edit| edit.selected.as_slice()),
+                    shown,
+                    &elevations,
+                )
+            });
+        let depth_tested_grids = pane.target.renderer().is_some()
+            && matches!(pane.mode, RenderMode::Shaded | RenderMode::Grey);
         if let Some(renderer) = pane.target.renderer_mut() {
             renderer.background = background;
+            if depth_tested_grids && let Some(grids) = &grids {
+                let colour =
+                    crate::grid::guide_colour(theme::Palette::current(ui)).to_srgba_unmultiplied();
+                renderer.set_guides(
+                    &self.state.device,
+                    &self.state.queue,
+                    grids.guides(display_origin),
+                    colour,
+                );
+            } else {
+                renderer.clear_guides();
+            }
         }
         if let Some(l) = &self.loaded {
             if own_scene {
@@ -1288,24 +1328,14 @@ impl App {
                     ),
                 );
             }
-            if pane.grids && shown.is_none_or(|v| v.shows_kind(beamcraft_engine::ElementKind::Grid))
-            {
+            if let Some(grids) = &grids {
                 let bubbles = self.grid_scene.paint(
                     ui,
                     response.rect,
                     &view,
                     l.summary.origin_mm,
-                    self.grid_edit
-                        .as_ref()
-                        .map_or(&[][..], |edit| edit.selected.as_slice()),
-                    shown,
-                    &self
-                        .tools
-                        .definitions
-                        .levels
-                        .iter()
-                        .map(|level| level.elevation_mm)
-                        .collect::<Vec<_>>(),
+                    grids,
+                    depth_tested_grids,
                 );
                 crate::levels::paint_sections(
                     ui,

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! Alt selection of authored points on the selected parts, and one atomic move.
+//! Alt selection of authored points, with atomic moves and plate corner edits.
 
+use super::contour_grips::CornerForm;
 use super::{App, TwoPoint, contour_grips::project, workbench::Bench};
-use crate::edit::{AxisEnd, EditKind};
+use crate::edit::{AxisEnd, ContourEdit, EditKind, PlateContour};
 use crate::props::{Details, RevisionStamp};
 use beamcraft_engine::solid::rotate_vector;
 use egui::{Pos2, Rect, Response, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
+use steel::model::command::CornerTreatment;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SelectedPoints {
@@ -20,12 +22,69 @@ pub(super) struct SelectedPoints {
 pub(super) struct State {
     selected: Option<SelectedPoints>,
     press: Option<Pos2>,
+    corner_form: Option<CornerForm>,
 }
 
 impl State {
     pub(super) fn holds_pointer(&self) -> bool {
         self.press.is_some()
     }
+
+    pub(super) fn accept_corner_edit(&mut self, base: &str, revision: RevisionStamp) {
+        if let Some(selection) = &mut self.selected
+            && selection.revision.manifest_digest == base
+        {
+            // A treatment changes the evaluated shape but preserves the authored vertex indices.
+            selection.revision = revision;
+        }
+    }
+}
+
+struct CornerTarget<'a> {
+    part: &'a Details,
+    contour: &'a PlateContour,
+    indices: &'a BTreeSet<usize>,
+}
+
+impl CornerTarget<'_> {
+    fn changed(&self, treatment: Option<CornerTreatment>) -> bool {
+        self.indices
+            .iter()
+            .any(|&vertex| self.contour.corner_of(vertex) != treatment)
+    }
+
+    fn shared(&self) -> bool {
+        self.part
+            .shared_definition
+            .as_ref()
+            .is_some_and(|(_, count)| *count > 1)
+    }
+}
+
+fn corner_patch(
+    contour: &PlateContour,
+    indices: &BTreeSet<usize>,
+    treatment: Option<CornerTreatment>,
+) -> String {
+    let mut entries = contour
+        .corners
+        .iter()
+        .filter(|corner| !indices.contains(&corner.vertex))
+        .map(|corner| (corner.vertex, corner.treatment))
+        .collect::<BTreeMap<_, _>>();
+    if let Some(treatment) = treatment {
+        entries.extend(indices.iter().map(|&vertex| (vertex, treatment)));
+    }
+    if entries.is_empty() {
+        return "none".into();
+    }
+    entries
+        .into_iter()
+        .map(|(vertex, treatment)| {
+            format!("{vertex}={}", ContourEdit::corner_text(Some(&treatment)))
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn world_points(part: &Details) -> Vec<[f64; 3]> {
@@ -68,23 +127,6 @@ fn point_patch(
             "--axis-point",
         )
     };
-    let [x, y, z, w] = orientation;
-    let [dx, dy, dz] = rotate_vector(delta, [-x, -y, -z, w]);
-    if option == "--contour" && dz.abs() > 1e-6 {
-        return Err(format!("Move points of {} in its plate plane.", part.name));
-    }
-    let local_delta = [dx, dy, if option == "--contour" { 0.0 } else { dz }];
-    point_patch_value(part, points, indices, delta, local_delta, option)
-}
-
-fn point_patch_value(
-    part: &Details,
-    points: &[[f64; 3]],
-    indices: &BTreeSet<usize>,
-    delta: [f64; 3],
-    local_delta: [f64; 3],
-    option: &'static str,
-) -> Result<(&'static str, String), String> {
     if indices.iter().any(|index| points.get(*index).is_none()) {
         return Err("The selected points changed. Select them again.".into());
     }
@@ -94,6 +136,12 @@ fn point_patch_value(
             position_text(add(part.translation_mm, delta)),
         ));
     }
+    let [x, y, z, w] = orientation;
+    let [dx, dy, dz] = rotate_vector(delta, [-x, -y, -z, w]);
+    if option == "--contour" && dz.abs() > 1e-6 {
+        return Err(format!("Move points of {} in its plate plane.", part.name));
+    }
+    let local_delta = [dx, dy, if option == "--contour" { 0.0 } else { dz }];
     if part
         .shared_definition
         .as_ref()
@@ -122,7 +170,144 @@ fn point_patch_value(
 impl App {
     pub(super) fn clear_point_selection(&mut self) -> bool {
         self.point_selection.press = None;
+        self.point_selection.corner_form = None;
         self.point_selection.selected.take().is_some()
+    }
+
+    fn selected_corner_targets(&self) -> Option<(&SelectedPoints, Vec<CornerTarget<'_>>)> {
+        if !self.point_selection_available() || self.two_point.is_some() {
+            return None;
+        }
+        let selection = self.point_selection.selected.as_ref()?;
+        let details = self.point_selection_details()?;
+        if self.props.head_stamp() != Some(&selection.revision) {
+            return None;
+        }
+        let targets = selection
+            .by_part
+            .iter()
+            .map(|(id, indices)| {
+                let part = details.iter().find(|part| part.id == *id)?;
+                let contour = part.contour.as_ref()?;
+                if indices
+                    .iter()
+                    .any(|&index| contour.points.get(index).is_none())
+                {
+                    return None;
+                }
+                Some(CornerTarget {
+                    part,
+                    contour,
+                    indices,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((selection, targets))
+    }
+
+    pub(super) fn reset_selected_corner_properties(&mut self) {
+        self.point_selection.corner_form =
+            self.selected_corner_targets().and_then(|(_, targets)| {
+                let mut treatments = targets.iter().flat_map(|target| {
+                    target
+                        .indices
+                        .iter()
+                        .map(|&vertex| target.contour.corner_of(vertex))
+                });
+                let first = treatments.next()?;
+                let common = treatments
+                    .all(|treatment| treatment == first)
+                    .then_some(first);
+                Some(CornerForm::new(common))
+            });
+    }
+
+    pub(super) fn has_selected_corner_properties(&self) -> bool {
+        self.point_selection.corner_form.is_some() && self.selected_corner_targets().is_some()
+    }
+
+    pub(super) fn draw_selected_corner_properties(&mut self, ui: &mut egui::Ui) {
+        let Some((_, targets)) = self.selected_corner_targets() else {
+            return;
+        };
+        let count: usize = targets.iter().map(|target| target.indices.len()).sum();
+        let shared = targets.iter().any(CornerTarget::shared);
+        let editable = !shared && !self.other_command_running() && self.select_job.is_none();
+        if let Some(form) = &mut self.point_selection.corner_form {
+            let title = if count == 1 {
+                "1 plate corner selected".into()
+            } else {
+                format!("{count} plate corners selected")
+            };
+            form.draw(ui, &title, editable);
+            if shared {
+                ui.label(
+                    "Unlink the selected plates that share a shape before editing their corners.",
+                );
+            }
+        }
+    }
+
+    pub(super) fn selected_corner_properties_changed(&self) -> bool {
+        let Some((_, targets)) = self.selected_corner_targets() else {
+            return false;
+        };
+        self.point_selection
+            .corner_form
+            .as_ref()
+            .and_then(|form| form.treatment().ok())
+            .is_some_and(|treatment| {
+                !targets.iter().any(CornerTarget::shared)
+                    && targets.iter().any(|target| target.changed(treatment))
+            })
+    }
+
+    pub(super) fn apply_selected_corner_properties(&mut self) {
+        if !self.selected_corner_properties_changed()
+            || self.other_command_running()
+            || self.select_job.is_some()
+        {
+            return;
+        }
+        let Some((selection, targets)) = self.selected_corner_targets() else {
+            return;
+        };
+        let Some(treatment) = self
+            .point_selection
+            .corner_form
+            .as_ref()
+            .and_then(|form| form.treatment().ok())
+        else {
+            return;
+        };
+        let count = targets.iter().map(|target| target.indices.len()).sum();
+        let edits = targets
+            .iter()
+            .filter(|target| target.changed(treatment))
+            .map(|target| {
+                let mut args = vec![
+                    "update-element".into(),
+                    "--store".into(),
+                    self.source.store.to_string_lossy().into_owned(),
+                    "--id".into(),
+                    target.part.id.clone(),
+                    "--corners".into(),
+                    corner_patch(target.contour, target.indices, treatment),
+                ];
+                crate::tools::push_actor(&mut args, self.source.actor.as_deref());
+                args
+            })
+            .collect();
+        let base = selection.revision.manifest_digest.clone();
+        let store = self.source.store.clone();
+        self.spawn_property_job_with_outcome(move |cli, stats| {
+            let revision = crate::command::commit_property_batch(cli, &store, &base, edits, stats)?;
+            Ok(super::PropertyOutcome::Corners {
+                base,
+                revision,
+                count,
+            })
+        });
     }
 
     pub(super) fn has_selected_points(&self) -> bool {
@@ -313,6 +498,7 @@ impl App {
         self.editor.clear_axis_point();
         self.point_selection.selected =
             (count != 0).then_some(SelectedPoints { revision, by_part });
+        self.reset_selected_corner_properties();
         self.edit_note = Some(Ok(format!("{count} points selected. Ctrl+M moves them.")));
     }
 
@@ -397,15 +583,12 @@ impl App {
         })();
         match result {
             Ok(commands) => {
-                let (store, base) = (
-                    self.source.store.clone(),
-                    selection.revision.manifest_digest.clone(),
-                );
                 let count: usize = selection.by_part.values().map(BTreeSet::len).sum();
-                self.spawn_property_job(move |cli, stats| {
-                    crate::command::commit_properties(cli, &store, &base, commands, stats)
-                        .map(|_| format!("Moved {count} points."))
-                });
+                self.spawn_selection_move(
+                    selection.revision.manifest_digest.clone(),
+                    commands,
+                    format!("Moved {count} points."),
+                );
                 self.clear_point_selection();
             }
             Err(error) => self.edit_note = Some(Err(error)),
@@ -416,6 +599,214 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_box_opens_shared_corner_properties_and_applies_to_four_vertices() {
+        let mut app = crate::app::tests::headless().expect("a graphics adapter is required");
+        let store = app
+            .source
+            .config_dir
+            .as_ref()
+            .unwrap()
+            .join("corner-selection-store");
+        std::fs::create_dir(&store).unwrap();
+        let cli = crate::app::tests::workspace_cli();
+        app.source.store = store.clone();
+        app.source.cli = cli.clone();
+        let created = std::process::Command::new(&cli)
+            .args([
+                "create-plate",
+                "--contour",
+                "0,0;1000,0;1000,1000;500,1600;0,1000",
+                "--thickness",
+                "10",
+                "--corners",
+                "0=chamfer:30;3=round:25",
+                "--store",
+            ])
+            .arg(&store)
+            .output()
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stdout)
+        );
+        let reply = crate::tools::decode(&created.stdout).unwrap();
+        let id = crate::tools::text(reply.get("plate").unwrap(), "element_id").unwrap();
+        app.editor.select_id(id.clone());
+        app.reload();
+        app.refresh_selection();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.point_selection_details().is_none() && std::time::Instant::now() < deadline {
+            app.poll_reload();
+            app.poll_select();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let details = app.point_selection_details().unwrap().first().unwrap();
+        let before = details.revision.clone();
+        let origin = app.view_origin();
+        let plane = beamcraft_engine::work_plane::WorkPlane::parallel("xy", 0.0).unwrap();
+        let view = crate::camera::Camera::aligned_to(plane, origin, 4200.0, 4200.0)
+            .unwrap()
+            .view(1.0)
+            .unwrap();
+        let pane = Rect::from_min_size(Pos2::ZERO, Vec2::splat(750.0));
+        let expected = BTreeSet::from([0, 1, 2, 4]);
+        let bounds = world_points(details)
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| expected.contains(index))
+            .map(|(_, point)| project(point, origin, &view, pane).unwrap())
+            .fold(Rect::NOTHING, |bounds, point| {
+                bounds.union(Rect::from_pos(point))
+            })
+            .expand(5.0);
+        let ctx = egui::Context::default();
+        super::super::inter(&ctx);
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(pane),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(pane, egui::Sense::click_and_drag());
+                    app.point_selection_input(ui, &response, &view);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::ALT,
+        };
+        frame(&mut app, Vec::new());
+        frame(
+            &mut app,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+                egui::Event::PointerMoved(bounds.min),
+                button(bounds.min, true),
+            ],
+        );
+        frame(&mut app, vec![egui::Event::PointerMoved(bounds.max)]);
+        frame(&mut app, vec![button(bounds.max, false)]);
+        let selection = app.point_selection.selected.as_ref().unwrap();
+        assert_eq!(selection.by_part.get(&id), Some(&expected));
+        assert!(app.has_selected_corner_properties());
+        assert!(!app.selected_corner_properties_changed());
+
+        let panel_ctx = egui::Context::default();
+        super::super::inter(&panel_ctx);
+        let panel = |app: &mut App, events| {
+            panel_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(pane),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.inspector(ui);
+                },
+            )
+        };
+        let output = panel(&mut app, Vec::new());
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for label in [
+            "4 plate corners selected",
+            "Corner treatment",
+            "Mixed",
+            "Apply",
+            "Reset",
+        ] {
+            assert!(labels.contains(&label), "missing {label} in {labels:?}");
+        }
+        output.drop_without_applying_deltas();
+
+        let round = |radius_mm| CornerForm::new(Some(Some(CornerTreatment::Round { radius_mm })));
+        app.point_selection.corner_form = Some(round(10_000.0));
+        app.apply_selected_corner_properties();
+        let wait = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.props_job.is_some() && std::time::Instant::now() < deadline {
+                app.poll_props();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(app.props_job.is_none());
+        };
+        wait(&mut app);
+        assert!(
+            matches!(app.props_note, Some(Err(_))),
+            "{:?}",
+            app.props_note
+        );
+        let inspect = || {
+            crate::command::element_details(&cli, &store, &id, &crate::stats::Stats::default())
+                .unwrap()
+        };
+        assert_eq!(inspect().revision, before);
+
+        app.point_selection.corner_form = Some(round(50.0));
+        let output = panel(&mut app, Vec::new());
+        let apply = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Apply" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        output.drop_without_applying_deltas();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: apply,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        panel(
+            &mut app,
+            vec![egui::Event::PointerMoved(apply), click(true)],
+        )
+        .drop_without_applying_deltas();
+        panel(&mut app, vec![click(false)]).drop_without_applying_deltas();
+        assert!(app.props_job.is_some());
+        wait(&mut app);
+        assert!(
+            matches!(&app.props_note, Some(Ok(note)) if note == "Updated 4 plate corners."),
+            "{:?}",
+            app.props_note
+        );
+        let after = inspect();
+        assert_eq!(after.revision.sequence, before.sequence + 1);
+        assert_eq!(
+            app.point_selection.selected.as_ref().unwrap().revision,
+            after.revision
+        );
+        let contour = after.contour.unwrap();
+        for vertex in expected {
+            assert_eq!(
+                contour.corner_of(vertex),
+                Some(CornerTreatment::Round { radius_mm: 50.0 })
+            );
+        }
+        assert_eq!(
+            contour.corner_of(3),
+            Some(CornerTreatment::Round { radius_mm: 25.0 })
+        );
+    }
 
     #[test]
     fn a_plate_point_batch_preserves_unselected_vertices_and_corner_treatments() {
@@ -447,6 +838,174 @@ mod tests {
         contour.points.get_mut(2).unwrap()[1] = 800.;
         contour.points.get_mut(3).unwrap()[1] = 800.;
         steel::engine::corners::treated_outline(&contour.points, &contour.corners).unwrap();
+    }
+
+    #[test]
+    fn ctrl_m_translates_full_part_selections_and_full_grip_selections_in_one_revision() {
+        let mut app = crate::app::tests::headless().expect("a graphics adapter is required");
+        let store = app
+            .source
+            .config_dir
+            .as_ref()
+            .unwrap()
+            .join("mixed-move-store");
+        std::fs::create_dir(&store).unwrap();
+        let cli = crate::app::tests::workspace_cli();
+        app.source.store = store.clone();
+        app.source.cli = cli.clone();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new(&cli)
+                .args(args)
+                .arg("--store")
+                .arg(&store)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            crate::tools::decode(&output.stdout).unwrap()
+        };
+        let profile = run(&["define-profile", "--width", "100", "--height", "100"]);
+        let digest = crate::tools::text(profile.get("definition").unwrap(), "digest").unwrap();
+        let member = |kind, start, end| {
+            let created = run(&[
+                "create-member",
+                "--kind",
+                kind,
+                "--start",
+                start,
+                "--end",
+                end,
+                "--profile-digest",
+                &digest,
+            ]);
+            crate::tools::text(created.get("member").unwrap(), "element_id").unwrap()
+        };
+        let column = member("column", "0,0,0", "0,0,2000");
+        let beam = member("beam", "500,0,1000", "1700,0,1000");
+        let created = run(&[
+            "create-plate",
+            "--width",
+            "350",
+            "--length",
+            "250",
+            "--thickness",
+            "10",
+            "--translation",
+            "2000,0,0",
+        ]);
+        let plate = crate::tools::text(created.get("plate").unwrap(), "element_id").unwrap();
+        let second_column = member("column", "2800,0,0", "2800,0,2400");
+        let second_beam = member("beam", "2900,0,1200", "3700,0,1200");
+        let ids = [column, beam, plate, second_column, second_beam];
+        let inspect = || {
+            ids.iter()
+                .map(|id| {
+                    crate::command::element_details(
+                        &cli,
+                        &store,
+                        id,
+                        &crate::stats::Stats::default(),
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut before = inspect();
+        for (parts, use_grips) in [
+            (&ids[..1], true),
+            (&ids[..1], false),
+            (&ids[1..2], true),
+            (&ids[..], true),
+            (&ids[..2], false),
+            (&ids[..], false),
+        ] {
+            app.reset_part_properties();
+            app.edit_note = None;
+            app.props_note = None;
+            app.selected_many = parts.to_vec();
+            app.editor.select_id(parts.last().unwrap().clone());
+            app.reload();
+            app.refresh_selection();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.point_selection_details().is_none() && std::time::Instant::now() < deadline {
+                app.poll_reload();
+                app.poll_select();
+                app.poll_part_properties();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let current = app.point_selection_details().unwrap();
+            if use_grips {
+                let pane = Rect::from_min_size(Pos2::ZERO, Vec2::splat(700.0));
+                let plane = beamcraft_engine::work_plane::WorkPlane::parallel("xz", 0.0).unwrap();
+                let view =
+                    crate::camera::Camera::aligned_to(plane, app.view_origin(), 10_000.0, 10_000.0)
+                        .unwrap()
+                        .view(1.0)
+                        .unwrap();
+                let expected: usize = current.iter().map(|part| world_points(part).len()).sum();
+                app.pick_part_points(pane, &view, pane.shrink(1.0), pane.center(), true);
+                let selected = app.point_selection.selected.as_ref().unwrap();
+                assert_eq!(selected.by_part.len(), parts.len());
+                assert_eq!(
+                    selected.by_part.values().map(BTreeSet::len).sum::<usize>(),
+                    expected
+                );
+            }
+            egui::Context::default()
+                .run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::M,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::COMMAND,
+                        }],
+                        ..Default::default()
+                    },
+                    |ui| app.selection_shortcuts(ui.ctx()),
+                )
+                .drop_without_applying_deltas();
+            assert_eq!(app.two_point.as_ref().unwrap().points.is_some(), use_grips);
+            app.accept_two_point([0.0; 3]);
+            let delta = [100.0, 0.0, 150.0];
+            app.accept_two_point(delta);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (app.props_job.is_some() || app.edit_job.is_some())
+                && std::time::Instant::now() < deadline
+            {
+                app.poll_props();
+                app.poll_edit();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(
+                app.props_job.is_none()
+                    && app.edit_job.is_none()
+                    && (matches!(app.props_note, Some(Ok(_)))
+                        || matches!(app.edit_note, Some(Ok(_)))),
+                "{:?} {:?}",
+                app.props_note,
+                app.edit_note
+            );
+            let after = inspect();
+            for (old, new) in before.iter().zip(&after) {
+                let old_points = world_points(old);
+                let expected = if parts.contains(&old.id) {
+                    old_points
+                        .into_iter()
+                        .map(|point| add(point, delta))
+                        .collect()
+                } else {
+                    old_points
+                };
+                assert_eq!(world_points(new), expected, "{}", old.kind);
+                assert_eq!(new.revision.sequence, old.revision.sequence + 1);
+            }
+            before = after;
+        }
     }
 
     #[test]
@@ -625,7 +1184,9 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(20))
             .unwrap()
             .unwrap();
-        assert_eq!(moved, "Moved 3 points.");
+        assert!(
+            matches!(moved, super::super::PropertyOutcome::SelectionMoved(note) if note == "Moved 3 points.")
+        );
         for id in ids {
             let part = before
                 .get("members")

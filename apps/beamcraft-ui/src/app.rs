@@ -30,11 +30,21 @@ mod weld_panel;
 mod work_area;
 mod workbench;
 
+enum PropertyOutcome {
+    Note(String),
+    SelectionMoved(String),
+    Corners {
+        base: String,
+        revision: RevisionStamp,
+        count: usize,
+    },
+}
+
 use crate::camera::{Camera, View};
 use crate::command::Selected;
 use crate::edit::{EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
 use crate::perf::{Observed, PerfRun, Phase as PerfPhase, RefreshTiming, Request};
-use crate::props::{Properties, State};
+use crate::props::{Properties, RevisionStamp, State};
 use crate::publish::{Phase, Published, Publisher, Status};
 use crate::render::{Renderer, Uploaded};
 use crate::scene::{GhostMesh, SceneSummary};
@@ -213,7 +223,7 @@ pub struct App {
     /// (`Trackpad` on macOS, `Mouse` elsewhere); a click in the side panel saves the choice.
     preset: Preset,
     props: Properties,
-    props_job: Option<Receiver<Result<String, ToolError>>>,
+    props_job: Option<Receiver<Result<PropertyOutcome, ToolError>>>,
     /// The result of the last property Preview, Cancel or Commit.
     props_note: Option<Result<String, String>>,
     /// The D05 sheet editor: hand placement of a drawing document's views.
@@ -2430,6 +2440,10 @@ impl App {
         }
         let ids = self.selection_ids();
         if ids.len() > 1 {
+            if armed.kind == EditKind::Move && from == point {
+                return;
+            }
+            let count = ids.len();
             let commands: Result<Vec<_>, _> = ids
                 .into_iter()
                 .map(|id| {
@@ -2438,6 +2452,18 @@ impl App {
                 })
                 .collect();
             match commands {
+                Ok(commands) if armed.kind == EditKind::Move => {
+                    if let Some(head) = self.props.head_stamp() {
+                        self.spawn_selection_move(
+                            head.manifest_digest.clone(),
+                            commands,
+                            format!("Moved {count} elements."),
+                        );
+                    } else {
+                        self.edit_note =
+                            Some(Err("Wait for the current model revision to load.".into()));
+                    }
+                }
                 Ok(commands) => self.spawn_batch(armed.kind, commands),
                 Err(error) => self.edit_note = Some(Err(error.to_string())),
             }
@@ -2670,6 +2696,23 @@ impl App {
         &mut self,
         run: impl FnOnce(&Path, &Stats) -> Result<String, ToolError> + Send + 'static,
     ) {
+        self.spawn_property_job_with_outcome(move |cli, stats| {
+            run(cli, stats).map(PropertyOutcome::Note)
+        });
+    }
+
+    fn spawn_selection_move(&mut self, base: String, commands: Vec<Vec<String>>, note: String) {
+        let store = self.source.store.clone();
+        self.spawn_property_job_with_outcome(move |cli, stats| {
+            command::commit_property_batch(cli, &store, &base, commands, stats)
+                .map(|_| PropertyOutcome::SelectionMoved(note))
+        });
+    }
+
+    fn spawn_property_job_with_outcome(
+        &mut self,
+        run: impl FnOnce(&Path, &Stats) -> Result<PropertyOutcome, ToolError> + Send + 'static,
+    ) {
         let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.props_job = Some(rx);
@@ -2700,7 +2743,23 @@ impl App {
         self.props_job = None;
         self.props.finish();
         match result {
-            Ok(note) => {
+            Ok(outcome) => {
+                let note = match outcome {
+                    PropertyOutcome::Note(note) => note,
+                    PropertyOutcome::SelectionMoved(note) => {
+                        self.keep_camera = true;
+                        self.editor.clear_axis_point();
+                        note
+                    }
+                    PropertyOutcome::Corners {
+                        base,
+                        revision,
+                        count,
+                    } => {
+                        self.point_selection.accept_corner_edit(&base, revision);
+                        format!("Updated {count} plate corners.")
+                    }
+                };
                 self.invalidate_select();
                 self.reload();
                 self.part_properties = None;
@@ -2988,6 +3047,10 @@ impl App {
             self.foreign_props_panel(ui);
             return;
         }
+        if self.has_selected_corner_properties() {
+            self.draw_selected_corner_properties(ui);
+            return;
+        }
         let ids = self.selection_ids();
         if ids.len() > 1 {
             if ids.iter().all(|id| {
@@ -3235,9 +3298,12 @@ impl App {
     fn property_actions(&mut self, ui: &mut egui::Ui) {
         let ids = self.selection_ids();
         let bulk = ids.len() > 1;
-        let corner_selected = !bulk && self.has_corner_properties();
-        let corner_edit = self.corner_property_edit().filter(|_| corner_selected);
-        let editable = if bulk {
+        let group_corners = self.has_selected_corner_properties();
+        let single_corner = !group_corners && !bulk && self.has_corner_properties();
+        let corner_edit = self.corner_property_edit().filter(|_| single_corner);
+        let editable = if group_corners {
+            self.select_job.is_none()
+        } else if bulk {
             self.part_properties
                 .as_ref()
                 .and_then(|read| read.loaded.as_ref())
@@ -3248,7 +3314,12 @@ impl App {
                 })
         } else {
             self.props.head_known() && matches!(self.props.state(), Some(State::Current))
-        } && (!corner_selected || self.corner_properties_ready());
+        } && (!single_corner || self.corner_properties_ready());
+        let can_apply = if group_corners {
+            self.selected_corner_properties_changed()
+        } else {
+            !single_corner || corner_edit.is_some()
+        };
         let busy = self.props.busy()
             || self.other_command_running()
             || (bulk && self.select_job.is_some());
@@ -3256,12 +3327,7 @@ impl App {
         let mut reset = false;
         ui.columns(2, |columns| {
             for (column, (kind, label, pressed, enabled)) in columns.iter_mut().zip([
-                (
-                    crate::theme::Kind::Primary,
-                    "Apply",
-                    &mut apply,
-                    !corner_selected || corner_edit.is_some(),
-                ),
+                (crate::theme::Kind::Primary, "Apply", &mut apply, can_apply),
                 (crate::theme::Kind::Secondary, "Reset", &mut reset, true),
             ]) {
                 *pressed = column
@@ -3275,7 +3341,16 @@ impl App {
                     .inner;
             }
         });
-        if corner_selected {
+        if group_corners {
+            if apply {
+                self.apply_selected_corner_properties();
+            }
+            if reset {
+                self.reset_selected_corner_properties();
+            }
+            return;
+        }
+        if single_corner {
             if apply && let Some(edit) = corner_edit {
                 self.start_contour_commit(edit);
             }

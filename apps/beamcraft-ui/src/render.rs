@@ -199,6 +199,7 @@ pub(crate) fn feature_edges(vertices: &[u8]) -> Vec<u8> {
 /// The scene on the device: per distinct mesh one vertex buffer and one instance buffer.
 pub struct Uploaded {
     meshes: Vec<GpuMesh>,
+    intersections: Option<(wgpu::Buffer, u32)>,
     /// Exact vertex and instance bytes this upload sent (excludes the fixed 112-byte camera
     /// uniform); vertex buffers reused from the previous scene are not sent again.
     pub bytes: u64,
@@ -317,8 +318,23 @@ impl Uploaded {
                 edge_count,
             });
         }
+        let lines: Vec<_> = scene
+            .intersections
+            .iter()
+            .flatten()
+            .flatten()
+            .flat_map(|coordinate| coordinate.to_le_bytes())
+            .collect();
+        let count = u32::try_from(scene.intersections.len())
+            .map_err(|_| Error::Input("adapter buffer limit"))?;
+        if lines.len() as u64 > limit {
+            return Err(Error::Input("intersection line buffer size"));
+        }
+        bytes = bytes.saturating_add(lines.len() as u64);
+        let intersections = (count > 0).then(|| (buffer(device, queue, &lines), count));
         Ok(Self {
             meshes,
+            intersections,
             bytes,
             upload_ms: 0.0,
         })
@@ -438,6 +454,58 @@ struct Pipelines {
     ghost: wgpu::RenderPipeline,
     /// The faint pass beyond a view's depth slab: blended, depth-tested, no depth writes.
     beyond: wgpu::RenderPipeline,
+    /// Actual seams of intersecting model bodies, depth-tested against their faces.
+    intersections: wgpu::RenderPipeline,
+    body_edges: wgpu::RenderPipeline,
+    guides: wgpu::RenderPipeline,
+}
+
+fn depth_overlay_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    (vertex, fragment, topology): (&str, &str, wgpu::PrimitiveTopology),
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vertex),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: FORMAT,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn pipeline(
@@ -599,6 +667,53 @@ fn pipeline(
     let alpha = wgpu::BlendState::ALPHA_BLENDING;
     let no_cull: Option<wgpu::Face> = None;
     let pipelines = Pipelines {
+        intersections: depth_overlay_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            samples,
+            (
+                "intersection_vertex",
+                "intersection_colour",
+                wgpu::PrimitiveTopology::TriangleStrip,
+            ),
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: 48,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3],
+            })],
+            None,
+        ),
+        body_edges: depth_overlay_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            samples,
+            (
+                "body_edge",
+                "body_edge_colour",
+                wgpu::PrimitiveTopology::LineList,
+            ),
+            &[vertex_layout(), instance_layout.clone()],
+            None,
+        ),
+        guides: depth_overlay_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            samples,
+            (
+                "guide_vertex",
+                "guide_colour",
+                wgpu::PrimitiveTopology::LineList,
+            ),
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: 28,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+            })],
+            Some(alpha),
+        ),
         shaded: pipeline(
             "BeamCraft shaded",
             "shade",
@@ -678,6 +793,8 @@ pub struct Renderer {
     bind: wgpu::BindGroup,
     /// The ghost preview's device buffers, when a placement is armed.
     ghost_buffers: Option<GhostDraw>,
+    /// Unselected grid guides in scene coordinates, reused while the view's guides are unchanged.
+    guides: Option<GuideDraw>,
     /// Actual sample count used.
     pub samples: u32,
     /// Offscreen width in pixels.
@@ -686,6 +803,12 @@ pub struct Renderer {
     pub height: u32,
     /// The colour behind the model; the window sets it from the theme.
     pub background: wgpu::Color,
+}
+
+struct GuideDraw {
+    bytes: Vec<u8>,
+    buffer: wgpu::Buffer,
+    count: u32,
 }
 
 /// The dark clear colour of the model viewport, in sRGB bytes `(23, 33, 43)`: one colour for
@@ -759,6 +882,7 @@ impl Renderer {
             clip,
             bind,
             ghost_buffers: None,
+            guides: None,
             samples,
             width,
             height,
@@ -808,6 +932,43 @@ impl Renderer {
         });
     }
 
+    /// Uploads grid guides for the opaque model pass, keeping their world depth and display colour.
+    pub fn set_guides(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        segments: impl IntoIterator<Item = [[f32; 3]; 2]>,
+        colour: [u8; 4],
+    ) {
+        // The grid model already bounds its guides. Defend the render API independently.
+        const MAX_GUIDE_VERTICES: usize = 262_144;
+        let colour = colour.map(|channel| f32::from(channel) / 255.0);
+        let bytes: Vec<_> = segments
+            .into_iter()
+            .take(MAX_GUIDE_VERTICES / 2)
+            .flatten()
+            .flat_map(|p| p.into_iter().chain(colour).flat_map(f32::to_le_bytes))
+            .collect();
+        if bytes.is_empty() || bytes.len() as u64 > device.limits().max_buffer_size {
+            self.guides = None;
+        } else if self
+            .guides
+            .as_ref()
+            .is_none_or(|guides| guides.bytes != bytes)
+        {
+            self.guides = Some(GuideDraw {
+                buffer: buffer(device, queue, &bytes),
+                count: (bytes.len() / 28) as u32,
+                bytes,
+            });
+        }
+    }
+
+    /// Drops the guides for a view that hides grids or draws them as an editing overlay.
+    pub fn clear_guides(&mut self) {
+        self.guides = None;
+    }
+
     /// The pipeline a whole-scene mode draws with; `None` for [`RenderMode::SelectedOnly`],
     /// which draws no whole scene (see [`Renderer::draw_one`]).
     fn pipeline_of(&self, mode: RenderMode) -> Option<&wgpu::RenderPipeline> {
@@ -841,13 +1002,15 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         uploaded: &Uploaded,
-        camera: View,
+        mut camera: View,
         stats: &Stats,
         mode: RenderMode,
         clip: &crate::cut_plane::ClipGpu,
     ) -> wgpu::SubmissionIndex {
         stats.viewport_draws.add(1);
         stats.submits.add(1);
+        camera.mode[1] = 1.0 / self.height as f32;
+        camera.mode[2] = f32::from(u8::from(mode == RenderMode::Transparent));
         queue.write_buffer(&self.camera, 0, &camera.bytes());
         queue.write_buffer(&self.clip, 0, &clip.bytes());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -907,6 +1070,28 @@ impl Renderer {
                         pass.set_vertex_buffer(1, mesh.instances.slice(..));
                         pass.draw(0..mesh.vertex_count, 0..mesh.instance_count);
                     }
+                }
+                if matches!(mode, RenderMode::Shaded | RenderMode::Grey) {
+                    if let Some(guides) = &self.guides {
+                        pass.set_pipeline(&self.pipeline.guides);
+                        pass.set_vertex_buffer(0, guides.buffer.slice(..));
+                        pass.draw(0..guides.count, 0..1);
+                    }
+                    pass.set_pipeline(&self.pipeline.body_edges);
+                    for mesh in &uploaded.meshes {
+                        if let Some(edges) = &mesh.edges {
+                            pass.set_vertex_buffer(0, edges.slice(..));
+                            pass.set_vertex_buffer(1, mesh.instances.slice(..));
+                            pass.draw(0..mesh.edge_count, 0..mesh.instance_count);
+                        }
+                    }
+                }
+                if mode != RenderMode::Wireframe
+                    && let Some((vertices, count)) = &uploaded.intersections
+                {
+                    pass.set_pipeline(&self.pipeline.intersections);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.draw(0..4, 0..*count);
                 }
             }
             self.paint_ghost(&mut pass);
@@ -1135,6 +1320,83 @@ mod tests {
         let bytes = |c: wgpu::Color| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
         assert_eq!(bytes(DARK_BACKGROUND), [23, 33, 43]);
         assert_eq!(bytes(LIGHT_BACKGROUND), [245, 246, 248]);
+    }
+
+    #[test]
+    fn an_opaque_plate_masks_the_grid_and_keeps_its_visible_edges() {
+        use beamcraft_engine::{Representation, ViewPin, ViewSnapshot};
+
+        let gpu = required_adapter(pollster::block_on(Gpu::headless()));
+        let stats = Stats::default();
+        let mut renderer =
+            Renderer::with_samples(&gpu.adapter, &gpu.device, 128, 128, Some(1), &stats).unwrap();
+        let pin = ViewPin::new(
+            beamcraft_model::digest::Sha256::digest(b"visible model lines").unwrap(),
+            1,
+        );
+        let snapshot = ViewSnapshot::build(
+            pin,
+            beamcraft_engine::synthetic::plate_scene(1, false).unwrap(),
+            &beamcraft_engine::Limits::default(),
+        )
+        .unwrap();
+        let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+        let gpu_scene = Uploaded::new(&gpu.device, &gpu.queue, &scene, &stats).unwrap();
+        let plane = beamcraft_engine::work_plane::WorkPlane::new(
+            scene.origin_mm,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        )
+        .unwrap();
+        let view = crate::camera::Camera::aligned_to(plane, scene.origin_mm, 180.0, 180.0)
+            .unwrap()
+            .view(1.0)
+            .unwrap();
+        let render = |renderer: &Renderer| {
+            let submission = renderer.draw(
+                &gpu.device,
+                &gpu.queue,
+                &gpu_scene,
+                view,
+                &stats,
+                RenderMode::Shaded,
+                &crate::cut_plane::ClipGpu::none(),
+            );
+            wait(&gpu.device, submission).unwrap();
+            let (pixels, _) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
+            pixels
+        };
+        let guide = |z| [[[-100.0, 0.0, z], [100.0, 0.0, z]]];
+        let red_x = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &pixel)| (pixel == [255, 0, 0, 255]).then_some(i % 128))
+                .collect::<Vec<_>>()
+        };
+        renderer.set_guides(&gpu.device, &gpu.queue, guide(-50.0), [255, 0, 0, 255]);
+        let behind = render(&renderer);
+        let behind_x = red_x(&behind);
+        assert!(behind_x.iter().any(|&x| x < 25) && behind_x.iter().any(|&x| x > 103));
+        assert!(!behind_x.iter().any(|x| (45..84).contains(x)));
+        assert!(
+            behind
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|&&pixel| pixel == [34, 43, 50, 255])
+                .count()
+                > 50
+        );
+
+        renderer.set_guides(&gpu.device, &gpu.queue, guide(50.0), [255, 0, 0, 255]);
+        assert!(
+            red_x(&render(&renderer))
+                .iter()
+                .any(|x| (45..84).contains(x))
+        );
     }
 
     #[test]
