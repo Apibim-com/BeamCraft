@@ -4520,10 +4520,10 @@ impl eframe::App for App {
         self.construction_keyboard(ui.ctx());
         if self.menu_open {
             // The menu page handles Esc itself (`menu_back`), level by level.
-        } else if !wants_text
-            && !self.other_command_running()
-            && !(self.profile_catalog.open && ui.ctx().embed_viewports())
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
+            && !(wants_text
+                || self.other_command_running()
+                || self.profile_catalog.open && ui.ctx().embed_viewports())
         {
             self.handle_escape();
         }

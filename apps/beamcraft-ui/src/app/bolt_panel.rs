@@ -301,7 +301,7 @@ impl MultipleGroups {
         let pattern = rest
             .iter()
             .all(|row| row.spacing_mode == first.spacing_mode)
-            .then(|| match first.spacing_mode.as_str() {
+            .then_some(match first.spacing_mode.as_str() {
                 "pitch" => Spacing::Pitch,
                 "offset_end" => Spacing::OffsetEnd,
                 _ => Spacing::List,
