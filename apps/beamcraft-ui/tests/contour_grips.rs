@@ -25,7 +25,7 @@ use beamcraft_ui::stats::Stats;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use steel::model::command::CornerTreatment;
+use steel::model::command::{CornerStyle, CornerTreatment};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -532,6 +532,44 @@ fn an_applied_corner_matches_the_hand_typed_command_and_the_selection_sees_it() 
             d2_mm: 50.0
         }),
         "the reply's corners round-trip into the editor's prefill"
+    );
+
+    let treatment = CornerTreatment::new(CornerStyle::Arc, [65.0, 0.0], [4.0, -2.0]);
+    commit_as_window(
+        &cli,
+        &stores.ui(),
+        &ContourEdit::SetCorner {
+            vertex: 0,
+            treatment,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        by_hand(
+            &cli,
+            &[
+                "set-plate-corner",
+                "--store",
+                s(&stores.hand()),
+                "--id",
+                ID,
+                "--vertex",
+                "0",
+                "--corner",
+                "arc:65@4,-2",
+            ]
+        )
+        .0,
+        0
+    );
+    let contour = command::element_info(&cli, &stores.ui(), ID, &Stats::default())
+        .unwrap()
+        .contour
+        .unwrap();
+    assert_eq!(contour.corner_of(0), treatment);
+    assert_eq!(
+        plate_state(&cli, &stores.ui()),
+        plate_state(&cli, &stores.hand())
     );
 
     // Sharp clears the treatment again, the same way by both paths.

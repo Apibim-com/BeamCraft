@@ -212,7 +212,7 @@ fn paint_pivot(
 
 /// Draws the area-selection rectangle: solid left to right (inside), dashed right to left
 /// (crossing).
-fn paint_area(ui: &egui::Ui, rect: egui::Rect, area: egui::Rect, crossing: bool) {
+pub(super) fn paint_area(ui: &egui::Ui, rect: egui::Rect, area: egui::Rect, crossing: bool) {
     let painter = ui.painter_at(rect);
     let stroke = Stroke::new(1.0, theme::BRAND);
     painter.rect_filled(area, 0.0, theme::BRAND.gamma_multiply(0.08));
@@ -1015,7 +1015,9 @@ impl App {
         };
         // A contour grip holding the pointer takes the primary drag from the camera (V18): a
         // trackpad's primary drag would otherwise orbit while the grip is being dragged.
-        let grip_holds_pointer = self.contour.holds_pointer() || self.member_grips.holds_pointer();
+        let grip_holds_pointer = self.contour.holds_pointer()
+            || self.member_grips.holds_pointer()
+            || self.point_selection.holds_pointer();
         let (orbit, pan) = if grip_holds_pointer {
             ([0.0; 2], [0.0; 2])
         } else {
@@ -1381,7 +1383,14 @@ impl App {
                 // pickers (weld pairs, annotations) would lose their clicks to a grip, and while
                 // the selection's reading is stale — a grip off the moved plate floats (issue
                 // 569 item 12).
-                if let Some(contour) = selected.contour.as_ref()
+                if ids.len() > 1 || self.has_selected_points() {
+                    self.paint_selected_part_points(
+                        &painter,
+                        response.rect,
+                        &view,
+                        l.summary.origin_mm,
+                    );
+                } else if let Some(contour) = selected.contour.as_ref()
                     && !self.contour_grips_dormant()
                 {
                     contour_grips::paint(
@@ -1392,8 +1401,9 @@ impl App {
                         contour,
                         &self.contour,
                     );
+                } else {
+                    self.paint_member_grips(&painter, response.rect, &view, l.summary.origin_mm);
                 }
-                self.paint_member_grips(&painter, response.rect, &view, l.summary.origin_mm);
             } else {
                 self.selection_edges = Default::default();
             }
@@ -1455,12 +1465,19 @@ impl App {
         let mut picked_grid = None;
         let mut picked_level = None;
         // The contour grips (V18) see the pointer before any click: a grip drag is not a
-        // selection or a camera move, and its release commits one contour edit. The corner
-        // editor's window belongs to the active pane too.
-        let grip_hold = !swallow
-            && (self.member_grip_input(ui, response, view)
-                | self.contour_input(ui, response, view));
-        self.contour_editor_ui(ui.ctx());
+        // selection or a camera move, and its release commits one contour edit.
+        let point_hold = !swallow && self.point_selection_input(ui, response, view);
+        if !point_hold
+            && !swallow
+            && self.two_point.is_none()
+            && response.clicked_by(egui::PointerButton::Primary)
+        {
+            self.clear_point_selection();
+        }
+        let grip_hold = point_hold
+            || (!swallow
+                && (self.member_grip_input(ui, response, view)
+                    | self.contour_input(ui, response, view)));
         let finished_creation = !grip_hold && self.finish_creation_gesture(response, view);
         // A closure gesture consumes the click before it can append another point.
         if !swallow
@@ -1497,6 +1514,7 @@ impl App {
                 && !self.plate_mode
                 && self.views.picking.is_none()
                 && self.grid_line.click.is_none()
+                && self.two_point.is_none()
                 && self.grids_shown()
                 && shown.is_none_or(|v| v.shows_kind(beamcraft_engine::ElementKind::Grid))
                 && self

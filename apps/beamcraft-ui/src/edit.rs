@@ -23,7 +23,7 @@ use beamcraft_engine::solid::rotate_vector;
 use beamcraft_json::Json;
 use beamcraft_model::limits::COORDINATE_CAP_MM;
 use std::path::Path;
-use steel::model::command::{CornerTreatment, PlateCorner};
+use steel::model::command::{CornerStyle, CornerTreatment, PlateCorner};
 
 /// A world-space ray in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -375,18 +375,22 @@ pub(crate) fn plate_contour(
             .iter()
             .map(&value)
             .collect::<Result<Vec<_>, ToolError>>()?;
-        let treatment = match (kind.as_str(), numbers.as_slice()) {
-            ("chamfer", [d1]) => CornerTreatment::Chamfer {
-                d1_mm: *d1,
-                d2_mm: *d1,
-            },
-            ("chamfer", [d1, d2]) => CornerTreatment::Chamfer {
-                d1_mm: *d1,
-                d2_mm: *d2,
-            },
-            ("round", [radius]) => CornerTreatment::Round { radius_mm: *radius },
+        let style = CornerStyle::parse(&kind).ok_or_else(unreadable)?;
+        let dimensions = match (style.dimension_count(), numbers.as_slice()) {
+            (0, []) => [0.0; 2],
+            (1, [radius]) => [*radius, 0.0],
+            (2, [d1]) if style == CornerStyle::Chamfer => [*d1; 2],
+            (2, [d1, d2]) => [*d1, *d2],
             _ => return Err(unreadable()),
         };
+        let offsets = match record.get("offsets_mm") {
+            Ok(offsets) => match offsets.array().map_err(|_| unreadable())? {
+                [upper, lower] => [value(upper)?, value(lower)?],
+                _ => return Err(unreadable()),
+            },
+            Err(_) => [0.0; 2],
+        };
+        let treatment = CornerTreatment::new(style, dimensions, offsets).ok_or_else(unreadable)?;
         corners.push(PlateCorner { vertex, treatment });
     }
     Ok(Some(PlateContour {
@@ -1192,6 +1196,19 @@ impl ContourEdit {
     /// the CLI's `chamfer:D1[,D2]` and `round:R`.
     pub fn corner_text(treatment: Option<&CornerTreatment>) -> String {
         match treatment {
+            Some(profile @ CornerTreatment::Profile { .. }) => {
+                let (style, [a, b], [upper, lower]) = profile.components();
+                let shape = match style.dimension_count() {
+                    0 => style.token().to_owned(),
+                    1 => format!("{}:{a:?}", style.token()),
+                    _ => format!("{}:{a:?},{b:?}", style.token()),
+                };
+                if [upper, lower] == [0.0; 2] {
+                    shape
+                } else {
+                    format!("{shape}@{upper:?},{lower:?}")
+                }
+            }
             None => "sharp".to_owned(),
             Some(CornerTreatment::Chamfer { d1_mm, d2_mm }) => {
                 if d1_mm == d2_mm {
