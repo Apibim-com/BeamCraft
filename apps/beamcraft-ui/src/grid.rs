@@ -1157,9 +1157,8 @@ impl GridScene {
     }
 
     /// Picks a visible guide in screen pixels. This is display hit testing of engine endpoints.
-    /// `shown` is the view the pane displays: a line its depth slab leaves out is not drawn
-    /// (see [`Self::paint`]), so it is not picked either, and a click where nothing is drawn
-    /// selects no grid (the 584 recheck: an elevation's hidden lines still selected theirs).
+    /// Only guides within the active view's depth slab can be picked. In an elevation, hidden
+    /// axes are excluded even when they project onto the same screen line (issue 584 recheck).
     pub fn hit_test(
         &self,
         rect: egui::Rect,

@@ -992,6 +992,19 @@ impl Renderer {
         }
     }
 
+    fn paint_body_edges(
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh: &GpuMesh,
+        instances: &wgpu::Buffer,
+        instance_count: u32,
+    ) {
+        if let Some(edges) = &mesh.edges {
+            pass.set_vertex_buffer(0, edges.slice(..));
+            pass.set_vertex_buffer(1, instances.slice(..));
+            pass.draw(0..mesh.edge_count, 0..instance_count);
+        }
+    }
+
     /// Encodes one lit, depth-tested frame in `mode` and submits it; completion is a separate
     /// measurement. [`RenderMode::SelectedOnly`] draws only the background and the ghost here;
     /// the selected element goes through [`Renderer::draw_one`]. The `clip` uniform cuts the
@@ -1079,11 +1092,12 @@ impl Renderer {
                     }
                     pass.set_pipeline(&self.pipeline.body_edges);
                     for mesh in &uploaded.meshes {
-                        if let Some(edges) = &mesh.edges {
-                            pass.set_vertex_buffer(0, edges.slice(..));
-                            pass.set_vertex_buffer(1, mesh.instances.slice(..));
-                            pass.draw(0..mesh.edge_count, 0..mesh.instance_count);
-                        }
+                        Self::paint_body_edges(
+                            &mut pass,
+                            mesh,
+                            &mesh.instances,
+                            mesh.instance_count,
+                        );
                     }
                 }
                 if mode != RenderMode::Wireframe
@@ -1110,15 +1124,16 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         uploaded: &Uploaded,
-        camera: View,
+        mut camera: View,
         stats: &Stats,
         digest: &ContentDigest,
         instance: &[u8; INSTANCE_BYTES],
         clip: &crate::cut_plane::ClipGpu,
     ) -> Option<wgpu::SubmissionIndex> {
-        let (vertices, vertex_count) = uploaded.mesh_vertices(digest)?;
+        let mesh = uploaded.meshes.iter().find(|mesh| &mesh.digest == digest)?;
         stats.viewport_draws.add(1);
         stats.submits.add(1);
+        camera.mode[1] = 1.0 / self.height as f32;
         queue.write_buffer(&self.camera, 0, &camera.bytes());
         queue.write_buffer(&self.clip, 0, &clip.bytes());
         let one = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1160,9 +1175,11 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline.shaded);
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, one.slice(..));
-            pass.draw(0..vertex_count, 0..1);
+            pass.draw(0..mesh.vertex_count, 0..1);
+            pass.set_pipeline(&self.pipeline.body_edges);
+            Self::paint_body_edges(&mut pass, mesh, &one, 1);
             self.paint_ghost(&mut pass);
         }
         Some(queue.submit([encoder.finish()]))
