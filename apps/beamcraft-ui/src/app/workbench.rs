@@ -435,6 +435,10 @@ impl App {
         }
         self.grid_line.click = None;
         self.tools.cancel();
+        if bench != Bench::Select {
+            self.clear_contour_corner();
+            self.clear_point_selection();
+        }
         if bench != Bench::Select && self.grid_edit.take().is_some() {
             self.grid_form = crate::grid::GridForm::default();
             self.grid_note = None;

@@ -15,6 +15,105 @@ struct Out { @builtin(position) position: vec4f, @location(0) normal: vec3f, @lo
 fn rotate(v: vec3f, q: vec4f) -> vec3f {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
+fn project_world(world: vec3f) -> vec4f {
+    let v = world - camera.eye.xyz;
+    let d = -dot(v, camera.back.xyz);
+    let near = camera.params.z;
+    let far = camera.params.w;
+    let persp = far / (far - near) * d - far * near / (far - near);
+    let ortho = (d - near) / (far - near);
+    return vec4f(
+        dot(v, camera.right.xyz) / (camera.params.x * camera.params.y),
+        dot(v, camera.up.xyz) / camera.params.x,
+        mix(persp, ortho, camera.mode.x),
+        mix(d, 1.0, camera.mode.x),
+    );
+}
+
+struct IntersectionOut { @builtin(position) position: vec4f, @location(0) world: vec3f }
+fn edge_depth(world: vec3f, pixels: f32, max_lift_mm: f32) -> vec4f {
+    var position = project_world(world);
+    // A line pixel can cover either sloping face. Lift its depth test by a screen-sized
+    // distance without shifting the line in XY.
+    let lift = min(max_lift_mm, 2.0 * pixels * camera.params.x * position.w * camera.mode.y);
+    let toward_eye = project_world(world + camera.back.xyz * lift);
+    if (toward_eye.w > 0.0 && toward_eye.z >= 0.0) {
+        position.z = toward_eye.z / toward_eye.w * position.w;
+    }
+    return position;
+}
+// Use a narrow triangle strip for a seam. In a tightly zoomed orthographic view the hardware
+// line rasterizer can give it a different fragment depth from the two faces it borders.
+@vertex fn intersection_vertex(
+    @location(0) start: vec3f,
+    @location(1) end: vec3f,
+    @location(2) face_a: vec3f,
+    @location(3) face_b: vec3f,
+    @builtin(vertex_index) vertex: u32,
+) -> IntersectionOut {
+    let middle = (start + end) * 0.5;
+    let to_eye = mix(normalize(camera.eye.xyz - middle), camera.back.xyz, camera.mode.x);
+    // A solid-view seam is visible from outside both bodies. In particular, the lower
+    // rim of a thin plate must stay hidden when the upper rim is drawn with a depth tolerance.
+    if (camera.mode.z == 0.0 && min(dot(face_a, to_eye), dot(face_b, to_eye)) < -1e-5) {
+        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
+    }
+    var a = start;
+    var b = end;
+    let da = -dot(a - camera.eye.xyz, camera.back.xyz) - camera.params.z;
+    let db = -dot(b - camera.eye.xyz, camera.back.xyz) - camera.params.z;
+    if (da < 0.0 && db < 0.0) {
+        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
+    }
+    if (da < 0.0) { a = mix(a, b, da / (da - db)); }
+    if (db < 0.0) { b = mix(b, a, db / (db - da)); }
+    // Bound the depth tolerance in model space so a distant view does not expose a seam
+    // through unrelated geometry. The strip's XY coverage remains just over a pixel.
+    let pa = edge_depth(a, 24.0, 30.0);
+    let pb = edge_depth(b, 24.0, 30.0);
+    let screen = vec2f(camera.params.y, 1.0);
+    let delta = (pb.xy / pb.w - pa.xy / pa.w) * screen;
+    let squared = dot(delta, delta);
+    if (squared < 1e-16) {
+        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
+    }
+    let along = delta * inverseSqrt(squared);
+    let across = vec2f(-along.y, along.x);
+    let at_end = vertex >= 2u;
+    let sign = select(-1.0, 1.0, (vertex & 1u) == 1u);
+    var position = select(pa, pb, at_end);
+    let pixel = camera.mode.y / screen;
+    let offset = (sign * across + select(-along, along, at_end) * 0.5) * 1.4 * pixel;
+    position = vec4f(position.xy + offset * position.w, position.zw);
+    return IntersectionOut(position, select(a, b, at_end));
+}
+@vertex fn body_edge(@location(0) p: vec3f, @location(2) t: vec3f, @location(3) q: vec4f) -> IntersectionOut {
+    let world = rotate(p, q) + t;
+    return IntersectionOut(edge_depth(world, 1.0, 30.0), world);
+}
+fn model_edge_visible(world: vec3f) -> bool {
+    if (camera.tint.a <= 0.0) { return false; }
+    for (var i = 0u; i < clip.count; i += 1u) {
+        let plane = clip.planes[i];
+        if (dot(plane.xyz, world) + plane.w < 0.0) { return false; }
+    }
+    return true;
+}
+@fragment fn intersection_colour(o: IntersectionOut) -> @location(0) vec4f {
+    if (!model_edge_visible(o.world)) { discard; }
+    return vec4f(0.08, 0.12, 0.15, 1.0);
+}
+@fragment fn body_edge_colour(o: IntersectionOut) -> @location(0) vec4f {
+    if (!model_edge_visible(o.world)) { discard; }
+    return vec4f(0.133, 0.169, 0.196, 1.0);
+}
+
+struct GuideOut { @builtin(position) position: vec4f, @location(0) colour: vec4f }
+@vertex fn guide_vertex(@location(0) world: vec3f, @location(1) colour: vec4f) -> GuideOut {
+    return GuideOut(project_world(world), colour);
+}
+@fragment fn guide_colour(o: GuideOut) -> @location(0) vec4f { return o.colour; }
+
 @vertex fn instanced(
     @location(0) p: vec3f,
     @location(1) n: vec3f,
@@ -55,22 +154,11 @@ fn rotate(v: vec3f, q: vec4f) -> vec3f {
             }
         }
     }
-    let v = world - camera.eye.xyz;
-    let d = -dot(v, camera.back.xyz);
-    let near = camera.params.z;
-    let far = camera.params.w;
     var o: Out;
     // Perspective keeps the view depth as w so the GPU divides, and its z term is clip space
     // (NDC after that divide). Orthographic puts the lateral scale in params.xy (half-height,
     // aspect), sets w to 1, and maps the depth linearly into NDC itself.
-    let persp = far / (far - near) * d - far * near / (far - near);
-    let ortho = (d - near) / (far - near);
-    o.position = vec4f(
-        dot(v, camera.right.xyz) / (camera.params.x * camera.params.y),
-        dot(v, camera.up.xyz) / camera.params.x,
-        mix(persp, ortho, camera.mode.x),
-        mix(d, 1.0, camera.mode.x),
-    );
+    o.position = project_world(world);
     o.normal = rotate(n, q);
     o.world = world;
     o.tint = tint;

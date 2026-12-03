@@ -25,7 +25,7 @@ use beamcraft_ui::stats::Stats;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use steel::model::command::CornerTreatment;
+use steel::model::command::{CornerStyle, CornerTreatment};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -93,6 +93,173 @@ fn text(json: &Json, path: &[&str]) -> String {
 
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+#[test]
+fn beams_and_columns_show_the_plate_seam_at_crossing_and_face_contact() {
+    for (kind, start, end) in [
+        ("column", "0,0,0", "0,0,2500"),
+        ("column", "0,0,10", "0,0,2500"),
+        ("beam", "-210,0,5", "210,0,5"),
+    ] {
+        assert_plate_intersection_overlay(kind, start, end);
+    }
+}
+
+fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
+    use beamcraft_engine::view_clipping::{ClipPlane, Clipping};
+    use beamcraft_engine::{ElementKind, RenderMode, Representation};
+    use beamcraft_ui::cut_plane::ClipGpu;
+    use beamcraft_ui::render::{Gpu, Renderer, Uploaded, wait};
+
+    let cli = cli().expect("built beamcraft CLI");
+    let stores = Stores::new();
+    let store = stores.ui();
+    let root = s(&store);
+    ok(
+        &cli,
+        &[
+            "create-plate",
+            "--store",
+            root,
+            "--contour",
+            "0,0;0,-300;300,-300;300,0",
+            "--orientation-xyzw",
+            "0,0,-0.7071067811865475,0.7071067811865476",
+            "--translation",
+            "150,149.99999999999943,0",
+            "--thickness",
+            "10",
+        ],
+    );
+    let profile = ok(
+        &cli,
+        &[
+            "define-profile",
+            "--store",
+            root,
+            "--family",
+            "rhs",
+            "--h",
+            "100",
+            "--b",
+            "100",
+            "--t",
+            "4",
+            "--r",
+            "10",
+        ],
+    );
+    let digest = text(&profile, &["definition", "digest"]);
+    ok(
+        &cli,
+        &[
+            "create-member",
+            "--store",
+            root,
+            "--kind",
+            kind,
+            "--start",
+            start,
+            "--end",
+            end,
+            "--profile-digest",
+            &digest,
+        ],
+    );
+    if kind == "column" {
+        // Distant members keep the scene's origin and depth range far from the zoomed-in joint.
+        for x in [4000, 8000] {
+            ok(
+                &cli,
+                &[
+                    "create-member",
+                    "--store",
+                    root,
+                    "--kind",
+                    "column",
+                    "--start",
+                    &format!("{x},0,0"),
+                    "--end",
+                    &format!("{x},0,2500"),
+                    "--profile-digest",
+                    &digest,
+                ],
+            );
+        }
+    }
+
+    let stats = Stats::default();
+    let snapshot = beamcraft_ui::source::load(&cli, &store, &stats).unwrap();
+    let scene = beamcraft_ui::scene::Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+    assert!(!scene.intersections.is_empty(), "{kind}");
+    assert!(
+        beamcraft_engine::query::intersection::view_intersection_edges(
+            &snapshot,
+            Representation::Full,
+            |element| element.kind == ElementKind::Plate,
+        )
+        .is_empty()
+    );
+
+    let gpu = pollster::block_on(Gpu::headless()).unwrap();
+    let renderer =
+        Renderer::with_samples(&gpu.adapter, &gpu.device, 822, 546, Some(1), &stats).unwrap();
+    let uploaded = Uploaded::new(&gpu.device, &gpu.queue, &scene, &stats).unwrap();
+    // Keep the camera close to the plate, even with a full-storey column above it.
+    let [ox, oy, oz] = scene.origin_mm.map(|value| value as f32);
+    let target = [-ox, -oy, 10.0 - oz];
+    let (scene_target, extent) = scene.framing();
+    let aspect = 822.0 / 546.0;
+    let mut camera = beamcraft_ui::camera::Camera::new(target, extent, aspect).unwrap();
+    camera
+        .navigate([0.0; 2], [0.0; 2], (extent / 450.0).ln().max(0.0))
+        .unwrap();
+    let pixels_with_seam = |view, clip: &ClipGpu| {
+        let submission = renderer.draw(
+            &gpu.device,
+            &gpu.queue,
+            &uploaded,
+            view,
+            &stats,
+            RenderMode::Shaded,
+            clip,
+        );
+        wait(&gpu.device, submission).unwrap();
+        let (pixels, _) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|&&pixel| pixel == [20, 31, 38, 255])
+            .count()
+    };
+    let cut = Clipping {
+        planes: vec![ClipPlane::new([0.0, 0.0, 60.0], [0.0, 0.0, 1.0]).unwrap()],
+        area: None,
+    };
+    let cut = ClipGpu::of(&cut, scene.origin_mm);
+    if kind == "column" {
+        let mut panned = beamcraft_ui::camera::Camera::new(scene_target, extent, aspect).unwrap();
+        panned.navigate([0.0, -0.3], [-2834.0, 381.0], 2.8).unwrap();
+        let view = panned.view(aspect).unwrap();
+        assert!(
+            pixels_with_seam(view, &ClipGpu::none()) > 10,
+            "panned view at {start}"
+        );
+        assert_eq!(pixels_with_seam(view, &cut), 0);
+    }
+    for orbit in [[0.0, 0.0], [1.1, -0.25], [-0.8, 0.3]] {
+        let mut camera = camera;
+        camera.navigate(orbit, [0.0; 2], 0.0).unwrap();
+        let view = camera.view(aspect).unwrap();
+        let visible_pixels = pixels_with_seam(view, &ClipGpu::none());
+        assert!(
+            visible_pixels > 10,
+            "{kind} starting at {start} at {orbit:?} has only {visible_pixels} seam pixels"
+        );
+        assert_eq!(pixels_with_seam(view, &cut), 0);
+    }
 }
 
 /// The same pentagon in both stores, with a fixed id: two contours to edit, one through the
@@ -532,6 +699,44 @@ fn an_applied_corner_matches_the_hand_typed_command_and_the_selection_sees_it() 
             d2_mm: 50.0
         }),
         "the reply's corners round-trip into the editor's prefill"
+    );
+
+    let treatment = CornerTreatment::new(CornerStyle::Arc, [65.0, 0.0], [4.0, -2.0]);
+    commit_as_window(
+        &cli,
+        &stores.ui(),
+        &ContourEdit::SetCorner {
+            vertex: 0,
+            treatment,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        by_hand(
+            &cli,
+            &[
+                "set-plate-corner",
+                "--store",
+                s(&stores.hand()),
+                "--id",
+                ID,
+                "--vertex",
+                "0",
+                "--corner",
+                "arc:65@4,-2",
+            ]
+        )
+        .0,
+        0
+    );
+    let contour = command::element_info(&cli, &stores.ui(), ID, &Stats::default())
+        .unwrap()
+        .contour
+        .unwrap();
+    assert_eq!(contour.corner_of(0), treatment);
+    assert_eq!(
+        plate_state(&cli, &stores.ui()),
+        plate_state(&cli, &stores.hand())
     );
 
     // Sharp clears the treatment again, the same way by both paths.

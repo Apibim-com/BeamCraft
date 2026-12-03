@@ -21,6 +21,7 @@ mod level_panel;
 mod member_grips;
 mod numbering_panel;
 mod part_properties;
+mod point_selection;
 mod profile_catalog;
 mod reference_panel;
 mod switches;
@@ -29,11 +30,21 @@ mod weld_panel;
 mod work_area;
 mod workbench;
 
+enum PropertyOutcome {
+    Note(String),
+    SelectionMoved(String),
+    Corners {
+        base: String,
+        revision: RevisionStamp,
+        count: usize,
+    },
+}
+
 use crate::camera::{Camera, View};
 use crate::command::Selected;
 use crate::edit::{EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
 use crate::perf::{Observed, PerfRun, Phase as PerfPhase, RefreshTiming, Request};
-use crate::props::{Properties, State};
+use crate::props::{Properties, RevisionStamp, State};
 use crate::publish::{Phase, Published, Publisher, Status};
 use crate::render::{Renderer, Uploaded};
 use crate::scene::{GhostMesh, SceneSummary};
@@ -121,6 +132,7 @@ pub(crate) struct TwoPoint {
     /// The origin point, once picked.
     pub(crate) from: Option<[f64; 3]>,
     endpoint: Option<(String, crate::edit::AxisEnd)>,
+    points: Option<point_selection::SelectedPoints>,
 }
 
 /// The window state.
@@ -199,6 +211,7 @@ pub struct App {
     pub(crate) two_point: Option<TwoPoint>,
     /// Where an area-selection drag started.
     area_start: Option<egui::Pos2>,
+    point_selection: point_selection::State,
     /// The elements a multi-selection took; the primary one is `editor.selected`.
     selected_many: Vec<String>,
     pending_selection_clicks: std::collections::VecDeque<crate::edit::Ray>,
@@ -210,7 +223,7 @@ pub struct App {
     /// (`Trackpad` on macOS, `Mouse` elsewhere); a click in the side panel saves the choice.
     preset: Preset,
     props: Properties,
-    props_job: Option<Receiver<Result<String, ToolError>>>,
+    props_job: Option<Receiver<Result<PropertyOutcome, ToolError>>>,
     /// The result of the last property Preview, Cancel or Commit.
     props_note: Option<Result<String, String>>,
     /// The D05 sheet editor: hand placement of a drawing document's views.
@@ -1333,6 +1346,7 @@ impl App {
             rotation_locked: false,
             two_point: None,
             area_start: None,
+            point_selection: point_selection::State::default(),
             selected_many: Vec::new(),
             pending_selection_clicks: Default::default(),
             part_properties: None,
@@ -2041,6 +2055,7 @@ impl App {
             Ok(None) => {
                 self.selected_many.clear();
                 self.reset_part_properties();
+                self.clear_contour_corner();
                 self.editor.deselect();
                 self.props.clear();
                 if !keep_note {
@@ -2050,6 +2065,7 @@ impl App {
             }
             Ok(Some(Selected { id, info, details })) => {
                 if toggle {
+                    self.clear_contour_corner();
                     self.reset_part_properties();
                     let mut ids = self.selection_ids();
                     if let Some(at) = ids.iter().position(|selected| *selected == id) {
@@ -2074,6 +2090,7 @@ impl App {
                     ids.push(id.clone());
                     self.selected_many = ids;
                 } else if !keep_note {
+                    self.clear_contour_corner();
                     self.selected_many.clear();
                     self.reset_part_properties();
                 }
@@ -2119,6 +2136,7 @@ impl App {
                     self.props_note = None;
                 }
                 self.props.load(&id, details);
+                self.refresh_contour_corner();
                 if !toggle
                     && self.selection.assembly_select_mode()
                     && let Some(row) = self.assembly_for_part(&id).cloned()
@@ -2126,7 +2144,10 @@ impl App {
                     self.apply_assembly_highlight(&row);
                 }
             }
-            Err(e) => self.edit_note = Some(Err(e.to_string())),
+            Err(e) => {
+                self.clear_contour_corner();
+                self.edit_note = Some(Err(e.to_string()));
+            }
         }
     }
 
@@ -2307,6 +2328,9 @@ impl App {
 
     /// Arms a copy or move by two points for the selection.
     fn arm_two_point(&mut self, kind: EditKind) {
+        if kind == EditKind::Move && self.arm_selected_points_move() {
+            return;
+        }
         if self.editor.selected().is_none() {
             self.edit_note = Some(Err("Select an element first.".into()));
             return;
@@ -2322,6 +2346,7 @@ impl App {
                 kind,
                 from: Some(axis.world(end)),
                 endpoint: Some((selected.id.clone(), end)),
+                points: None,
             });
             self.edit_note = Some(Ok(format!(
                 "Move {} point: pick its destination or enter an offset (e.g. X-800).",
@@ -2333,6 +2358,7 @@ impl App {
             kind,
             from: None,
             endpoint: None,
+            points: None,
         });
         self.edit_note = Some(Ok(format!(
             "{}: pick the origin point (Esc cancels).",
@@ -2387,6 +2413,10 @@ impl App {
             ));
             return;
         }
+        if let Some(points) = armed.points {
+            self.commit_selected_points_move(&points, from, point);
+            return;
+        }
         let target = crate::edit::Target {
             store: &self.source.store,
             workspace: self.source.workspace.as_deref(),
@@ -2410,6 +2440,10 @@ impl App {
         }
         let ids = self.selection_ids();
         if ids.len() > 1 {
+            if armed.kind == EditKind::Move && from == point {
+                return;
+            }
+            let count = ids.len();
             let commands: Result<Vec<_>, _> = ids
                 .into_iter()
                 .map(|id| {
@@ -2418,6 +2452,18 @@ impl App {
                 })
                 .collect();
             match commands {
+                Ok(commands) if armed.kind == EditKind::Move => {
+                    if let Some(head) = self.props.head_stamp() {
+                        self.spawn_selection_move(
+                            head.manifest_digest.clone(),
+                            commands,
+                            format!("Moved {count} elements."),
+                        );
+                    } else {
+                        self.edit_note =
+                            Some(Err("Wait for the current model revision to load.".into()));
+                    }
+                }
                 Ok(commands) => self.spawn_batch(armed.kind, commands),
                 Err(error) => self.edit_note = Some(Err(error.to_string())),
             }
@@ -2473,7 +2519,7 @@ impl App {
                 let move_ = i.consume_key(egui::Modifiers::COMMAND, egui::Key::M);
                 (copy, move_)
             });
-            if copy || move_ {
+            if (copy || move_) && (!move_ || !self.arm_contour_vertex_move()) {
                 self.arm_two_point(if move_ {
                     EditKind::Move
                 } else {
@@ -2650,6 +2696,23 @@ impl App {
         &mut self,
         run: impl FnOnce(&Path, &Stats) -> Result<String, ToolError> + Send + 'static,
     ) {
+        self.spawn_property_job_with_outcome(move |cli, stats| {
+            run(cli, stats).map(PropertyOutcome::Note)
+        });
+    }
+
+    fn spawn_selection_move(&mut self, base: String, commands: Vec<Vec<String>>, note: String) {
+        let store = self.source.store.clone();
+        self.spawn_property_job_with_outcome(move |cli, stats| {
+            command::commit_property_batch(cli, &store, &base, commands, stats)
+                .map(|_| PropertyOutcome::SelectionMoved(note))
+        });
+    }
+
+    fn spawn_property_job_with_outcome(
+        &mut self,
+        run: impl FnOnce(&Path, &Stats) -> Result<PropertyOutcome, ToolError> + Send + 'static,
+    ) {
         let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.props_job = Some(rx);
@@ -2680,7 +2743,23 @@ impl App {
         self.props_job = None;
         self.props.finish();
         match result {
-            Ok(note) => {
+            Ok(outcome) => {
+                let note = match outcome {
+                    PropertyOutcome::Note(note) => note,
+                    PropertyOutcome::SelectionMoved(note) => {
+                        self.keep_camera = true;
+                        self.editor.clear_axis_point();
+                        note
+                    }
+                    PropertyOutcome::Corners {
+                        base,
+                        revision,
+                        count,
+                    } => {
+                        self.point_selection.accept_corner_edit(&base, revision);
+                        format!("Updated {count} plate corners.")
+                    }
+                };
                 self.invalidate_select();
                 self.reload();
                 self.part_properties = None;
@@ -2968,6 +3047,10 @@ impl App {
             self.foreign_props_panel(ui);
             return;
         }
+        if self.has_selected_corner_properties() {
+            self.draw_selected_corner_properties(ui);
+            return;
+        }
         let ids = self.selection_ids();
         if ids.len() > 1 {
             if ids.iter().all(|id| {
@@ -3055,6 +3138,10 @@ impl App {
             .clicked()
         {
             self.reread();
+        }
+        if self.has_corner_properties() {
+            self.corner_properties(ui, editable && !busy);
+            return;
         }
         if let Some(details) = self.props.details().cloned() {
             if let Some((_, count)) = &details.shared_definition {
@@ -3193,6 +3280,7 @@ impl App {
     }
 
     fn reset_part_properties(&mut self) {
+        self.point_selection = point_selection::State::default();
         self.part_properties = None;
         self.finish_bulk_bolt_edit();
         if self.profile_catalog.target == profile_catalog::ProfileTarget::PartSelection {
@@ -3210,7 +3298,12 @@ impl App {
     fn property_actions(&mut self, ui: &mut egui::Ui) {
         let ids = self.selection_ids();
         let bulk = ids.len() > 1;
-        let editable = if bulk {
+        let group_corners = self.has_selected_corner_properties();
+        let single_corner = !group_corners && !bulk && self.has_corner_properties();
+        let corner_edit = self.corner_property_edit().filter(|_| single_corner);
+        let editable = if group_corners {
+            self.select_job.is_none()
+        } else if bulk {
             self.part_properties
                 .as_ref()
                 .and_then(|read| read.loaded.as_ref())
@@ -3221,6 +3314,11 @@ impl App {
                 })
         } else {
             self.props.head_known() && matches!(self.props.state(), Some(State::Current))
+        } && (!single_corner || self.corner_properties_ready());
+        let can_apply = if group_corners {
+            self.selected_corner_properties_changed()
+        } else {
+            !single_corner || corner_edit.is_some()
         };
         let busy = self.props.busy()
             || self.other_command_running()
@@ -3228,18 +3326,39 @@ impl App {
         let mut apply = false;
         let mut reset = false;
         ui.columns(2, |columns| {
-            for (column, (kind, label, pressed)) in columns.iter_mut().zip([
-                (crate::theme::Kind::Primary, "Apply", &mut apply),
-                (crate::theme::Kind::Secondary, "Reset", &mut reset),
+            for (column, (kind, label, pressed, enabled)) in columns.iter_mut().zip([
+                (crate::theme::Kind::Primary, "Apply", &mut apply, can_apply),
+                (crate::theme::Kind::Secondary, "Reset", &mut reset, true),
             ]) {
                 *pressed = column
                     .with_layout(
                         egui::Layout::top_down_justified(egui::Align::Center),
-                        |ui| crate::theme::button(ui, kind, label, editable && !busy).clicked(),
+                        |ui| {
+                            crate::theme::button(ui, kind, label, editable && !busy && enabled)
+                                .clicked()
+                        },
                     )
                     .inner;
             }
         });
+        if group_corners {
+            if apply {
+                self.apply_selected_corner_properties();
+            }
+            if reset {
+                self.reset_selected_corner_properties();
+            }
+            return;
+        }
+        if single_corner {
+            if apply && let Some(edit) = corner_edit {
+                self.start_contour_commit(edit);
+            }
+            if reset {
+                self.reset_corner_properties();
+            }
+            return;
+        }
         if apply {
             if bulk {
                 let prepared = self
@@ -3574,7 +3693,6 @@ impl App {
                 && !self.source.read_only()
                 && !self.grid_scene.part_classes.is_empty());
         if instant {
-            self.colour_touched = true;
             let Some(loaded) = self.loaded.as_ref() else {
                 return;
             };
@@ -3583,6 +3701,7 @@ impl App {
                 .unwrap_or_default();
             if derived.is_empty() {
                 if !auto {
+                    self.colour_touched = true;
                     self.colour_note = Some(Err(format!(
                         "no element in `{name}` matches: nothing to colour"
                     )));
@@ -3591,6 +3710,7 @@ impl App {
                 self.recolour();
                 return;
             }
+            self.colour_touched = true;
             self.colour_note = Some(Ok(format!(
                 "`{name}` colours {} element(s).",
                 derived.len()
@@ -4448,7 +4568,7 @@ impl App {
             self.distance_input.clear();
             self.distance_aim = None;
             self.tool_note = Some(Ok("Reference point cleared.".into()));
-        } else {
+        } else if !self.clear_point_selection() && !self.dismiss_contour_corner() {
             self.invalidate_select();
             self.editor.deselect();
             self.props.clear();
@@ -7223,21 +7343,6 @@ pub(crate) mod tests {
             "--name",
             "model",
         ]);
-        let first = run(&[
-            "create-plate",
-            "--store",
-            store.to_str().unwrap(),
-            "--width",
-            "1200",
-            "--length",
-            "800",
-            "--thickness",
-            "12",
-            "--name",
-            "P1",
-            "--translation",
-            "1500,2000,0",
-        ]);
         app.source.store = store.clone();
         app.source.cli = cli.clone();
         // A user colour-sets file of their own would suppress the automatic default by
@@ -7256,6 +7361,27 @@ pub(crate) mod tests {
             }
             assert!(app.reload_job.is_none(), "the refresh timed out");
         };
+        refresh(&mut app);
+        assert!(app.colour.is_none());
+        assert!(
+            !app.colour_touched,
+            "an empty model cannot consume the default colour choice"
+        );
+        let first = run(&[
+            "create-plate",
+            "--store",
+            store.to_str().unwrap(),
+            "--width",
+            "1200",
+            "--length",
+            "800",
+            "--thickness",
+            "12",
+            "--name",
+            "P1",
+            "--translation",
+            "1500,2000,0",
+        ]);
         refresh(&mut app);
         {
             let (name, overlay) = app.colour.as_ref().expect("the default rode the delivery");
@@ -9383,6 +9509,104 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_move_destination_on_a_grid_line_does_not_open_grid_properties() {
+        let mut app = headless().expect("a graphics adapter is required");
+        deliver(&mut app, refreshed(1));
+        let centre = [1500.0, 2000.0, 0.0];
+        let origin = app.view_origin();
+        let camera = crate::camera::Camera::aligned_to(
+            beamcraft_engine::work_plane::WorkPlane::new(centre, [1., 0., 0.], [0., 1., 0.])
+                .unwrap(),
+            origin,
+            8000.0,
+            8000.0,
+        )
+        .unwrap();
+        app.views.active_pane_mut().unwrap().camera = camera;
+        let key = app.views.active_pane().unwrap().key;
+        let view = camera.view(1.0).unwrap();
+        app.set_grids_shown(true);
+        app.selection
+            .set(beamcraft_engine::query::pick::SelectionClass::Grids, true);
+        app.grid_scene.lines = vec![
+            crate::grid::GridLine {
+                label: "A".into(),
+                points: [[1500., 0., 0.], [1500., 4000., 0.]],
+            },
+            crate::grid::GridLine {
+                label: "1".into(),
+                points: [[0., 2000., 0.], [3000., 2000., 0.]],
+            },
+        ];
+        app.grid_scene.grids = vec![crate::grid::GridProperties {
+            id: "01990000-0000-7000-8000-000000001001".into(),
+            form: crate::grid::GridForm::default(),
+            editable: true,
+            lines: 0..2,
+        }];
+        let plate = crate::edit::PlateContour {
+            points: vec![[0., 0., 0.], [100., 0., 0.], [100., 100., 0.]],
+            corners: Vec::new(),
+            translation_mm: [0.; 3],
+            orientation_xyzw: [0., 0., 0., 1.],
+        };
+        select_plate_for_grip_test(&mut app, plate);
+        app.arm_two_point(crate::edit::EditKind::Move);
+        app.accept_two_point([0.0; 3]);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(720.0));
+        let click = crate::grid::project(centre, rect, &view, origin).unwrap();
+        assert!(
+            app.grid_scene
+                .hit_test(rect, &view, origin, click, None)
+                .is_some()
+        );
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    app.pane_input(
+                        ui,
+                        &super::work_area::PaneDraw {
+                            key,
+                            response,
+                            view,
+                        },
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, Vec::new());
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(click), button(true)],
+        );
+        frame(&mut app, vec![button(false)]);
+        assert!(app.grid_edit.is_none());
+        assert!(
+            app.two_point.is_none(),
+            "the click was used as the destination"
+        );
+        assert!(
+            app.edit_job.is_some(),
+            "the part move was dispatched: {:?}",
+            app.edit_note
+        );
+    }
+
+    #[test]
     fn grid_tool_opens_its_form_and_cancel_keeps_the_snapshot() {
         let Some(mut app) = headless() else { return };
         app.ribbon_tab = super::workbench::RibbonTab::Manage;
@@ -10941,20 +11165,13 @@ pub(crate) mod tests {
         assert!(matches!(app.status_note(), Some(Ok(message)) if message.contains("effective")));
     }
 
-    #[test]
-    fn the_contour_grips_stand_down_while_the_selection_reading_is_stale() {
-        let Some(mut app) = headless() else { return };
+    pub(super) fn select_plate_for_grip_test(app: &mut App, contour: crate::edit::PlateContour) {
         let plate = crate::edit::ElementInfo {
             id: "01990000-0000-7000-8000-000000000001".into(),
             kind: "plate".into(),
             name: "P".into(),
             translation_mm: [0.0; 3],
-            contour: Some(crate::edit::PlateContour {
-                points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
-                corners: Vec::new(),
-                translation_mm: [0.0; 3],
-                orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }),
+            contour: Some(contour),
         };
         let details = crate::props::Details {
             id: plate.id.clone(),
@@ -10988,6 +11205,20 @@ pub(crate) mod tests {
         let id = plate.id.clone();
         app.editor.select(plate);
         app.props.load(&id, Ok(details));
+    }
+
+    #[test]
+    fn the_contour_grips_stand_down_while_the_selection_reading_is_stale() {
+        let Some(mut app) = headless() else { return };
+        select_plate_for_grip_test(
+            &mut app,
+            crate::edit::PlateContour {
+                points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
+                corners: Vec::new(),
+                translation_mm: [0.0; 3],
+                orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
+        );
         assert!(
             !app.contour_grips_dormant(),
             "a current reading lets the grips show"

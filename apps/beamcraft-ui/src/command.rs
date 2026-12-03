@@ -411,13 +411,28 @@ pub fn commit_properties(
     edits: Vec<Vec<String>>,
     stats: &Stats,
 ) -> Result<String, ToolError> {
-    use beamcraft_json::{Json, Limits};
-    use std::io::Write;
-
     let count = edits.len();
     if count == 0 {
         return Ok("The selected properties already have these values.".into());
     }
+    commit_property_batch(cli, store, base, edits, stats)?;
+    Ok(match count {
+        1 => "Properties updated on 1 element.".into(),
+        count => format!("Properties updated on {count} elements."),
+    })
+}
+
+/// Commits a nonempty property batch and returns the revision accepted by the engine.
+pub fn commit_property_batch(
+    cli: &Path,
+    store: &Path,
+    base: &str,
+    edits: Vec<Vec<String>>,
+    stats: &Stats,
+) -> Result<crate::props::RevisionStamp, ToolError> {
+    use beamcraft_json::{Json, Limits};
+    use std::io::Write;
+
     let script = Json::Array(
         edits
             .into_iter()
@@ -493,10 +508,11 @@ pub fn commit_properties(
     ) {
         return Err(unknown());
     }
-    Ok(match count {
-        1 => "Properties updated on 1 element.".into(),
-        count => format!("Properties updated on {count} elements."),
-    })
+    reply
+        .get("revision")
+        .ok()
+        .and_then(crate::props::RevisionStamp::from_json)
+        .ok_or_else(unknown)
 }
 
 /// Runs a confirmed `publish-workspace` and reads its reply.

@@ -24,6 +24,22 @@ impl Drop for Read {
 }
 
 impl App {
+    pub(super) fn point_selection_details(&self) -> Option<&[Details]> {
+        let head = self.props.head_stamp()?;
+        let ids = self.selection_ids();
+        if let [id] = ids.as_slice() {
+            let details = self.props.details()?;
+            return (details.id == *id && details.revision == *head)
+                .then_some(std::slice::from_ref(details));
+        }
+        let read = self
+            .part_properties
+            .as_ref()
+            .filter(|read| read.ids == ids)?;
+        let properties = read.loaded.as_ref()?.as_ref().ok()?;
+        (properties.revision == *head).then_some(properties.details.as_slice())
+    }
+
     pub(super) fn poll_part_properties(&mut self) {
         if self.source.read_only() || self.bench != super::workbench::Bench::Select {
             return;
