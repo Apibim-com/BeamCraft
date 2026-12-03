@@ -610,20 +610,26 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     .unwrap();
     let plain_pixels = render_pixels(&gpu, &plain, &ClipGpu::none());
     let rolled_pixels = render_pixels(&gpu, &rolled, &ClipGpu::none());
-    let lit = |pixels: &[u8]| {
+    let silhouette = |pixels: &[u8]| {
         pixels
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|p| is_lit(**p))
-            .count()
+            .map(|&pixel| !is_background(pixel))
+            .collect::<Vec<_>>()
     };
-    assert!(lit(&plain_pixels) > 200, "plain beam must be visible");
-    assert!(lit(&rolled_pixels) > 200, "rolled beam must be visible");
-    assert_ne!(
-        plain_pixels, rolled_pixels,
-        "the roll must move the silhouette"
+    // Dark model edges are part of the silhouette even when they fail the face-lighting test.
+    let plain_mask = silhouette(&plain_pixels);
+    let rolled_mask = silhouette(&rolled_pixels);
+    assert!(
+        plain_mask.iter().filter(|&&pixel| pixel).count() > 200,
+        "plain beam must be visible"
     );
+    assert!(
+        rolled_mask.iter().filter(|&&pixel| pixel).count() > 200,
+        "rolled beam must be visible"
+    );
+    assert_ne!(plain_mask, rolled_mask, "the roll must move the silhouette");
     let _ = std::fs::remove_dir_all(&base);
 }
 
