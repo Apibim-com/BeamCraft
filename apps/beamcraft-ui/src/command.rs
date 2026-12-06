@@ -196,7 +196,10 @@ pub(crate) fn commit_properties(
         return Ok("The selected properties already have these values.".into());
     }
     commit_property_batch(worker, store, base, changes)?;
-    Ok(format!("Updated {count} elements."))
+    Ok(match count {
+        1 => "Properties updated on 1 element.".into(),
+        count => format!("Properties updated on {count} elements."),
+    })
 }
 
 pub(crate) fn commit_property_batch(
