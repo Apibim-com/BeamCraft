@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-use super::{Failure, Reply, Request, digest, exchange, malformed, unknown_outcome};
+use super::{Failure, Reply, Request, exchange, malformed, unknown_outcome};
 use crate::numbering::{DEFAULT_PAGE_SIZE, DISPLAYED_MEMBERS, numbering_preview};
 use crate::numbering_approval::approve_numbering;
 use beamcraft_engine::numbering::{GroupKind, PartKind, Series, Settings, Status};
@@ -103,7 +103,7 @@ pub struct NumberingGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumberingPreview {
     /// Verified digest required to approve this proposal.
-    #[serde(with = "digest")]
+    #[serde(with = "crate::digest_wire")]
     pub preview_token: ContentDigest,
     /// Approval state of the revision.
     #[serde(with = "CurrencyWire")]
@@ -129,7 +129,7 @@ pub struct NumberingApproval {
     #[serde(with = "SettingsWire")]
     pub settings: Settings,
     /// Reviewed proposal digest.
-    #[serde(with = "digest")]
+    #[serde(with = "crate::digest_wire")]
     pub preview_token: ContentDigest,
 }
 

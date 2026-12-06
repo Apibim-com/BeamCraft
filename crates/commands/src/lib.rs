@@ -32,6 +32,7 @@ pub mod copy;
 pub mod cut;
 pub mod definition;
 pub mod delete;
+mod digest_wire;
 pub mod drawing;
 pub mod edit;
 pub mod export;

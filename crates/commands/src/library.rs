@@ -437,6 +437,15 @@ pub fn load_fastener(path: &str) -> Result<Library, Refusal> {
     load_fastener_bytes(read_file(path, MAX_LIBRARY_BYTES).map_err(io_error)?)
 }
 
+/// Uses one named fastener library as the entire lookup.
+pub fn open_fastener_lookup(path: &str) -> Result<Lookup, Refusal> {
+    Ok(Lookup::new(vec![Source {
+        path: path.to_owned(),
+        library: load_fastener(path)?,
+        layer: LAYER_LIBRARY,
+    }]))
+}
+
 /// [`load_bytes`] for the bytes of a fastener library.
 pub fn load_fastener_bytes(bytes: Vec<u8>) -> Result<Library, Refusal> {
     Ok(load_bytes_as(bytes, Some(FASTENER_ENTRY_PARENT), decode_fastener_record)?.0)
