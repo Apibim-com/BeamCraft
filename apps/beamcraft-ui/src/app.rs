@@ -42,7 +42,7 @@ enum PropertyOutcome {
 
 use crate::camera::{Camera, View};
 use crate::command::Selected;
-use crate::edit::{EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
+use crate::edit::{Edit, EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
 use crate::perf::{Observed, PerfRun, Phase as PerfPhase, RefreshTiming, Request};
 use crate::props::{Properties, RevisionStamp, State};
 use crate::publish::{Phase, Published, Publisher, Status};
@@ -54,12 +54,12 @@ use crate::tools::{BeamPlace, Choice, Created, MAX_TEXT, ToolError, ToolKind, To
 use crate::{Error, check_font, command, json_string, source};
 use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::element::ElementId;
+use beamcraft_host::control::Cancellation;
 use beamcraft_model::command::Placement;
 use session::settings::{self, CameraPreference, Settings};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use steel::engine::member::{AuthoredMember, ProfileInfo};
@@ -77,8 +77,6 @@ pub struct Source {
     /// The received IFC file the window shows instead of a store (`--source`): one read-only
     /// display bundle, nothing written anywhere (issue 614).
     pub ifc_source: Option<PathBuf>,
-    /// The `beamcraft` CLI that exports the snapshot.
-    pub cli: PathBuf,
     /// The personal workspace directory when the window was opened on one (`--workspace`): it is
     /// then also `store`, and undo and redo act on it.
     pub workspace: Option<PathBuf>,
@@ -87,8 +85,7 @@ pub struct Source {
     /// The viewport's MSAA sample count, 1 or 4; `None` is the adapter's default
     /// ([`crate::render::samples_for`]).
     pub samples: Option<u32>,
-    /// The author identity (UUIDv7) recorded as the actor of the window's edits; `None` lets the
-    /// CLI make one per command.
+    /// The author identity recorded with edits. The worker supplies one when omitted.
     pub actor: Option<String>,
     /// The environment chosen at start, shown in the header.
     pub environment: Option<String>,
@@ -198,7 +195,7 @@ pub struct App {
     /// Why the last definitions refresh failed; kept apart from `tool_note` so neither hides the other.
     refresh_error: Option<String>,
     editor: Editor,
-    edit_job: Option<Receiver<Result<Edited, ToolError>>>,
+    edit_job: Option<EditJob>,
     select_job: Option<SelectJob>,
     select_epoch: Epoch,
     /// The result of the last select, edit, undo or redo.
@@ -381,11 +378,16 @@ fn note_loaded(stats: &Stats, loaded: &Loaded) {
 struct SelectJob {
     asked: u64,
     rx: Receiver<Result<Option<Selected>, ToolError>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Cancellation,
     /// The window re-reads the selection after an edit: the user asked for nothing, so its
     /// answer keeps the edit's outcome in the status line and shows no "Looking up…".
     refresh: bool,
     toggle: bool,
+}
+
+struct EditJob {
+    rx: Receiver<Result<Edited, ToolError>>,
+    may_commit_partially: bool,
 }
 
 /// A set evaluation in flight (V17): the set it colours, its receiver and the flag that gives
@@ -395,7 +397,7 @@ struct SelectJob {
 struct ColourJob {
     set: String,
     rx: Receiver<Result<crate::colour_sets::Overlay, String>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Cancellation,
     auto: bool,
 }
 
@@ -1424,7 +1426,7 @@ impl App {
         self.menu_open = false;
     }
 
-    /// The source of the model `open_request` asks for: this window's CLI, samples, author,
+    /// The source of the model `open_request` asks for: this window's samples, author,
     /// environment and configuration, on a store opened from the library (no workspace, no
     /// publish target, as the start page opens one). Takes the request, except while a command
     /// of this window runs: the request then waits, so no command result is dropped with it.
@@ -1437,7 +1439,6 @@ impl App {
             return Some(Source {
                 store: file.clone(),
                 ifc_source: Some(file),
-                cli: self.source.cli.clone(),
                 workspace: None,
                 published: None,
                 samples: self.source.samples,
@@ -1451,7 +1452,6 @@ impl App {
         Some(Source {
             store,
             ifc_source: None,
-            cli: self.source.cli.clone(),
             workspace: None,
             published: None,
             samples: self.source.samples,
@@ -1490,7 +1490,7 @@ impl App {
         &self.state
     }
 
-    /// Starts a refresh on a worker thread (the CLI queries and the scene build); the result is
+    /// Starts a refresh on a worker thread (the model query and the scene build); the result is
     /// applied by `poll_reload`. A refresh asked for while one runs is queued, so it still reads
     /// the store after whatever just changed it.
     fn reload(&mut self) {
@@ -1498,7 +1498,7 @@ impl App {
             self.reload_queued = true;
             return;
         }
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         // The overlay is shared with the worker so the new scene is coloured as it is built;
         // the window keeps the same Arc to recognise a stale delivery when the set changes.
         let overlay = self.colour.as_ref().map(|(_, overlay)| Arc::clone(overlay));
@@ -1509,17 +1509,14 @@ impl App {
             resident: l.uploaded.resident(),
         });
         let (tx, rx) = std::sync::mpsc::channel();
-        let stats = Arc::clone(&self.stats);
-        // A source file refreshes from the file itself; a store from the framed store export.
+        // A source file refreshes from the file itself; a store from the verified head.
         let source_file = self.source.ifc_source.clone();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-reload".into())
             .spawn(move || {
                 let reloaded = match &source_file {
-                    Some(file) => {
-                        source::reload_source(&cli, file, &known, overlay.as_deref(), &stats)
-                    }
-                    None => source::reload(&cli, &store, &known, overlay.as_deref(), &stats),
+                    Some(file) => source::reload_source(file, &known, overlay.as_deref()),
+                    None => source::refresh_store(&store, &known, overlay.as_deref()),
                 };
                 let _ = tx.send(reloaded);
             });
@@ -1856,15 +1853,12 @@ impl App {
     }
 
     /// Registers a lookup under a new epoch; returns the flag that gives it up.
-    fn begin_select(
-        &mut self,
-        rx: Receiver<Result<Option<Selected>, ToolError>>,
-    ) -> Arc<AtomicBool> {
-        let cancel = Arc::new(AtomicBool::new(false));
+    fn begin_select(&mut self, rx: Receiver<Result<Option<Selected>, ToolError>>) -> Cancellation {
+        let cancel = Cancellation::default();
         self.select_job = Some(SelectJob {
             asked: self.select_epoch.advance(),
             rx,
-            cancel: Arc::clone(&cancel),
+            cancel: cancel.clone(),
             refresh: false,
             toggle: false,
         });
@@ -1898,7 +1892,7 @@ impl App {
             }
             return;
         };
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = self.begin_select(rx);
         if let Some(job) = &mut self.select_job {
@@ -1979,18 +1973,21 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-pick".into())
             .spawn(move || {
-                let _ = tx.send(command::select(
-                    &cli,
-                    &store,
-                    &snapshot,
-                    &ray,
-                    &cancel,
-                    &stats,
-                    selection,
-                    view.as_ref(),
-                    overlay.as_ref().map(|o| o.hidden()),
-                    cut.as_ref(),
-                ));
+                let _read = stats.select_reads.track();
+                let picked = command::model_worker().and_then(|worker| {
+                    command::select(
+                        &worker,
+                        &store,
+                        &snapshot,
+                        &ray,
+                        &cancel,
+                        selection,
+                        view.as_ref(),
+                        overlay.as_ref().map(|o| o.hidden()),
+                        cut.as_ref(),
+                    )
+                });
+                let _ = tx.send(picked);
             });
         if spawned.is_err() {
             self.select_job = None;
@@ -1999,11 +1996,11 @@ impl App {
     }
 
     /// Drops any lookup in flight: its result is no longer wanted (Esc, an accepted edit, a
-    /// newer lookup), so its CLI process is stopped as well (issue 26, finding 9).
+    /// newer lookup), so its worker process is stopped as well (issue 26, finding 9).
     fn invalidate_select(&mut self) {
         self.select_epoch.advance();
         if let Some(job) = self.select_job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel.cancel();
         }
     }
 
@@ -2198,101 +2195,42 @@ impl App {
 
     /// Runs one edit command on a worker thread; the editor is already marked busy.
     fn spawn_edit(&mut self, edit: crate::edit::Edit) {
-        let cli = self.source.cli.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.edit_job = Some(rx);
-        self.edit_note = None;
-        let stats = Arc::clone(&self.stats);
-        let spawned = std::thread::Builder::new()
-            .name("beamcraft-edit".into())
-            .spawn(move || {
-                let _ = tx.send(command::commit_edit(&cli, &edit, &stats));
-            });
-        if spawned.is_err() {
-            self.edit_job = None;
-            self.editor.finish();
-            self.edit_note = Some(Err("the edit thread could not be started".into()));
-        }
+        self.spawn_edit_task(false, move || {
+            command::commit_edit(&command::model_worker()?, edit)
+        });
     }
 
-    /// Runs the commands of a selection of several elements on a worker, one after another; the
-    /// reply arrives like any edit's.
-    fn spawn_batch(&mut self, kind: EditKind, commands: Vec<Vec<String>>) {
+    /// Runs the commands of a selection of several elements in order.
+    fn spawn_batch(&mut self, edits: Vec<crate::edit::Edit>) {
         if !self.editor.begin_batch() {
             return;
         }
-        let cli = self.source.cli.clone();
+        self.spawn_edit_task(true, move || {
+            command::commit_many(&command::model_worker()?, edits)
+        });
+    }
+
+    fn spawn_edit_task(
+        &mut self,
+        may_commit_partially: bool,
+        task: impl FnOnce() -> Result<Edited, ToolError> + Send + 'static,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.edit_job = Some(rx);
+        self.edit_job = Some(EditJob {
+            rx,
+            may_commit_partially,
+        });
         self.edit_note = None;
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
-            .name("beamcraft-batch".into())
+            .name("beamcraft-edit".into())
             .spawn(move || {
-                let _ = tx.send(command::commit_many(&cli, kind, &commands, &stats));
+                let _ = tx.send(task());
             });
         if spawned.is_err() {
             self.edit_job = None;
             self.editor.finish();
             self.edit_note = Some(Err("the edit thread could not be started".into()));
         }
-    }
-
-    /// Builds CLI steps to delete `ids`, automatically handling assembly rules:
-    /// - if an assembly keeps <= 1 part (e.g. deleting either part of a 2-part assembly, or
-    ///   deleting the entire assembly), dissolve it first via `explode-assembly`;
-    /// - if an assembly keeps >= 2 parts and its main part is deleted, reassign `set-main-part`
-    ///   to a remaining part first.
-    fn build_delete_commands(
-        &self,
-        ids: &[String],
-        target: crate::edit::Target<'_>,
-    ) -> Vec<Vec<String>> {
-        let mut commands = Vec::new();
-        let mut exploded_assemblies = std::collections::BTreeSet::new();
-        for asm in &self.assembly.list {
-            let touches_asm = ids.iter().any(|id| {
-                id == &asm.id
-                    || asm.main.as_deref() == Some(id.as_str())
-                    || asm.parts.iter().any(|p| p == id)
-            });
-            if !touches_asm {
-                continue;
-            }
-            let remaining: Vec<&String> = asm
-                .parts
-                .iter()
-                .filter(|p| !ids.iter().any(|id| id == *p))
-                .collect();
-            if ids.iter().any(|id| id == &asm.id) || remaining.len() <= 1 {
-                if let Ok(args) = assembly_panel::explode_args(
-                    target.store,
-                    self.source.actor.as_deref(),
-                    &asm.id,
-                ) {
-                    commands.push(args);
-                    exploded_assemblies.insert(asm.id.clone());
-                }
-            } else if let Some(main_id) = asm.main.as_deref()
-                && ids.iter().any(|id| id == main_id)
-                && let Some(next_main) = remaining.first()
-                && let Ok(args) = assembly_panel::set_main_args(
-                    target.store,
-                    self.source.actor.as_deref(),
-                    &asm.id,
-                    next_main,
-                )
-            {
-                commands.push(args);
-            }
-        }
-        for id in ids {
-            if exploded_assemblies.contains(id) {
-                continue;
-            }
-            commands.push(self.editor.delete_args(id.clone(), target));
-        }
-        commands
     }
 
     /// Delete the current grid, part, or assembly unit using the same engine commands as the CLI.
@@ -2314,16 +2252,32 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        let target = crate::edit::Target {
-            store: &self.source.store,
-            workspace: self.source.workspace.as_deref(),
+        let parsed = ids
+            .iter()
+            .map(|id| ElementId::parse(id))
+            .collect::<Result<Vec<_>, _>>();
+        let ids = match parsed {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.edit_note = Some(Err(error.to_string()));
+                return;
+            }
         };
-        let commands = self.build_delete_commands(&ids, target);
-        if commands.len() == 1 && ids.len() == 1 && self.editor.selected().is_some() {
-            self.start_edit(Some(EditKind::Delete));
-        } else if !commands.is_empty() {
-            self.spawn_batch(EditKind::Delete, commands);
+        if !self.editor.begin_batch() {
+            return;
         }
+        let request = beamcraft_commands::worker::DeleteSelection {
+            store: self.source.store.clone(),
+            actor: self.source.actor.clone(),
+            ids,
+        };
+        self.spawn_edit_task(true, move || {
+            let worker = command::model_worker()?;
+            let control = command::control_for(Cancellation::default())?;
+            let change =
+                beamcraft_commands::worker::delete_selection_at(&worker, request, &control)?;
+            Ok(Edited::from_change(EditKind::Delete, change))
+        });
     }
 
     /// Arms a copy or move by two points for the selection.
@@ -2444,19 +2398,28 @@ impl App {
                 return;
             }
             let count = ids.len();
-            let commands: Result<Vec<_>, _> = ids
+            let edits: Result<Vec<_>, _> = ids
                 .into_iter()
                 .map(|id| {
                     self.editor
-                        .two_point_args(armed.kind, id, from, point, target)
+                        .two_point_edit(armed.kind, &id, from, point, target)
                 })
                 .collect();
-            match commands {
-                Ok(commands) if armed.kind == EditKind::Move => {
+            match edits {
+                Ok(edits) if armed.kind == EditKind::Move => {
+                    let changes = edits
+                        .into_iter()
+                        .filter_map(|edit| match edit {
+                            Edit::Move(change) => {
+                                Some(beamcraft_commands::worker::PropertyChange::Part(change))
+                            }
+                            _ => None,
+                        })
+                        .collect();
                     if let Some(head) = self.props.head_stamp() {
                         self.spawn_selection_move(
                             head.manifest_digest.clone(),
-                            commands,
+                            changes,
                             format!("Moved {count} elements."),
                         );
                     } else {
@@ -2464,7 +2427,7 @@ impl App {
                             Some(Err("Wait for the current model revision to load.".into()));
                     }
                 }
-                Ok(commands) => self.spawn_batch(armed.kind, commands),
+                Ok(edits) => self.spawn_batch(edits),
                 Err(error) => self.edit_note = Some(Err(error.to_string())),
             }
             return;
@@ -2561,14 +2524,15 @@ impl App {
     }
 
     fn poll_edit(&mut self) {
-        let Some(rx) = &self.edit_job else { return };
-        let result = match rx.try_recv() {
+        let Some(job) = &self.edit_job else { return };
+        let may_commit_partially = job.may_commit_partially;
+        let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
-                message: "the edit thread ended without a result".into(),
-            }),
+            Err(TryRecvError::Disconnected) => Err(ToolError::local(
+                "OUTCOME_UNKNOWN",
+                "the edit thread ended without a result",
+            )),
         };
         self.edit_job = None;
         self.editor.finish();
@@ -2608,7 +2572,7 @@ impl App {
                     self.grid_note = Some(Err(e.to_string()));
                     self.editor.deselect();
                 }
-                if e.code == "OUTCOME_UNKNOWN" {
+                if may_commit_partially || e.code == "OUTCOME_UNKNOWN" {
                     self.invalidate_select();
                     self.reload();
                     self.refresh_selection();
@@ -2626,7 +2590,7 @@ impl App {
         };
         // This lookup replaces any one in flight.
         self.invalidate_select();
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = self.begin_select(rx);
         if let Some(job) = self.select_job.as_mut() {
@@ -2636,17 +2600,15 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-info".into())
             .spawn(move || {
-                let (info, details) = command::lookup(&cli, &store, &id, &cancel, &stats);
+                let _read = stats.select_reads.track();
+                let details = command::model_worker()
+                    .and_then(|worker| command::lookup(&worker, &store, &id, &cancel));
                 // An element the revision no longer holds clears the selection; any other
                 // failure keeps it selected without details, so the move form is emptied
                 // rather than left with the position from before the edit.
-                let reply = match info {
+                let reply = match &details {
                     Err(e) if e.code == "NOT_FOUND" => None,
-                    info => Some(Selected {
-                        id: id.clone(),
-                        info,
-                        details,
-                    }),
+                    _ => Some(Selected::from_details(id, details)),
                 };
                 let _ = tx.send(Ok(reply));
             });
@@ -2662,7 +2624,6 @@ impl App {
             // The automatic default evaluation is read-only background work (issue 526): it
             // holds no lane, so opening a store never makes the tools refuse.
             || self.colour_job.as_ref().is_some_and(|job| !job.auto)
-            || self.annotation.list_job.is_some()
             || self.annotation.commit_job.is_some()
             || self.weld.commit_job.is_some()
             || self.fit.commit_job.is_some()
@@ -2676,7 +2637,7 @@ impl App {
             || self.array.commit_job.is_some()
     }
 
-    /// Starts the committed property edit on a worker: the same `update-element` the CLI runs.
+    /// Starts the property write on the model worker.
     fn start_property_commit(&mut self) {
         if self.other_command_running() {
             self.props_note = Some(Err(
@@ -2687,41 +2648,42 @@ impl App {
         let Some(edit) = self.props.begin_commit(&self.source.store) else {
             return;
         };
-        self.spawn_property_job(move |cli, stats| {
-            command::commit_property(cli, &edit, stats).map(|_| "Properties updated.".into())
+        self.spawn_property_job(move |worker| {
+            command::commit_property(worker, edit).map(|_| "Properties updated.".into())
         });
     }
 
     fn spawn_property_job(
         &mut self,
-        run: impl FnOnce(&Path, &Stats) -> Result<String, ToolError> + Send + 'static,
+        run: impl FnOnce(&Path) -> Result<String, ToolError> + Send + 'static,
     ) {
-        self.spawn_property_job_with_outcome(move |cli, stats| {
-            run(cli, stats).map(PropertyOutcome::Note)
-        });
+        self.spawn_property_job_with_outcome(move |worker| run(worker).map(PropertyOutcome::Note));
     }
 
-    fn spawn_selection_move(&mut self, base: String, commands: Vec<Vec<String>>, note: String) {
+    fn spawn_selection_move(
+        &mut self,
+        base: String,
+        changes: Vec<beamcraft_commands::worker::PropertyChange>,
+        note: String,
+    ) {
         let store = self.source.store.clone();
-        self.spawn_property_job_with_outcome(move |cli, stats| {
-            command::commit_property_batch(cli, &store, &base, commands, stats)
+        self.spawn_property_job_with_outcome(move |worker| {
+            command::commit_property_batch(worker, &store, base, changes)
                 .map(|_| PropertyOutcome::SelectionMoved(note))
         });
     }
 
     fn spawn_property_job_with_outcome(
         &mut self,
-        run: impl FnOnce(&Path, &Stats) -> Result<PropertyOutcome, ToolError> + Send + 'static,
+        run: impl FnOnce(&Path) -> Result<PropertyOutcome, ToolError> + Send + 'static,
     ) {
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.props_job = Some(rx);
         self.props_note = None;
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-properties".into())
             .spawn(move || {
-                let _ = tx.send(run(&cli, &stats));
+                let _ = tx.send(command::model_worker().and_then(|worker| run(&worker)));
             });
         if spawned.is_err() {
             self.props_job = None;
@@ -2736,7 +2698,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the command thread ended without a result".into(),
             }),
         };
@@ -2789,23 +2751,21 @@ impl App {
 
     /// Reads the workspace status on a worker when the window can publish.
     fn refresh_status(&mut self) {
-        let Ok((published, workspace)) = self.publisher.target() else {
+        let Some(target) = self.publisher.operation_target() else {
             return;
         };
         if self.status_job.is_some() {
             self.status_queued = true;
             return;
         }
-        let (published, workspace) = (published.to_path_buf(), workspace.to_path_buf());
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-status".into())
             .spawn(move || {
-                let _ = tx.send(command::workspace_status(
-                    &cli, &published, &workspace, &stats,
-                ));
+                let _ = tx.send(
+                    command::model_worker()
+                        .and_then(|worker| command::workspace_status(&worker, target)),
+                );
             });
         if spawned.is_ok() {
             self.status_job = Some(rx);
@@ -2818,7 +2778,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "BACKEND_UNAVAILABLE".into(),
                 message: "the status thread ended without a result".into(),
             }),
         };
@@ -2829,7 +2789,7 @@ impl App {
         }
     }
 
-    /// Runs the confirmed `publish-workspace` on a worker.
+    /// Runs the confirmed publication on a worker.
     fn start_publish(&mut self) {
         if self.other_command_running() {
             self.publisher.cancel();
@@ -2838,22 +2798,22 @@ impl App {
             ));
             return;
         }
-        let Some(args) = self.publisher.confirm() else {
+        let Some(target) = self.publisher.confirm() else {
             return;
         };
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.publish_job = Some(rx);
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-publish".into())
             .spawn(move || {
-                let _ = tx.send(command::publish(&cli, &args, &stats));
+                let _ = tx.send(
+                    command::model_worker().and_then(|worker| command::publish(&worker, target)),
+                );
             });
         if spawned.is_err() {
             self.publish_job = None;
             self.publisher.finish(Err(ToolError::local(
-                "CLI_UNAVAILABLE",
+                "BACKEND_UNAVAILABLE",
                 "the publish thread could not be started",
             )));
         }
@@ -2865,7 +2825,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the publish thread ended without a result".into(),
             }),
         };
@@ -2903,7 +2863,7 @@ impl App {
                     .bolt
                     .groups
                     .iter()
-                    .find(|group| group.id == id)
+                    .find(|group| group.id == wanted)
                     .map(|group| group.name.clone())
                     .unwrap_or_default();
                 Some(("bolt group", name))
@@ -3374,8 +3334,8 @@ impl App {
                 match prepared {
                     Some(Ok((base, edits))) => {
                         let store = self.source.store.clone();
-                        self.spawn_property_job(move |cli, stats| {
-                            command::commit_properties(cli, &store, &base, edits, stats)
+                        self.spawn_property_job(move |worker| {
+                            command::commit_properties(worker, &store, base, edits)
                         });
                     }
                     Some(Err(error)) => self.props_note = Some(Err(error.to_string())),
@@ -3687,7 +3647,7 @@ impl App {
             return;
         }
         // Built-in synchronous overlays (`Catalogue` from element kinds and `Part classes` from
-        // the inspection's `steel:class` map) apply on the spot with no CLI round trip.
+        // the inspection's `steel:class` map) apply directly from the snapshot.
         let instant = name == crate::colour_sets::CATALOGUE_SET_NAME
             || (name == crate::colour_sets::CLASS_SET_NAME
                 && !self.source.read_only()
@@ -3732,17 +3692,23 @@ impl App {
         let Some(set) = self.colour_sets.find(name).cloned() else {
             return;
         };
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let stats = Arc::clone(&self.stats);
+        let store = self.source.store.clone();
+        let manifest = self
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.snapshot.pin().revision());
+        let cancel = Cancellation::default();
+        let flag = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-colour".into())
             .spawn(move || {
-                let _ = tx.send(crate::colour_sets::evaluate(
-                    &cli, &store, &set, &flag, &stats,
-                ));
+                let result = command::model_worker()
+                    .and_then(|worker| {
+                        crate::colour_sets::evaluate(&worker, &store, &set, manifest, &flag)
+                    })
+                    .map_err(|error| format!("{}: {}", error.code, error.message));
+                let _ = tx.send(result);
             });
         match spawned {
             Ok(_) => {
@@ -3797,7 +3763,7 @@ impl App {
     /// catalogue default does not return while this window shows this model.
     fn clear_colour(&mut self) {
         if let Some(job) = &self.colour_job {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel.cancel();
         }
         self.colour_job = None;
         self.colour = None;
@@ -4017,15 +3983,15 @@ impl App {
         self.beam.reset();
         self.ghost_end = None;
         self.clear_ghost();
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.job = Some(rx);
         self.tool_note = None;
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-command".into())
             .spawn(move || {
-                let _ = tx.send(command::commit(&cli, &prepared, &stats));
+                let result =
+                    command::model_worker().and_then(|worker| command::commit(&worker, prepared));
+                let _ = tx.send(result);
             });
         if spawned.is_err() {
             self.job = None;
@@ -4040,7 +4006,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the command thread ended without a result".into(),
             }),
         };
@@ -4153,6 +4119,7 @@ impl App {
             last_commit_ok: self.last_commit_ok,
             selects_finished: self.selects_finished,
             select_busy: self.select_job.is_some(),
+            active_select_reads: self.stats.select_reads.get(),
             target: self
                 .views
                 .active_pane()
@@ -4689,18 +4656,11 @@ impl eframe::App for App {
             self.numbering_preview_window(&ctx);
             self.show_profile_catalog(&ctx);
             self.publish_dialog(&ctx);
-            self.sheet_editor.window(
-                &ctx,
-                &self.source.cli,
-                self.source.actor.as_deref(),
-                &self.stats,
-            );
+            self.sheet_editor.window(&ctx, self.source.actor.as_deref());
             self.drawing_manager.window(
                 &ctx,
-                &self.source.cli,
                 Some(self.source.store.as_path()),
                 self.source.actor.as_deref(),
-                &self.stats,
             );
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -4817,7 +4777,6 @@ pub(crate) mod tests {
     use eframe::egui_wgpu;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
     /// The workspace's `beamcraft` CLI binary, found beside the running test binary through
     /// any cargo build layout: cargo ≤1.99 hardlinks tests into `target/debug/deps`, so two
@@ -4875,7 +4834,6 @@ pub(crate) mod tests {
         let source = Source {
             store: missing.clone(),
             ifc_source: None,
-            cli: missing,
             workspace: None,
             published: None,
             samples: None,
@@ -4927,7 +4885,6 @@ pub(crate) mod tests {
         let source = Source {
             store: file.clone(),
             ifc_source: Some(file),
-            cli: scratch.join("no-cli"),
             workspace: None,
             published: None,
             samples: None,
@@ -5121,7 +5078,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let chosen = scratch.join("web-plates.ifc");
         std::fs::write(&chosen, chosen_bytes.as_bytes()).unwrap();
-        let Some(mut app) = headless_source_at(&fixture, &cli) else {
+        let Some(mut app) = headless_source_at(&fixture) else {
             let _ = std::fs::remove_dir_all(&scratch);
             return;
         };
@@ -5133,7 +5090,6 @@ pub(crate) mod tests {
         let state = app.render_state().clone();
         let mut shell = crate::shell::Shell::new(
             &eframe::CreationContext::_new_kittest(ctx.clone()),
-            cli.clone(),
             app.source.config_dir.clone(),
             None,
             Arc::new(crate::stats::Stats::default()),
@@ -5320,7 +5276,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn applying_a_set_without_a_cli_reports_and_colours_nothing() {
+    fn applying_a_set_to_an_unusable_store_reports_and_colours_nothing() {
         let Some(mut app) = headless() else { return };
         app.apply_colour(crate::colour_sets::CLASS_SET_NAME);
         assert!(app.colour_job.is_some());
@@ -5331,7 +5287,10 @@ pub(crate) mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(app.colour_job.is_none(), "the missing CLI answers quickly");
+        assert!(
+            app.colour_job.is_none(),
+            "the unusable store is reported promptly"
+        );
         assert!(app.colour.is_none());
         assert!(matches!(app.colour_note, Some(Err(_))));
     }
@@ -5377,7 +5336,7 @@ pub(crate) mod tests {
             super::ColourJob {
                 set: crate::colour_sets::CATALOGUE_SET_NAME.into(),
                 rx,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: beamcraft_host::control::Cancellation::default(),
                 auto,
             }
         };
@@ -6176,7 +6135,6 @@ pub(crate) mod tests {
             .join("multi-part-properties-test");
         std::fs::create_dir_all(&store).unwrap();
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         app.text = true;
         let run = |args: &[&str]| {
             let output = std::process::Command::new(&cli)
@@ -6232,7 +6190,7 @@ pub(crate) mod tests {
             ]);
         }
         let details =
-            |id| element_details(&cli, &store, id, &crate::stats::Stats::default()).unwrap();
+            |id| element_details(&crate::command::model_worker().unwrap(), &store, id).unwrap();
         let before = details(columns[0].0).revision;
         app.reload();
         let ctx = egui::Context::default();
@@ -6637,7 +6595,6 @@ pub(crate) mod tests {
         app.open_request = Some("/m/Model B".into());
         let source = app.take_open_request().unwrap();
         assert_eq!(source.store, std::path::PathBuf::from("/m/Model B"));
-        assert_eq!(source.cli, app.source.cli);
         assert_eq!(source.workspace, None);
         assert_eq!(source.published, None);
         assert_eq!(source.samples, Some(4));
@@ -6738,7 +6695,6 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&root).unwrap();
         app.source.store = root.join("model");
         std::fs::create_dir_all(&app.source.store).unwrap();
-        app.source.cli = cli.clone();
         app.loaded = None; // The first plate must work in an entirely empty model.
         let ray = |x, y| crate::edit::Ray {
             origin: [x, y, 5000.0],
@@ -6845,13 +6801,9 @@ pub(crate) mod tests {
             .unwrap()
             .string()
             .unwrap();
-        let mut details = crate::command::element_details(
-            &cli,
-            &app.source.store,
-            member_id,
-            &crate::stats::Stats::default(),
-        )
-        .unwrap();
+        let worker = super::command::model_worker().unwrap();
+        let mut details =
+            crate::command::element_details(&worker, &app.source.store, member_id).unwrap();
         details.quantities.stored_volume_freshness = Some("stale".into());
         let stamp = details.revision.clone();
         app.props.load(member_id, Ok(details));
@@ -7024,13 +6976,8 @@ pub(crate) mod tests {
             "019a0000-0000-7000-8000-000000005009",
         ]);
         app.source.store = workspace.clone();
-        app.source.cli = cli.clone();
         app.source.workspace = Some(workspace.clone());
-        let snapshot = Arc::new(
-            crate::source::load_with_grids(&cli, &workspace, &app.stats)
-                .unwrap()
-                .0,
-        );
+        let snapshot = Arc::new(crate::source::load_with_grids(&workspace).unwrap().0);
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -7206,8 +7153,7 @@ pub(crate) mod tests {
             "20000,20000,0",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
-        let snapshot = Arc::new(crate::source::load(&cli, &store, &app.stats).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -7344,7 +7290,6 @@ pub(crate) mod tests {
             "model",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         // A user colour-sets file of their own would suppress the automatic default by
         // design; the test's config directory is empty.
         let config = root.join("config");
@@ -7470,7 +7415,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_weld_ribbon_button_picks_two_parts_and_commits_the_cli_weld_command() {
+    fn the_weld_ribbon_button_picks_two_parts_and_commits_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7490,7 +7435,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         // The plates the weld connects, made by hand in both stores so the tool's result and
         // the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
@@ -7544,8 +7488,7 @@ pub(crate) mod tests {
             plate(&hand, "2000", "Plate B", "3000"),
         );
         // The window shows the accepted revision, as a reload delivers it.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -7748,7 +7691,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bolt_ribbon_button_picks_parts_and_points_and_commits_the_cli_bolt_command() {
+    fn the_bolt_ribbon_creates_and_previews_a_group_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7768,7 +7711,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         // The two stacked plates the group connects, made by hand in both stores so the tool's
         // result and the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
@@ -7826,8 +7768,7 @@ pub(crate) mod tests {
             plate(&hand, "019a7bf0-0000-7000-8000-00000071b102", "10"),
         );
         // The window shows the accepted revision, as a reload delivers it.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -8186,7 +8127,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bolt_bench_loads_a_placed_group_and_updates_it_through_the_cli() {
+    fn the_bolt_bench_loads_and_updates_a_group_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -8207,7 +8148,6 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let run = |store: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new(&cli)
                 .args(args)
@@ -8321,8 +8261,7 @@ pub(crate) mod tests {
                 .to_owned()
         };
         // The bench's opening listing carries the placed group, as a reload delivers the model.
-        let snapshot =
-            Arc::new(crate::source::load(&cli, &store, &crate::stats::Stats::default()).unwrap());
+        let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)
@@ -8534,7 +8473,7 @@ pub(crate) mod tests {
         // The update cleared the picks; reload the group from the refreshed listing so the
         // form is complete again, then ask for a repin with no library named.
         let listed = app.bolt.groups.first().cloned().unwrap();
-        let target = listed.id.clone();
+        let target = listed.id.to_string();
         app.bolt.load_group(&listed);
         assert_eq!(app.bolt.edit_target.as_deref(), Some(target.as_str()));
         app.bolt.repin = true;
@@ -8588,7 +8527,6 @@ pub(crate) mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        app.source.cli = cli;
         app.source.store = root.clone();
         app.loaded = None;
         app.set_bench(super::workbench::Bench::Plate);
@@ -8703,7 +8641,7 @@ pub(crate) mod tests {
             app.tool_note
         );
         assert!(app.tools.plane.is_none());
-        let output = std::process::Command::new(&app.source.cli)
+        let output = std::process::Command::new(&cli)
             .args(["inspect-elements", "--store", root.to_str().unwrap()])
             .output()
             .unwrap();
@@ -8723,7 +8661,7 @@ pub(crate) mod tests {
                 .unwrap(),
             1_500_000.
         );
-        let profile = std::process::Command::new(&app.source.cli)
+        let profile = std::process::Command::new(&cli)
             .args([
                 "define-profile",
                 "--store",
@@ -8782,7 +8720,7 @@ pub(crate) mod tests {
             "{:?}",
             app.tool_note
         );
-        let output = std::process::Command::new(&app.source.cli)
+        let output = std::process::Command::new(&cli)
             .args(["inspect-elements", "--store", root.to_str().unwrap()])
             .output()
             .unwrap();
@@ -8874,15 +8812,8 @@ pub(crate) mod tests {
                 .unwrap(),
         )
         .unwrap();
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reload = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reload = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reload);
         app.set_bench(super::workbench::Bench::Plate);
         for kind in SnapKind::ALL {
@@ -9049,15 +8980,8 @@ pub(crate) mod tests {
                 "350",
             ],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reload = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reload = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         assert!(
             reload
                 .grids
@@ -9257,7 +9181,6 @@ pub(crate) mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
         app.loaded = None;
         let ctx = egui::Context::default();
@@ -10213,10 +10136,10 @@ pub(crate) mod tests {
         let Some(mut app) = headless() else { return };
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = app.begin_select(rx);
-        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!cancel.is_cancelled());
         // What Esc, an accepted edit and a newer lookup do.
         app.invalidate_select();
-        assert!(cancel.load(Ordering::Relaxed), "its CLI process is stopped");
+        assert!(cancel.is_cancelled(), "its worker process is stopped");
         assert!(app.select_job.is_none());
     }
 
@@ -10476,21 +10399,12 @@ pub(crate) mod tests {
     fn a_source_window_run_on_a_real_file_picks_a_body_and_names_it_from_the_reader() {
         use std::path::Path;
         use std::time::{Duration, Instant};
-        // The full path a user's click takes, with the real file and the real CLI processes:
-        // the refresh exports the display bundle (`export-view --source`), reads the body
-        // facts (`ifc-shapes`), keys them by the display ids, the click picks through the
-        // bounds the snapshot carries, and the panel names the body from the file itself.
-        let cli = workspace_cli();
-        assert!(
-            cli.is_file(),
-            "build beamcraft-cli before native modelling tests"
-        );
+        // The window reads the display snapshot and body facts from the same IFC inspection.
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ifc/plate-hole.ifc");
-        let Some(mut app) = headless_source_at(&fixture, &cli) else {
+        let Some(mut app) = headless_source_at(&fixture) else {
             return;
         };
-        // The refresh of a real file: both CLI processes, the pin check between them.
         let settled = {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
@@ -10580,7 +10494,7 @@ pub(crate) mod tests {
     /// A window on the received IFC file `file`, refreshes driven by the real `cli`, on a
     /// scratch configuration. `None` on a machine without a usable GPU adapter, like
     /// [`headless`].
-    fn headless_source_at(file: &Path, cli: &Path) -> Option<App> {
+    fn headless_source_at(file: &Path) -> Option<App> {
         let gpu = match pollster::block_on(Gpu::headless()) {
             Ok(gpu) => gpu,
             Err(Error::NoAdapter) => {
@@ -10612,7 +10526,6 @@ pub(crate) mod tests {
         let source = Source {
             store: file.to_path_buf(),
             ifc_source: Some(file.to_path_buf()),
-            cli: cli.to_path_buf(),
             workspace: None,
             published: None,
             samples: None,
@@ -12484,7 +12397,6 @@ pub(crate) mod tests {
             Source {
                 store: missing.clone(),
                 ifc_source: None,
-                cli: missing,
                 workspace: None,
                 published: None,
                 samples: None,
@@ -13560,15 +13472,8 @@ mod navigation_tests {
             "attach-to-assembly",
             &["--id", plate_id, "--assembly-id", assembly],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let plate = {
             let loaded = app.loaded.as_ref().unwrap();
@@ -13731,15 +13636,8 @@ mod navigation_tests {
                 "true",
             ],
         );
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let book = crate::views::load(&root).unwrap();
         app.views.baseline = book.clone();
@@ -13891,15 +13789,8 @@ mod navigation_tests {
             args.extend_from_slice(plane);
             run("save-view", &args);
         }
-        app.source.cli = cli.clone();
         app.source.store = root.clone();
-        let reloaded = crate::source::reload(
-            &cli,
-            &root,
-            &crate::source::Known::default(),
-            None,
-            &app.stats,
-        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
         deliver(&mut app, reloaded);
         let book = crate::views::load(&root).unwrap();
         app.views.baseline = book.clone();
@@ -14123,60 +14014,6 @@ mod navigation_tests {
     }
 
     #[test]
-    fn deleting_assembly_parts_dissolves_two_part_or_reassigns_main_of_three_part() {
-        let Some(mut app) = headless() else { return };
-        let target = crate::edit::Target {
-            store: &app.source.store,
-            workspace: None,
-        };
-        app.assembly.list = vec![
-            super::assembly_panel::AssemblyRow {
-                id: "asm-2".into(),
-                name: "Two".into(),
-                parent: None,
-                main: Some("p1".into()),
-                parts: vec!["p1".into(), "p2".into()],
-            },
-            super::assembly_panel::AssemblyRow {
-                id: "asm-3".into(),
-                name: "Three".into(),
-                parent: None,
-                main: Some("q1".into()),
-                parts: vec!["q1".into(), "q2".into(), "q3".into()],
-            },
-        ];
-
-        // 2-part assembly: deleting either part dissolves the assembly first.
-        let cmds_two = app.build_delete_commands(&["p1".into()], target);
-        assert_eq!(cmds_two.len(), 2);
-        assert_eq!(cmds_two[0][0], "explode-assembly");
-        assert_eq!(cmds_two[0][4], "asm-2");
-        assert_eq!(cmds_two[1][0], "delete-element");
-        assert_eq!(cmds_two[1][4], "p1");
-
-        // 3-part assembly: deleting main part reassigns main part to q2, then deletes q1.
-        let cmds_three_main = app.build_delete_commands(&["q1".into()], target);
-        assert_eq!(cmds_three_main.len(), 2);
-        assert_eq!(cmds_three_main[0][0], "set-main-part");
-        assert!(cmds_three_main[0].contains(&"q2".to_owned()));
-        assert_eq!(cmds_three_main[1][0], "delete-element");
-        assert_eq!(cmds_three_main[1][4], "q1");
-
-        // 3-part assembly: deleting secondary part keeps the assembly and main part.
-        let cmds_three_sec = app.build_delete_commands(&["q3".into()], target);
-        assert_eq!(cmds_three_sec.len(), 1);
-        assert_eq!(cmds_three_sec[0][0], "delete-element");
-        assert_eq!(cmds_three_sec[0][4], "q3");
-
-        // Whole-assembly deletion (e.g. from Assemblies selection mode): explodes then deletes all.
-        let cmds_whole =
-            app.build_delete_commands(&["q1".into(), "q2".into(), "q3".into()], target);
-        assert_eq!(cmds_whole[0][0], "explode-assembly");
-        assert_eq!(cmds_whole[0][4], "asm-3");
-        assert_eq!(cmds_whole.len(), 4);
-    }
-
-    #[test]
     fn ctrl_reference_anchors_offset_creation_without_placing_first() {
         let Some(mut app) = headless() else { return };
         app.set_bench(super::workbench::Bench::Column);
@@ -14207,8 +14044,7 @@ mod navigation_tests {
         let store = app.source.config_dir.clone().unwrap().join("column-point");
         std::fs::create_dir(&store).unwrap();
         app.source.store = store.clone();
-        app.source.cli = crate::app::tests::workspace_cli();
-        let cli = app.source.cli.clone();
+        let cli = crate::app::tests::workspace_cli();
         let run = |args: &[&str]| {
             let out = std::process::Command::new(&cli)
                 .args(args)
@@ -14515,53 +14351,29 @@ mod navigation_tests {
 
     #[test]
     fn profile_catalogue_defines_reads_metadata_and_selects_profile() {
-        let Some(mut app) = headless() else { return };
-        let cli = super::tests::workspace_cli();
-        if !cli.is_file() {
-            return;
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("bc-profcat-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let mut app = headless().expect("a graphics adapter is required");
+        let root = app.source.config_dir.clone().unwrap();
         let store = root.join("model");
-        let run = |args: &[String]| {
-            let output = std::process::Command::new(&cli)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            output.stdout
-        };
-        run(&[
-            "create-project".into(),
-            "--parent".into(),
-            root.to_str().unwrap().into(),
-            "--name".into(),
-            "model".into(),
-        ]);
-
-        let args = super::profile_catalog::build_define_profile_args(
-            &store,
-            super::profile_catalog::CreatorFamily::IShape,
-            &super::profile_catalog::CreatorFamily::IShape.defaults(),
-        )
-        .unwrap();
-        let defined_out = run(&args);
-        let digest = super::profile_catalog::parse_defined_digest(&defined_out).unwrap();
-
-        let defs_out = run(&[
-            "definitions".into(),
-            "--store".into(),
-            store.to_str().unwrap().into(),
-        ]);
-        let defs = crate::tools::parse_definitions(Some(0), &defs_out).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        app.source.store = store;
+        app.reload_job = None;
+        app.start_define_profile();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while (app.profile_catalog.running() || app.reload_job.is_some())
+            && std::time::Instant::now() < deadline
+        {
+            app.poll_profile_catalog();
+            app.poll_reload();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.profile_catalog.running() && app.reload_job.is_none());
+        let digest = app
+            .tools
+            .member
+            .profile
+            .clone()
+            .expect("the profile should be selected");
+        let defs = &app.tools.definitions;
         let meta = defs
             .profile_meta
             .get(&digest)
@@ -14575,7 +14387,6 @@ mod navigation_tests {
                 .any(|(k, v)| k == "h" && (*v - 300.0).abs() < 1e-6)
         );
 
-        app.tools.apply_definitions(Ok(defs));
         app.open_profile_catalog(super::profile_catalog::ProfileTarget::MemberTool);
         assert!(app.profile_catalog.open);
         app.apply_profile_selection(digest.clone());

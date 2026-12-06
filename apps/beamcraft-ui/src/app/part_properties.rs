@@ -6,20 +6,19 @@
 use super::{App, choice_combo, class_field_with_hint, level_choice_label, profile_row};
 use crate::props::{Details, Form, MIXED_VALUE, MultiProperties};
 use crate::tools::{Definitions, MAX_TEXT};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use beamcraft_host::control::Cancellation;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) struct Read {
     ids: Vec<String>,
-    cancel: Arc<AtomicBool>,
+    cancel: Cancellation,
     pending: Option<Receiver<Result<MultiProperties, String>>>,
     pub(super) loaded: Option<Result<MultiProperties, String>>,
 }
 
 impl Drop for Read {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.cancel();
     }
 }
 
@@ -65,10 +64,10 @@ impl App {
             }
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Cancellation::default();
         let mut read = Read {
             ids: ids.clone(),
-            cancel: Arc::clone(&cancel),
+            cancel: cancel.clone(),
             pending: None,
             loaded: None,
         };
@@ -76,20 +75,22 @@ impl App {
             read.loaded = Some(Err("Select up to 100 parts to edit together.".into()));
         } else {
             let (tx, rx) = std::sync::mpsc::channel();
-            let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
-            let stats = Arc::clone(&self.stats);
+            let store = self.source.store.clone();
             let worker = std::thread::Builder::new()
                 .name("beamcraft-properties-read".into())
                 .spawn(move || {
-                    let details = ids
-                        .iter()
-                        .map(|id| {
-                            crate::command::lookup(&cli, &store, id, &cancel, &stats)
-                                .1
-                                .map_err(|e| e.to_string())
+                    let result = crate::command::model_worker()
+                        .map_err(|e| e.to_string())
+                        .and_then(|worker| {
+                            ids.iter()
+                                .map(|id| {
+                                    crate::command::lookup(&worker, &store, id, &cancel)
+                                        .map_err(|e| e.to_string())
+                                })
+                                .collect::<Result<Vec<_>, _>>()
                         })
-                        .collect::<Result<Vec<_>, _>>();
-                    let _ = tx.send(details.and_then(MultiProperties::new));
+                        .and_then(MultiProperties::new);
+                    let _ = tx.send(result);
                 });
             if worker.is_ok() {
                 read.pending = Some(rx);

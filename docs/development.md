@@ -168,7 +168,7 @@ cargo test --workspace --locked \
 For an optimized local build of both applications:
 
 ```sh
-cargo build --release --locked -p beamcraft-cli -p beamcraft-ui
+cargo build --release --locked -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 ```
 
 The `release` profile keeps workspace code at optimization level 3, uses 16 codegen units and
@@ -225,7 +225,7 @@ removed:
 
 ```sh
 cargo install sccache --locked
-RUSTC_WRAPPER=sccache cargo build --release --locked -p beamcraft-cli -p beamcraft-ui
+RUSTC_WRAPPER=sccache cargo build --release --locked -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 sccache --show-stats
 ```
 
@@ -359,12 +359,14 @@ packages and attaches them to a GitHub release:
 | Linux | `x86_64-unknown-linux-gnu` | the same layout as a `tar.gz` |
 | macOS | `aarch64-apple-darwin` | `BeamCraft.app` in a `tar.gz`, ad-hoc signed; Gatekeeper warns on a fresh download |
 
-Every package holds `beamcraft`, `beamcraft-ui`, the Inter font with its
-OFL-1.1 licence (in the .app under `Contents/Resources/`) and the project documents.
+Every package holds `beamcraft`, `beamcraft-ui`, `beamcraft-usd-worker`, the Inter font
+with its OFL-1.1 licence (in the .app under `Contents/Resources/`) and the project documents.
+The Linux desktop installer requires the UI and model worker. It installs the CLI when the
+extracted directory includes it.
 Build the package executables and package them:
 
 ```sh
-cargo build --profile dist --locked --target <triple> -p beamcraft-cli -p beamcraft-ui
+cargo build --profile dist --locked --target <triple> -p beamcraft-cli -p beamcraft-ui -p beamcraft-usd-worker
 bash packaging/package.sh <triple> <win|linux|macos> <tag>
 ```
 

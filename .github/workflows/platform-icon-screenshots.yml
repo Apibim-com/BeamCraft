@@ -7,7 +7,9 @@ on:
     paths:
       - '.github/workflows/platform-icon-screenshots.yml'
       - 'apps/beamcraft-ui/**'
+      - 'apps/beamcraft-usd-worker/**'
       - 'assets/icons/**'
+      - 'packaging/install-linux.sh'
 
 permissions:
   contents: read
@@ -36,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick ubuntu-session gnome-shell gnome-shell-extension-ubuntu-dock dbus-x11 xdotool x11-utils libgtk-3-bin desktop-file-utils libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
       - name: Build application
-        run: cargo build --locked -p beamcraft-cli -p beamcraft-ui
+        run: cargo build --locked -p beamcraft-ui -p beamcraft-usd-worker
       - name: Capture Linux window
         if: runner.os == 'Linux'
         shell: bash
@@ -48,7 +50,7 @@ jobs:
             export VK_ICD_FILENAMES="$driver"
           done
           mkdir -p screenshot-app
-          cp target/debug/beamcraft target/debug/beamcraft-ui screenshot-app/
+          cp target/debug/beamcraft-ui target/debug/beamcraft-usd-worker screenshot-app/
           cp -R assets environments screenshot-app/
           cp packaging/install-linux.sh screenshot-app/
           bash screenshot-app/install-linux.sh

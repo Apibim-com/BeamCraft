@@ -17,7 +17,7 @@
 use beamcraft_engine::synthetic::plate_scene;
 use beamcraft_engine::view_clipping::{ClipPlane, Clipping, WorkArea};
 use beamcraft_engine::{Limits, RenderMode, Representation, ViewPin, ViewSnapshot};
-use beamcraft_model::digest::Sha256;
+use beamcraft_model::digest::{ContentDigest, Sha256};
 use beamcraft_ui::camera::{Camera, View};
 use beamcraft_ui::colour_sets::WHITE;
 use beamcraft_ui::cut_plane::ClipGpu;
@@ -25,7 +25,7 @@ use beamcraft_ui::render::{DARK_BACKGROUND, Gpu, Renderer, Uploaded, wait};
 use beamcraft_ui::scene::{Scene, SelectedDraw, instance_bytes};
 use beamcraft_ui::stats::Stats;
 use beamcraft_ui::tools::{ToolKind, Tools};
-use beamcraft_ui::{Error, command, source};
+use beamcraft_ui::{Error, command};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -358,8 +358,7 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
             "0,2000,0",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root, &stats).unwrap();
+    let snapshot = support::load_store(&root).unwrap();
     // The viewport sees the engine's snapshot of the head: the same token inspect-elements reports.
     let inspect = run(&cli, &["inspect-elements", "--store", store]);
     assert!(inspect.contains(snapshot.token().as_str()));
@@ -379,7 +378,7 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
     // A store without a revision is the typed empty state, not a failure.
     let empty = root.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    match source::load(&cli, &empty, &stats) {
+    match support::load_store(&empty) {
         Err(Error::NoRevision) => (),
         other => panic!("expected the empty-store state, got {other:?}"),
     }
@@ -393,7 +392,14 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
 
 #[test]
 fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
-    let Some(cli) = cli() else { return };
+    use beamcraft_commands::worker::{
+        EditReference, ReferenceEdit, ReferencePosition, ReferenceUnits, edit_reference_at,
+        references_at, store_view_at,
+    };
+    use beamcraft_host::control::{Cancellation, Control};
+    use beamcraft_model::reference::UpAxis;
+
+    let ui = Path::new(env!("CARGO_BIN_EXE_beamcraft-ui"));
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("v03-tests")
         .join(format!("reference-{}", crate::support::boot_nonce()));
@@ -404,23 +410,46 @@ fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
     // Contributor-original synthetic source, MPL-2.0; no third-party model.
     let bytes = b"#usda 1.0\n(defaultPrim = \"Box\"\nmetersPerUnit = 0.001\nupAxis = \"Z\")\ndef Cube \"Box\" { double size = 2000 }\n";
     std::fs::write(&file, bytes).unwrap();
-    let id = "019a7bf0-0000-7000-8000-000000000137";
-    run(
-        &cli,
-        &[
-            "attach-reference",
-            "--store",
-            store.to_str().unwrap(),
-            "--source",
-            file.to_str().unwrap(),
-            "--new-id",
-            id,
-            "--translation",
-            "5000,1000,2000",
-        ],
+    let installed = crate::support::worker_for(ui);
+    let worker = root.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &worker).unwrap();
+    assert!(
+        !root
+            .join(format!("beamcraft{}", std::env::consts::EXE_SUFFIX))
+            .exists()
     );
-    let snapshot = source::load(&cli, &store, &Stats::default()).unwrap();
-    let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+    let control = || Control::new(None, Cancellation::default()).unwrap();
+    let edit = |edit| {
+        edit_reference_at(
+            &worker,
+            EditReference {
+                store: store.clone(),
+                actor: None,
+                edit,
+            },
+            &control(),
+        )
+        .unwrap()
+    };
+    let list = || references_at(&worker, store.clone(), &control()).unwrap();
+    let snapshot = || {
+        let read =
+            store_view_at(&worker, store.to_str().unwrap(), false, Some(&control())).unwrap();
+        ViewSnapshot::from_bundle(&read.bundle, &Limits::default()).unwrap()
+    };
+    let position = |translation_mm| ReferencePosition {
+        translation_mm,
+        rotation_deg: 0.0,
+    };
+    let id = edit(ReferenceEdit::Attach {
+        source: file.to_str().unwrap().to_owned(),
+        name: None,
+        position: position([5000.0, 1000.0, 2000.0]),
+    })
+    .id;
+    assert_eq!(list().first().unwrap().id, id);
+    let initial = snapshot();
+    let scene = Scene::from_snapshot(&initial, Representation::Full).unwrap();
     assert_eq!(
         scene.elements, 1,
         "a reference-only store is not an empty viewport"
@@ -446,31 +475,40 @@ fn an_attached_reference_is_uploaded_and_renders_visible_pixels() {
     .unwrap();
     assert_eq!(scene.meshes[0].instances[..48], identity_instance[..48]);
     assert_eq!(
-        Scene::from_snapshot(&snapshot, Representation::Simplified).unwrap(),
+        Scene::from_snapshot(&initial, Representation::Simplified).unwrap(),
         scene,
         "both display representations include the reference",
     );
-    run(
-        &cli,
-        &[
-            "move-reference",
-            "--store",
-            store.to_str().unwrap(),
-            "--id",
-            id,
-            "--translation",
-            "9000,2000,3000",
-        ],
-    );
-    let moved = source::load(&cli, &store, &Stats::default()).unwrap();
-    assert_ne!(snapshot.token(), moved.token());
+    edit(ReferenceEdit::Move {
+        id,
+        position: position([9000.0, 2000.0, 3000.0]),
+    });
+    let moved = snapshot();
+    assert_ne!(initial.token(), moved.token());
     assert_eq!(
-        snapshot.meshes(),
+        initial.meshes(),
         moved.meshes(),
         "a move reuses the foreign mesh"
     );
     let moved = Scene::from_snapshot(&moved, Representation::Full).unwrap();
     assert_eq!(moved.origin_mm, [9000.0, 2000.0, 3000.0]);
+    edit(ReferenceEdit::Units {
+        id,
+        units: Some(ReferenceUnits {
+            meters_per_unit: 0.002,
+            up_axis: UpAxis::Z,
+        }),
+    });
+    assert_eq!(
+        list().first().unwrap().units_status,
+        "corrected_differs_from_declared"
+    );
+    edit(ReferenceEdit::Units { id, units: None });
+    assert_eq!(list().first().unwrap().units_status, "matches_project");
+    assert_eq!(
+        Scene::from_snapshot(&snapshot(), Representation::Full).unwrap(),
+        moved
+    );
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&root);
     let gpu = gpu();
@@ -529,11 +567,10 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v03-tests-oriented");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let stats = Stats::default();
     // Both stores go through the same path the Commit button runs: form -> preview -> commit.
     let member_of = |store: &Path, roll: &str| {
         let mut tools = Tools::default();
-        let definitions = command::definitions(&cli, store, &stats).unwrap();
+        let definitions = support::definitions(store).unwrap();
         tools.apply_definitions(Ok(definitions));
         let digest = tools.definitions.profiles[0].digest.clone();
         assert!(tools.definitions.profiles[0].rect_mm.is_some());
@@ -566,27 +603,31 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     };
 
     let rolled_store = store_of("rolled");
-    // The form is in degrees and the command in radians.
+    // The form is in degrees and the model input in radians.
     let (mut tools, staged) = member_of(&rolled_store, "30");
-    assert!(
-        staged.args.windows(2).any(|w| w[0] == "--roll"
-            && w[1]
-                .parse::<f64>()
-                .is_ok_and(|rad| (rad - 30f64.to_radians()).abs() < 1e-12)),
-        "{staged:?}"
-    );
-    let created =
-        command::commit(&cli, &tools.begin_commit(&rolled_store).unwrap(), &stats).unwrap();
+    let beamcraft_commands::part_creation::Shape::Member(member) = staged.request.shape else {
+        panic!("expected a member");
+    };
+    assert_eq!(member.roll_rad, Some(30f64.to_radians()));
+    let created = command::commit(
+        &crate::support::worker_for(&cli),
+        tools.begin_commit(&rolled_store).unwrap(),
+    )
+    .unwrap();
     assert!(!created.replayed);
 
     let plain_store = store_of("plain");
     let (mut tools, _) = member_of(&plain_store, "");
-    command::commit(&cli, &tools.begin_commit(&plain_store).unwrap(), &stats).unwrap();
+    command::commit(
+        &crate::support::worker_for(&cli),
+        tools.begin_commit(&plain_store).unwrap(),
+    )
+    .unwrap();
 
     // The unrolled section frame, by hand: width 200 along X_m = +Y, height 300 along
     // Y_m = (-1,0,1)/sqrt(2), so the box reaches 100 in Y and 150/sqrt(2) outside the axis.
     let plain = Scene::from_snapshot(
-        &source::load(&cli, &plain_store, &stats).unwrap(),
+        &support::load_store(&plain_store).unwrap(),
         Representation::Full,
     )
     .unwrap();
@@ -604,7 +645,7 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
 
     let gpu = gpu();
     let rolled = Scene::from_snapshot(
-        &source::load(&cli, &rolled_store, &stats).unwrap(),
+        &support::load_store(&rolled_store).unwrap(),
         Representation::Full,
     )
     .unwrap();
@@ -715,7 +756,7 @@ fn a_bolt_group_shows_its_fasteners_in_the_viewport() {
             "150",
         ],
     );
-    let snapshot = source::load(&cli, &root.join("store"), &Stats::default()).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     // Two plates share one mesh; the group adds its merged fastener mesh.
     assert_eq!(scene.elements, 3);
@@ -868,8 +909,7 @@ fn a_din_bolt_group_on_the_knee_brace_joint_shows_the_full_stack_in_the_viewport
             "none",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root.join("store"), &stats).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     assert_eq!(scene.elements, 3);
     // The merged stack of both fasteners, by hand from the library definition (head across
@@ -1024,19 +1064,33 @@ fn the_default_catalogue_set_colours_the_element_classes_in_the_viewport() {
             "none",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root.join("store"), &stats).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     assert_eq!(snapshot.len(), 3, "the member, the plate and the group");
     // The window's own evaluation path: the built-in catalogue set against the store head.
     let set = beamcraft_ui::colour_sets::Sets::default()
         .find(beamcraft_ui::colour_sets::CATALOGUE_SET_NAME)
         .unwrap()
         .clone();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let overlay =
-        beamcraft_ui::colour_sets::evaluate(&cli, &root.join("store"), &set, &cancel, &stats)
-            .unwrap();
+    let cancel = beamcraft_host::control::Cancellation::default();
+    let worker = super::support::worker_for(&cli);
+    let overlay = beamcraft_ui::colour_sets::evaluate(
+        &worker,
+        &root.join("store"),
+        &set,
+        Some(snapshot.pin().revision()),
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(overlay.len(), 3, "every element takes its class colour");
+    let stale = beamcraft_ui::colour_sets::evaluate(
+        &worker,
+        &root.join("store"),
+        &set,
+        Some(ContentDigest::from_bytes([0; 32])),
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, "STALE_WORKSPACE");
     let gpu = gpu();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     // Large enough that the bolt group covers pixels on a software rasteriser too.

@@ -8,6 +8,9 @@
 //! A moved head, a budget overrun or any refusal fails the batch whole; nothing partial is
 //! ever published (`F04`).
 
+mod lifecycle;
+pub use lifecycle::{BatchSession, OpenedBatch};
+
 use session::Refusal;
 use session::draft::{self, Draft, DraftCommand};
 use session::pipeline::{ROOT_LAYER, digest_of, host_uuid};

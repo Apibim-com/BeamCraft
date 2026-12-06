@@ -5,9 +5,14 @@
 
 use super::contour_grips::CornerForm;
 use super::{App, TwoPoint, contour_grips::project, workbench::Bench};
-use crate::edit::{AxisEnd, ContourEdit, EditKind, PlateContour};
+use crate::edit::{AxisEnd, EditKind, PlateContour};
 use crate::props::{Details, RevisionStamp};
+use beamcraft_commands::{
+    edit::ContourEdit,
+    worker::{EditContour, Properties, PropertyChange, UpdatePart},
+};
 use beamcraft_engine::solid::rotate_vector;
+use beamcraft_model::id::ElementId;
 use egui::{Pos2, Rect, Response, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
 use steel::model::command::CornerTreatment;
@@ -61,32 +66,6 @@ impl CornerTarget<'_> {
     }
 }
 
-fn corner_patch(
-    contour: &PlateContour,
-    indices: &BTreeSet<usize>,
-    treatment: Option<CornerTreatment>,
-) -> String {
-    let mut entries = contour
-        .corners
-        .iter()
-        .filter(|corner| !indices.contains(&corner.vertex))
-        .map(|corner| (corner.vertex, corner.treatment))
-        .collect::<BTreeMap<_, _>>();
-    if let Some(treatment) = treatment {
-        entries.extend(indices.iter().map(|&vertex| (vertex, treatment)));
-    }
-    if entries.is_empty() {
-        return "none".into();
-    }
-    entries
-        .into_iter()
-        .map(|(vertex, treatment)| {
-            format!("{vertex}={}", ContourEdit::corner_text(Some(&treatment)))
-        })
-        .collect::<Vec<_>>()
-        .join(";")
-}
-
 fn world_points(part: &Details) -> Vec<[f64; 3]> {
     if let Some(contour) = &part.contour {
         contour.placed_points()
@@ -101,21 +80,13 @@ fn add([x, y, z]: [f64; 3], [dx, dy, dz]: [f64; 3]) -> [f64; 3] {
     [x + dx, y + dy, z + dz]
 }
 
-fn position_text([x, y, z]: [f64; 3]) -> String {
-    format!("{x:?},{y:?},{z:?}")
-}
-
 fn point_patch(
     part: &Details,
     indices: &BTreeSet<usize>,
     delta: [f64; 3],
-) -> Result<(&'static str, String), String> {
-    let (points, orientation, option) = if let Some(contour) = &part.contour {
-        (
-            contour.points.as_slice(),
-            contour.orientation_xyzw,
-            "--contour",
-        )
+) -> Result<Properties, String> {
+    let (points, orientation, plate) = if let Some(contour) = &part.contour {
+        (contour.points.as_slice(), contour.orientation_xyzw, true)
     } else {
         let axis = part
             .axis_points_mm
@@ -124,24 +95,24 @@ fn point_patch(
         (
             axis.as_slice(),
             part.orientation_xyzw.unwrap_or([0.0, 0.0, 0.0, 1.0]),
-            "--axis-point",
+            false,
         )
     };
     if indices.iter().any(|index| points.get(*index).is_none()) {
         return Err("The selected points changed. Select them again.".into());
     }
     if indices.len() == points.len() {
-        return Ok((
-            "--translation",
-            position_text(add(part.translation_mm, delta)),
-        ));
+        return Ok(Properties {
+            translation_mm: Some(add(part.translation_mm, delta)),
+            ..Properties::default()
+        });
     }
     let [x, y, z, w] = orientation;
     let [dx, dy, dz] = rotate_vector(delta, [-x, -y, -z, w]);
-    if option == "--contour" && dz.abs() > 1e-6 {
+    if plate && dz.abs() > 1e-6 {
         return Err(format!("Move points of {} in its plate plane.", part.name));
     }
-    let local_delta = [dx, dy, if option == "--contour" { 0.0 } else { dz }];
+    let local_delta = [dx, dy, if plate { 0.0 } else { dz }];
     if part
         .shared_definition
         .as_ref()
@@ -152,19 +123,28 @@ fn point_patch(
             part.name
         ));
     }
-    let value = points
+    let changed: Vec<_> = points
         .iter()
         .enumerate()
-        .map(|(index, point)| {
-            position_text(if indices.contains(&index) {
-                add(*point, local_delta)
+        .map(|(index, &point)| {
+            if indices.contains(&index) {
+                add(point, local_delta)
             } else {
-                *point
-            })
+                point
+            }
         })
-        .collect::<Vec<_>>()
-        .join(";");
-    Ok((option, value))
+        .collect();
+    Ok(if plate {
+        Properties {
+            contour_points_mm: Some(changed),
+            ..Properties::default()
+        }
+    } else {
+        Properties {
+            axis_points_mm: Some(changed),
+            ..Properties::default()
+        }
+    })
 }
 
 impl App {
@@ -285,23 +265,31 @@ impl App {
             .iter()
             .filter(|target| target.changed(treatment))
             .map(|target| {
-                let mut args = vec![
-                    "update-element".into(),
-                    "--store".into(),
-                    self.source.store.to_string_lossy().into_owned(),
-                    "--id".into(),
-                    target.part.id.clone(),
-                    "--corners".into(),
-                    corner_patch(target.contour, target.indices, treatment),
-                ];
-                crate::tools::push_actor(&mut args, self.source.actor.as_deref());
-                args
+                let id = ElementId::parse(&target.part.id).map_err(|error| error.to_string())?;
+                Ok(PropertyChange::Contour(EditContour {
+                    store: self.source.store.clone(),
+                    id,
+                    actor: self.source.actor.clone(),
+                    expected_manifest: None,
+                    edit: ContourEdit::SetCorners {
+                        vertices: target.indices.iter().copied().collect(),
+                        treatment,
+                    },
+                }))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>();
+        let edits = match edits {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.props_note = Some(Err(error));
+                return;
+            }
+        };
         let base = selection.revision.manifest_digest.clone();
         let store = self.source.store.clone();
-        self.spawn_property_job_with_outcome(move |cli, stats| {
-            let revision = crate::command::commit_property_batch(cli, &store, &base, edits, stats)?;
+        self.spawn_property_job_with_outcome(move |worker| {
+            let revision =
+                crate::command::commit_property_batch(worker, &store, base.clone(), edits)?;
             Ok(super::PropertyOutcome::Corners {
                 base,
                 revision,
@@ -566,18 +554,14 @@ impl App {
                         .iter()
                         .find(|part| part.id == *id)
                         .ok_or("The selected parts changed. Select the points again.")?;
-                    let (option, value) = point_patch(part, indices, delta)?;
-                    let mut args = vec![
-                        "update-element".into(),
-                        "--store".into(),
-                        self.source.store.to_string_lossy().into_owned(),
-                        "--id".into(),
-                        id.clone(),
-                        option.into(),
-                        value,
-                    ];
-                    crate::tools::push_actor(&mut args, self.source.actor.as_deref());
-                    Ok(args)
+                    let properties = point_patch(part, indices, delta)?;
+                    let id = ElementId::parse(id).map_err(|error| error.to_string())?;
+                    Ok(PropertyChange::Part(Box::new(UpdatePart {
+                        store: self.source.store.clone(),
+                        id,
+                        actor: self.source.actor.clone(),
+                        properties,
+                    })))
                 })
                 .collect::<Result<Vec<_>, String>>()
         })();
@@ -612,7 +596,6 @@ mod tests {
         std::fs::create_dir(&store).unwrap();
         let cli = crate::app::tests::workspace_cli();
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let created = std::process::Command::new(&cli)
             .args([
                 "create-plate",
@@ -752,7 +735,7 @@ mod tests {
             app.props_note
         );
         let inspect = || {
-            crate::command::element_details(&cli, &store, &id, &crate::stats::Stats::default())
+            crate::command::element_details(&crate::command::model_worker().unwrap(), &store, &id)
                 .unwrap()
         };
         assert_eq!(inspect().revision, before);
@@ -828,11 +811,15 @@ mod tests {
         crate::app::tests::select_plate_for_grip_test(&mut app, contour.clone());
         let details = app.props.details().unwrap();
         let points = BTreeSet::from([2, 3]);
-        let (option, value) = point_patch(details, &points, [0., 500., 0.]).unwrap();
-        assert_eq!(option, "--contour");
+        let patch = point_patch(details, &points, [0., 500., 0.]).unwrap();
         assert_eq!(
-            value,
-            "0.0,0.0,0.0;400.0,0.0,0.0;400.0,800.0,0.0;0.0,800.0,0.0"
+            patch.contour_points_mm,
+            Some(vec![
+                [0., 0., 0.],
+                [400., 0., 0.],
+                [400., 800., 0.],
+                [0., 800., 0.]
+            ])
         );
         assert!(point_patch(details, &points, [0., 0., 500.]).is_err());
         contour.points.get_mut(2).unwrap()[1] = 800.;
@@ -852,7 +839,6 @@ mod tests {
         std::fs::create_dir(&store).unwrap();
         let cli = crate::app::tests::workspace_cli();
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let run = |args: &[&str]| {
             let output = std::process::Command::new(&cli)
                 .args(args)
@@ -904,10 +890,9 @@ mod tests {
             ids.iter()
                 .map(|id| {
                     crate::command::element_details(
-                        &cli,
+                        &crate::command::model_worker().unwrap(),
                         &store,
                         id,
-                        &crate::stats::Stats::default(),
                     )
                     .unwrap()
                 })
@@ -1020,7 +1005,6 @@ mod tests {
         std::fs::create_dir(&store).unwrap();
         let cli = crate::app::tests::workspace_cli();
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let run = |args: &[&str]| {
             let output = std::process::Command::new(&cli)
                 .args(args)
@@ -1206,7 +1190,12 @@ mod tests {
                 .unwrap()
                 .float()
                 .unwrap();
-            let updated = crate::command::element_details(&cli, &store, &id, &app.stats).unwrap();
+            let updated = crate::command::element_details(
+                &crate::command::model_worker().unwrap(),
+                &store,
+                &id,
+            )
+            .unwrap();
             let member_axis = updated.member_axis().unwrap();
             assert_eq!(member_axis.world(AxisEnd::Start)[2], 0.0);
             assert_eq!(member_axis.world(AxisEnd::End)[2], height + 500.0);

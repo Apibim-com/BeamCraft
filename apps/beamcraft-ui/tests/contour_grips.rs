@@ -2,14 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 // Contributor-original synthetic plates, MPL-2.0.
 
-//! V18 slices 1 and 2 end to end: the contour grips' commit path — the argument list the window
-//! builds for a released drag or an applied corner form and its reply parsing, against the real
-//! `beamcraft` binary — saves exactly what the same command typed by hand saves (same contour,
-//! same corners, same mesh digest, same world bounds), one revision per action; a refusal (the
-//! three-vertex delete, a non-positive treatment) reaches the window with the engine's code and
-//! publishes nothing; the selection of a plate carries its authored contour, its corner
-//! treatments and the placement a drag maps through; a member carries no contour. The CLI
-//! binary must exist next to this package's binary; missing prerequisites fail acceptance.
+//! Compares typed contour and corner edits with public CLI commands.
+//! Checks authored geometry, mesh identity, world bounds, revision pins and refusals.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,10 +12,13 @@
     clippy::panic
 )]
 
+use beamcraft_commands::edit::ContourEdit;
+use beamcraft_commands::worker::{ChangedElement, EditContour, edit_contour_at, store_view_at};
+use beamcraft_host::control::{Cancellation, Control};
 use beamcraft_json::{Json, Limits};
+use beamcraft_model::id::ElementId;
 use beamcraft_ui::command;
-use beamcraft_ui::edit::{ContourEdit, PlateContour, parse_contour_edited};
-use beamcraft_ui::stats::Stats;
+use beamcraft_ui::edit::PlateContour;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -189,8 +186,7 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
         }
     }
 
-    let stats = Stats::default();
-    let snapshot = beamcraft_ui::source::load(&cli, &store, &stats).unwrap();
+    let snapshot = beamcraft_ui::source::load_store_at(&support::worker_for(&cli), &store).unwrap();
     let scene = beamcraft_ui::scene::Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     assert!(!scene.intersections.is_empty(), "{kind}");
     assert!(
@@ -202,6 +198,7 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
         .is_empty()
     );
 
+    let stats = beamcraft_ui::stats::Stats::default();
     let gpu = pollster::block_on(Gpu::headless()).unwrap();
     let renderer =
         Renderer::with_samples(&gpu.adapter, &gpu.device, 822, 546, Some(1), &stats).unwrap();
@@ -329,23 +326,28 @@ fn head(cli: &Path, store: &Path) -> String {
     )
 }
 
-/// Runs the window's commit path: the built argument list on the real CLI, then its reply read
-/// the way `poll_contour` does.
+/// Runs a worker edit pinned to the revision supplying the displayed contour.
 fn commit_as_window(
     cli: &Path,
     store: &Path,
     edit: &ContourEdit,
-) -> Result<beamcraft_ui::edit::ContourEdited, beamcraft_ui::tools::ToolError> {
-    let output = command::run(
-        cli,
-        &edit.args(store, ID),
-        command::DEADLINE,
-        &Stats::default(),
-    );
-    match output {
-        Ok(output) => parse_contour_edited(edit, output.code, &output.stdout),
-        Err(e) => Err(e),
-    }
+) -> Result<ChangedElement, beamcraft_ui::tools::ToolError> {
+    let worker = support::worker_for(cli);
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let view = store_view_at(&worker, s(store), false, Some(&control))?;
+    let snapshot = beamcraft_engine::ViewSnapshot::from_bundle(
+        &view.bundle,
+        &beamcraft_engine::Limits::default(),
+    )
+    .unwrap();
+    let request = EditContour {
+        actor: None,
+        store: store.to_owned(),
+        id: ElementId::parse(ID).unwrap(),
+        expected_manifest: Some(snapshot.pin().revision().to_string()),
+        edit: edit.clone(),
+    };
+    Ok(edit_contour_at(&worker, request, &control)?)
 }
 
 #[test]
@@ -389,12 +391,53 @@ fn a_drag_commit_saves_what_the_same_hand_typed_command_saves() {
     )
     .parse()
     .unwrap();
-    assert_eq!(sequence, edited.sequence, "one revision per drag");
+    assert_eq!(sequence, edited.revision.sequence, "one revision per drag");
     assert_ne!(
         before,
         plate_state(&cli, &stores.ui()),
         "the drag changed the plate"
     );
+}
+
+#[test]
+fn an_edit_pinned_to_an_older_contour_is_refused_without_writing() {
+    let Some(cli) = cli() else { return };
+    let stores = Stores::new();
+    twin_plates(&cli, &stores);
+    let store = stores.ui();
+    let worker = support::worker_for(&cli);
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let view = store_view_at(&worker, s(&store), false, Some(&control)).unwrap();
+    let snapshot = beamcraft_engine::ViewSnapshot::from_bundle(
+        &view.bundle,
+        &beamcraft_engine::Limits::default(),
+    )
+    .unwrap();
+    let request = EditContour {
+        actor: None,
+        store: store.clone(),
+        id: ElementId::parse(ID).unwrap(),
+        expected_manifest: Some(snapshot.pin().revision().to_string()),
+        edit: ContourEdit::DeleteVertex { vertex: 1 },
+    };
+    ok(
+        &cli,
+        &[
+            "move-plate-vertex",
+            "--store",
+            s(&store),
+            "--id",
+            ID,
+            "--vertex",
+            "1",
+            "--to",
+            "750,0",
+        ],
+    );
+    let new_head = head(&cli, &store);
+    let error = edit_contour_at(&worker, request, &control).unwrap_err();
+    assert_eq!(error.code, beamcraft_model::ErrorCode::BaseRevisionMismatch);
+    assert_eq!(head(&cli, &store), new_head);
 }
 
 #[test]
@@ -555,8 +598,7 @@ fn the_selection_carries_the_contour_and_the_placement() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
     twin_plates(&cli, &stores);
-    let stats = Stats::default();
-    let info = command::element_info(&cli, &stores.ui(), ID, &stats).unwrap();
+    let info = command::element_info(&support::worker_for(&cli), &stores.ui(), ID).unwrap();
     let contour = info.contour.expect("a flat plate carries its contour");
     assert_eq!(contour.points.len(), 5);
     // The placement the reply reports maps the authored points back onto themselves.
@@ -608,7 +650,7 @@ fn the_selection_carries_the_contour_and_the_placement() {
             MEMBER,
         ],
     );
-    let member = command::element_info(&cli, &stores.ui(), MEMBER, &stats).unwrap();
+    let member = command::element_info(&support::worker_for(&cli), &stores.ui(), MEMBER).unwrap();
     assert!(
         member.contour.is_none(),
         "a member carries no contour, so it gets no grips"
@@ -635,7 +677,7 @@ fn a_rotated_plate_still_maps_its_drag_onto_its_own_plane() {
             ID,
         ],
     );
-    let info = command::element_info(&cli, &stores.ui(), ID, &Stats::default()).unwrap();
+    let info = command::element_info(&support::worker_for(&cli), &stores.ui(), ID).unwrap();
     let contour: PlateContour = info
         .contour
         .expect("a rotated flat plate carries its contour");
@@ -688,7 +730,7 @@ fn an_applied_corner_matches_the_hand_typed_command_and_the_selection_sees_it() 
         "the applied form and the hand-typed command save the same result"
     );
     // The selection carries the treatment, prefilled for the next edit of that corner.
-    let contour = command::element_info(&cli, &stores.ui(), ID, &Stats::default())
+    let contour = command::element_info(&support::worker_for(&cli), &stores.ui(), ID)
         .unwrap()
         .contour
         .expect("the plate still carries its contour");
@@ -729,7 +771,7 @@ fn an_applied_corner_matches_the_hand_typed_command_and_the_selection_sees_it() 
         .0,
         0
     );
-    let contour = command::element_info(&cli, &stores.ui(), ID, &Stats::default())
+    let contour = command::element_info(&support::worker_for(&cli), &stores.ui(), ID)
         .unwrap()
         .contour
         .unwrap();

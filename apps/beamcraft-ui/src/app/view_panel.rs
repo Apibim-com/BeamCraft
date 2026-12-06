@@ -1306,111 +1306,83 @@ impl App {
         }))
     }
 
-    /// Level plans and assembly views read the store: the CLI builds them into the same file,
-    /// and the book is read back when it answers.
+    /// Reads the planes for level or assembly views before saving the view book.
     fn run_store_view(&mut self, form: &Form) -> Result<(), String> {
-        let mut args: Vec<String> = vec![
-            "save-view".into(),
-            "--file".into(),
-            crate::views::session_path(&self.source.store)
-                .to_string_lossy()
-                .into_owned(),
-            "--store".into(),
-            self.source.store.to_string_lossy().into_owned(),
-            "--name".into(),
-            form.name.trim().to_owned(),
-        ];
-        match form.construction {
+        use beamcraft_commands::view::construction::{AssemblySides, StoreConstruction};
+        use beamcraft_host::control::Cancellation;
+        use beamcraft_model::id::ElementId;
+
+        let construction = match form.construction {
             Construction::Level => match form.levels {
-                None => args.extend(["--level".into(), form.level.trim().to_owned()]),
-                Some(pick) => args.extend(["--levels".into(), pick.as_str().into()]),
+                None => StoreConstruction::Level(form.level.trim().to_owned()),
+                Some(pick) => StoreConstruction::Levels(pick),
             },
-            _ => {
-                let id = self
+            Construction::Assembly => {
+                let selected = self
                     .editor
                     .selected()
-                    .map(|s| s.id.clone())
                     .ok_or_else(|| "Select a part of the assembly first.".to_owned())?;
-                let side = match form.side {
-                    SideChoice::Four => "four",
-                    SideChoice::One(side) => side.as_str(),
+                let part = ElementId::parse(&selected.id).map_err(|error| error.to_string())?;
+                let sides = match form.side {
+                    SideChoice::Four => AssemblySides::Four,
+                    SideChoice::One(side) => AssemblySides::One(side),
                 };
-                args.extend(["--assembly".into(), id, "--side".into(), side.into()]);
+                StoreConstruction::Assembly { part, sides }
             }
-        }
-        // The display properties travel as options; the engine admits them again.
+            _ => return Err("Choose a level or assembly construction.".into()),
+        };
+        let batch = construction.is_batch();
+        let name = form.name.trim().to_owned();
         let mut probe = ModelView::new(fresh_id()?, "probe", WorkPlane::default(), 1.0);
         form.apply(&mut probe)?;
-        let join = |v: &[f64]| {
-            v.iter()
-                .map(|x| x.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        args.extend([
-            "--projection".into(),
-            probe.projection.as_str().into(),
-            "--span".into(),
-            probe.span_mm.to_string(),
-            "--depth".into(),
-            probe.depth.map_or("none".into(), |d| join(&d)),
-            "--beyond".into(),
-            probe.beyond.as_str().into(),
-            "--rotation".into(),
-            join(&probe.rotation_rad.map(f64::to_degrees)),
-            "--render-mode".into(),
-            probe.render_mode.as_token().into(),
-            "--grids".into(),
-            probe.grids_visible.to_string(),
-            "--hidden-kinds".into(),
-            if probe.hidden_kinds == beamcraft_engine::KindFilter::SHOW_ALL {
-                "none".into()
-            } else {
-                probe
-                    .hidden_kinds
-                    .hidden_kinds()
-                    .iter()
-                    .map(|k| k.as_token())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            },
-            "--work-area".into(),
-            probe
-                .work_area
-                .map_or("none".into(), |a| join(&[a.min, a.max].concat())),
-            "--color".into(),
-            probe.color.map_or("default".into(), |c| join(&c)),
-            "--opacity".into(),
-            probe.opacity.to_string(),
-            "--favorite".into(),
-            probe.favorite.to_string(),
-            "--default".into(),
-            probe.is_default.to_string(),
-        ]);
-        if !probe.folder.is_empty() {
-            args.extend(["--folder".into(), probe.folder.clone()]);
-        }
-        let cli = self.source.cli.clone();
-        let stats = std::sync::Arc::clone(&self.stats);
+        // These stored constructions use the full representation and start without overrides.
+        probe.representation = beamcraft_engine::Representation::Full;
+        probe.overrides.clear();
+        let store = self.source.store.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("beamcraft-views".into())
             .spawn(move || {
-                let reply = crate::command::run(&cli, &args, crate::command::DEADLINE, &stats)
-                    .map_err(|e| e.message)
-                    .and_then(|out| {
-                        let json = crate::tools::decode(&out.stdout).map_err(|e| e.message)?;
-                        if out.code == Some(0) {
-                            Ok(())
+                let result = (|| {
+                    let worker = crate::command::model_worker().map_err(|error| error.message)?;
+                    let control = crate::command::control_for(Cancellation::default())
+                        .map_err(|error| error.message)?;
+                    let planned = beamcraft_commands::worker::plan_views_at(
+                        &worker,
+                        store.clone(),
+                        name,
+                        construction,
+                        &control,
+                    )
+                    .map_err(|error| error.message)?;
+                    if planned.is_empty() {
+                        return Err("The batch selects no view.".to_owned());
+                    }
+                    let mut book = crate::views::load(&store)?;
+                    let baseline = book.clone();
+                    let mut names = Vec::new();
+                    let mut created = Vec::new();
+                    for plan in planned {
+                        let name = if batch {
+                            book.unique_name(&plan.name, &names)
                         } else {
-                            Err(json
-                                .get("message")
-                                .and_then(beamcraft_json::Json::string)
-                                .unwrap_or("the views were refused")
-                                .to_owned())
-                        }
-                    });
-                let _ = tx.send(reply);
+                            plan.name
+                        };
+                        let mut view =
+                            ModelView::new(fresh_id()?, &name, plan.plane, probe.span_mm);
+                        names.push(name);
+                        view.apply_display_properties(&probe);
+                        view.folder.clone_from(&probe.folder);
+                        view.favorite = probe.favorite;
+                        view.is_default = probe.is_default;
+                        created.push(view);
+                    }
+                    book.insert_all(created)
+                        .map_err(|error| error.to_string())?;
+                    crate::views::persist(&store, &book, &baseline)?;
+                    Ok(())
+                })();
+                let _ = tx.send(result);
             })
             .map_err(|_| "the view command could not be started".to_owned())?;
         self.views.job = Some(rx);
@@ -2752,15 +2724,12 @@ impl App {
     /// time) and rebuilds the overlay of a view whose overrides, filters, matches or colour set
     /// changed. Views without overrides need none.
     pub(crate) fn poll_filter_overlays(&mut self) {
-        let Some(token) = self
-            .loaded
-            .as_ref()
-            .map(|l| l.snapshot.token().as_str().to_owned())
-        else {
+        let Some(loaded) = &self.loaded else {
             self.views.overlays.clear();
             return;
         };
-        self.views.matches.follow(&token);
+        let manifest = loaded.snapshot.pin().revision();
+        self.views.matches.follow(loaded.snapshot.token().as_str());
         self.views.matches.poll();
         let base = self.colour.as_ref().map(|(_, o)| std::sync::Arc::clone(o));
         let open: Vec<Uuid7> = self
@@ -2818,10 +2787,9 @@ impl App {
             );
         }
         if !wanted.is_empty() {
-            let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
             self.views
                 .matches
-                .request(&cli, &store, &self.stats, wanted);
+                .request(&self.source.store, manifest, wanted);
         }
     }
 
@@ -4405,6 +4373,56 @@ mod tests {
     use super::App;
     use beamcraft_engine::RenderMode;
 
+    #[test]
+    fn saved_level_views_resolve_and_persist_without_the_cli() {
+        use beamcraft_commands::worker::{EditLevel, LevelEdit, edit_level_at};
+        use beamcraft_engine::views::AxisPick;
+        use beamcraft_host::control::Cancellation;
+
+        let mut app = super::super::tests::headless().expect("a graphics adapter is required");
+        let store = app.source.config_dir.as_ref().unwrap().join("view-store");
+        std::fs::create_dir(&store).unwrap();
+        app.source.store = store.clone();
+        let worker = crate::command::model_worker().unwrap();
+        let control = crate::command::control_for(Cancellation::default()).unwrap();
+        edit_level_at(
+            &worker,
+            EditLevel {
+                store: store.clone(),
+                actor: None,
+                edit: LevelEdit::Create {
+                    elevations: "-1000 1000 3000".into(),
+                    names: "Basement, Ground, Upper".into(),
+                },
+            },
+            &control,
+        )
+        .unwrap();
+        let form = crate::views::Form {
+            name: "Plans".into(),
+            construction: crate::views::Construction::Level,
+            levels: Some(AxisPick::All),
+            ..crate::views::Form::default()
+        };
+        app.run_store_view(&form).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.views.job.is_some() && std::time::Instant::now() < deadline {
+            app.poll_view_job();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(app.views.job.is_none(), "the view plan did not finish");
+        let book = crate::views::load(&store).unwrap();
+        for (name, elevation) in [
+            ("Plans Basement", -1000.0),
+            ("Plans Ground", 0.0),
+            ("Plans Upper", 3000.0),
+        ] {
+            let view = book.find(name).expect("the model view should be saved");
+            assert_eq!(view.plane.origin(), [0.0, 0.0, elevation]);
+        }
+        std::fs::remove_dir_all(store).unwrap();
+    }
+
     /// R and Reload adopt the views file even when the store is unchanged (issue 584 item 5):
     /// a views-only CLI edit must be visible after a refresh, not only after the window's own
     /// next write or a committed revision.
@@ -4479,7 +4497,6 @@ mod tests {
             "true",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         let refresh = |app: &mut App| {
             app.reload();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -4623,7 +4640,6 @@ mod tests {
             "true",
         ]);
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
         app.reload();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.reload_job.is_some() && std::time::Instant::now() < deadline {

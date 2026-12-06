@@ -4688,13 +4688,9 @@ pub struct ArrayElements {
 }
 
 impl ArrayElements {
-    /// Admits the request: one to [`MAX_ARRAY_COPIES`] copies (`LIMIT_EXCEEDED`), distinct
-    /// identities that differ from the source (`DUPLICATE_ID`), a valid label, a nonzero
-    /// direction or axis, a positive spacing and finite angles (`NON_FINITE_NUMBER`,
-    /// `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`). That the source exists, the placements stay in
-    /// range and the identities are unused are the engine's decisions.
-    pub fn validate_arguments(&self) -> Result<(), CommandError> {
-        if self.new_ids.is_empty() || self.new_ids.len() > MAX_ARRAY_COPIES {
+    /// Admits a copy count before identities or geometry are allocated.
+    pub fn validate_count(count: usize) -> Result<(), CommandError> {
+        if !(1..=MAX_ARRAY_COPIES).contains(&count) {
             return Err(CommandError::new(
                 ErrorCode::LimitExceeded,
                 "new_ids",
@@ -4702,6 +4698,16 @@ impl ArrayElements {
             )
             .with_rule("DV-LIM-001"));
         }
+        Ok(())
+    }
+
+    /// Admits the request: one to [`MAX_ARRAY_COPIES`] copies (`LIMIT_EXCEEDED`), distinct
+    /// identities that differ from the source (`DUPLICATE_ID`), a valid label, a nonzero
+    /// direction or axis, a positive spacing and finite angles (`NON_FINITE_NUMBER`,
+    /// `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`). That the source exists, the placements stay in
+    /// range and the identities are unused are the engine's decisions.
+    pub fn validate_arguments(&self) -> Result<(), CommandError> {
+        Self::validate_count(self.new_ids.len())?;
         if self.new_ids.contains(&self.source_id) {
             return Err(CommandError::new(
                 ErrorCode::DuplicateId,

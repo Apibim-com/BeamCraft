@@ -17,8 +17,6 @@ use beamcraft_host::storage::BlobStore;
 use beamcraft_json::{Json, Limits};
 use beamcraft_model::digest::ContentDigest;
 use session::Refusal;
-use session::draft;
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 
 /// Longest script file `run-script` reads; larger input is refused, never truncated.
@@ -59,12 +57,7 @@ pub fn execute(args: &[OsString]) -> std::process::ExitCode {
     };
     // Bound by name: `let _` would drop the lease (and the lock) right here.
     let _lease = lease;
-    let mut session = crate::session_cmd::Session {
-        store: &store,
-        root: options.store,
-        batch_ops: BTreeSet::new(),
-        guard: None,
-    };
+    let mut session = crate::session_cmd::Session::new(&store, options.store);
     if let Some(base) = options.atomic_base {
         return execute_atomic(&mut session, script, base);
     }
@@ -85,9 +78,7 @@ pub fn execute(args: &[OsString]) -> std::process::ExitCode {
     total_commands = replies.len() as u64;
     // A script that ends with an open batch abandons it, exactly as a session's EOF does:
     // nothing was on disk, so there is nothing to recover and the summary says so.
-    if let Some(commands) = draft::take().map(|state| state.commands.len()) {
-        session.batch_ops.clear();
-        session.guard = None;
+    if let Some(commands) = session.abandon_batch() {
         total_commands += 1;
         replies.push(Json::object([
             ("exit", Json::uint(0)),

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The insertion form invokes `create-grid`; display endpoints arrive with the pinned snapshot.
+//! Grid placement and editing. Display endpoints arrive with the pinned snapshot.
 
 use super::{App, workbench::Bench};
-use crate::grid::{FamilyForm, GridForm, GridProperties, GridScene};
+use crate::command;
+use crate::grid::{DrawAction, FamilyForm, GridForm, GridProperties, GridScene};
 use crate::theme::{self, Palette};
 use crate::tools::ToolError;
+use beamcraft_commands::worker::EditGrid;
+use beamcraft_model::grid_edit::GridFamilyId;
 use egui::Ui;
-use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 
 pub(super) struct GridEdit {
@@ -289,7 +291,9 @@ impl App {
                     form.prepare_properties(&grid.form, &grid.id, store, actor)
                 };
                 match prepared {
-                    Ok(args) => commands.push(args),
+                    Ok(edit) => {
+                        commands.push(beamcraft_commands::worker::PropertyChange::Grid(edit))
+                    }
                     Err(error) => {
                         self.props_note = Some(Err(error.to_string()));
                         return;
@@ -298,8 +302,8 @@ impl App {
             }
             let base = multiple.base.manifest_digest.clone();
             let store = self.source.store.clone();
-            self.spawn_property_job(move |cli, stats| {
-                crate::command::commit_properties(cli, &store, &base, commands, stats)
+            self.spawn_property_job(move |worker| {
+                crate::command::commit_properties(worker, &store, base, commands)
             });
         }
     }
@@ -404,27 +408,27 @@ impl App {
     fn drawn_line_fields(&mut self, ui: &mut Ui, editing: bool) {
         if editing {
             egui::ComboBox::from_id_salt("grid-line-action")
-                .selected_text(match self.grid_line.action.as_str() {
-                    "update-grid" => "Grid properties",
-                    "reshape-grid-line" => "Reshape line",
-                    "relabel-grid-line" => "Relabel line",
-                    "remove-grid-line" => "Remove line",
-                    _ => "Add line",
+                .selected_text(match self.grid_line.action {
+                    DrawAction::Properties => "Grid properties",
+                    DrawAction::Reshape => "Reshape line",
+                    DrawAction::Relabel => "Relabel line",
+                    DrawAction::Remove => "Remove line",
+                    DrawAction::Draw => "Add line",
                 })
                 .show_ui(ui, |ui| {
                     for (action, label) in [
-                        ("update-grid", "Grid properties"),
-                        ("draw-grid-line", "Add line"),
-                        ("reshape-grid-line", "Reshape line"),
-                        ("relabel-grid-line", "Relabel line"),
-                        ("remove-grid-line", "Remove line"),
+                        (DrawAction::Properties, "Grid properties"),
+                        (DrawAction::Draw, "Add line"),
+                        (DrawAction::Reshape, "Reshape line"),
+                        (DrawAction::Relabel, "Relabel line"),
+                        (DrawAction::Remove, "Remove line"),
                     ] {
-                        ui.selectable_value(&mut self.grid_line.action, action.into(), label);
+                        ui.selectable_value(&mut self.grid_line.action, action, label);
                     }
                 });
             if !matches!(
-                self.grid_line.action.as_str(),
-                "draw-grid-line" | "update-grid"
+                self.grid_line.action,
+                DrawAction::Draw | DrawAction::Properties
             ) {
                 let selected = self.grid_scene.query_grids.iter().find(|g| {
                     self.grid_edit
@@ -465,22 +469,22 @@ impl App {
                     });
             }
         }
-        if self.grid_line.action == "draw-grid-line" {
+        if self.grid_line.action == DrawAction::Draw {
             ui.horizontal(|ui| {
                 ui.label("Family");
-                ui.selectable_value(&mut self.grid_line.family, "u".into(), "U");
-                ui.selectable_value(&mut self.grid_line.family, "v".into(), "V");
+                ui.selectable_value(&mut self.grid_line.family, GridFamilyId::U, "U");
+                ui.selectable_value(&mut self.grid_line.family, GridFamilyId::V, "V");
             });
         }
         if matches!(
-            self.grid_line.action.as_str(),
-            "draw-grid-line" | "relabel-grid-line"
+            self.grid_line.action,
+            DrawAction::Draw | DrawAction::Relabel
         ) {
             field(ui, "Axis label", &mut self.grid_line.label, "D1");
         }
         if matches!(
-            self.grid_line.action.as_str(),
-            "draw-grid-line" | "reshape-grid-line"
+            self.grid_line.action,
+            DrawAction::Draw | DrawAction::Reshape
         ) {
             for (name, point) in ["Start", "End"].into_iter().zip(&mut self.grid_line.points) {
                 ui.label(format!("{name} · world XY (mm)"));
@@ -654,7 +658,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!busy && (editable || drawn && line_editable), |ui| {
-                    if !drawn || !editing || self.grid_line.action == "update-grid" {
+                    if !drawn || !editing || self.grid_line.action == DrawAction::Properties {
                         field(ui, "Name", &mut self.grid_form.name, "Grid name");
                     }
                     if drawn {
@@ -663,7 +667,7 @@ impl App {
                         family(ui, "U family · X positions", &mut self.grid_form.u, "1 2 3");
                         family(ui, "V family · Y positions", &mut self.grid_form.v, "A B C");
                     }
-                    if !drawn || !editing || self.grid_line.action == "update-grid" {
+                    if !drawn || !editing || self.grid_line.action == DrawAction::Properties {
                         crate::kit::section(ui, "grid", "Position", false, |ui| {
                             field(ui, "Origin X (mm)", &mut self.grid_form.origin[0], "0");
                             field(ui, "Origin Y (mm)", &mut self.grid_form.origin[1], "0");
@@ -684,7 +688,7 @@ impl App {
             if self.grid_edit.as_ref().is_some_and(|e| e.stale) {
                 return;
             }
-            if self.grid_line.action == "update-grid"
+            if self.grid_line.action == DrawAction::Properties
                 && let Some(edit) = &self.grid_edit
             {
                 self.grid_form.prepare_properties(
@@ -715,8 +719,8 @@ impl App {
             self.grid_form
                 .prepare(&self.source.store, self.source.actor.as_deref())
         };
-        let args = match prepared {
-            Ok(args) => args,
+        let request = match prepared {
+            Ok(request) => request,
             Err(error) => {
                 self.grid_note = Some(Err(error.to_string()));
                 return;
@@ -731,18 +735,19 @@ impl App {
                     .iter()
                     .all(|element| element.kind == beamcraft_engine::ElementKind::Grid)
             });
-        self.spawn_grid_command(args);
+        self.spawn_grid_command(request);
     }
 
     /// Runs one grid command on a worker; [`App::poll_grid`] takes its outcome.
-    fn spawn_grid_command(&mut self, args: Vec<String>) {
-        let cli = self.source.cli.clone();
-        let stats = Arc::clone(&self.stats);
+    fn spawn_grid_command(&mut self, request: EditGrid) {
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
             .name("beamcraft-create-grid".into())
             .spawn(move || {
-                let _ = tx.send(crate::grid::commit(&cli, &args, &stats));
+                let _ = tx.send(
+                    command::model_worker()
+                        .and_then(|worker| crate::grid::commit(&worker, request)),
+                );
             }) {
             Ok(_) => {
                 self.grid_job = Some(rx);
@@ -758,8 +763,8 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError::local(
-                "CLI_FAILED",
-                "The grid command ended without a result.",
+                "OUTCOME_UNKNOWN",
+                "The grid edit ended without a result.",
             )),
         };
         self.grid_job = None;
