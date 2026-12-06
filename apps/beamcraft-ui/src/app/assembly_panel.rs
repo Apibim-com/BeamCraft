@@ -277,7 +277,10 @@ impl App {
             if label.len() > MAX_TEXT {
                 return Err(format!("Name: at most {MAX_TEXT} bytes."));
             }
-            let raw = crate::sheet::fresh_id().ok_or("No assembly identity could be made.")?;
+            let id = beamcraft_host::ids::IdSource::system()
+                .next_id()
+                .map_err(|_| "No assembly identity could be made.")?;
+            let raw = id.to_string();
             let assembly = assembly_id(&raw)?;
             let mut steps = vec![Edit::Create {
                 id: assembly,
