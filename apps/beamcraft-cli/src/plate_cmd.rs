@@ -13,7 +13,7 @@ use beamcraft_commands::cut::{
     A13Command, A13Request, CutElement, CutRequest, a13_record, cut_by_plane_record,
 };
 use beamcraft_commands::definition::{
-    DefineRequest, Defined, DefinitionRecord, define, definition_path,
+    DefineRequest, Defined, DefinitionRecord, ProfileGeometry, define, definition_path,
 };
 use beamcraft_commands::delete::{DeleteRequest, DeletedKind, delete_element};
 use beamcraft_commands::edit::{
@@ -74,7 +74,7 @@ use steel::model::command::{
     PlatePatch, UpdateElement,
 };
 use steel::model::definition::SectionProperties;
-use steel::model::section::{CustomSection, ParametricSection, SectionFamily, SectionShape};
+use steel::model::section::{SectionFamily, SectionShape};
 
 pub(crate) type Run<T> = Result<T, Refusal>;
 
@@ -835,7 +835,7 @@ fn candidate_json(digest: &ContentDigest, record: &DefinitionRecord) -> Json {
 /// family parameter (millimetres), or `custom` with `--outer "X,Y;X,Y;..."` (counter-clockwise)
 /// and optional `--cavity "X,Y;...|X,Y;..."` (each clockwise). The rectangle's `--width` and
 /// `--height` do not combine with a family, and no parameter of another family is accepted.
-fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<SectionShape> {
+fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<ProfileGeometry> {
     let parameters = [
         "--h", "--b", "--tw", "--tf", "--t", "--r", "--r1", "--c", "--d", "--s", "--k",
     ];
@@ -870,7 +870,7 @@ fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<SectionSha
             Some(text) => text.split('|').map(polygon).collect::<Run<Vec<_>>>()?,
             None => Vec::new(),
         };
-        return Ok(SectionShape::Custom(CustomSection { outer, cavities }));
+        return Ok(ProfileGeometry::Custom { outer, cavities });
     }
     if options.contains_key("--outer") || options.contains_key("--cavity") {
         return Err(invalid("--outer and --cavity belong to a custom outline"));
@@ -886,7 +886,7 @@ fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<SectionSha
             "a parameter does not belong to this section family",
         ));
     }
-    let values = names
+    let dimensions = names
         .iter()
         .map(|name| {
             options
@@ -896,9 +896,7 @@ fn section_shape(family: &str, options: &BTreeMap<&str, &str>) -> Run<SectionSha
                 .map_err(|_| invalid("a number is malformed"))
         })
         .collect::<Run<Vec<_>>>()?;
-    Ok(SectionShape::Parametric(ParametricSection::new(
-        family, values,
-    )?))
+    Ok(ProfileGeometry::Parametric { family, dimensions })
 }
 
 /// The profile definition that explicit `define-profile`-style options describe: a rectangle from
@@ -926,23 +924,20 @@ pub(crate) fn profile_record(options: &BTreeMap<&str, &str>) -> Run<DefinitionRe
         // enters through a profile library that cites a standard publishing it.
         area_convention: Default::default(),
     };
-    Ok(match given("--family") {
+    let geometry = match given("--family") {
         None if SECTION_ONLY_OPTIONS
             .iter()
             .any(|option| options.contains_key(option)) =>
         {
             return Err(invalid("section parameters need --family"));
         }
-        None => DefinitionRecord::RectangleProfile {
+        None => ProfileGeometry::Rectangle {
             width_mm: float(options, "--width")?,
             height_mm: float(options, "--height")?,
-            section,
         },
-        Some(family) => DefinitionRecord::SectionProfile {
-            shape: section_shape(family, options)?,
-            section,
-        },
-    })
+        Some(family) => section_shape(family, options)?,
+    };
+    geometry.record(section)
 }
 
 fn define_command(
@@ -1076,14 +1071,16 @@ fn define_command(
     };
     let defined = define(
         store,
-        &DefineRequest {
-            revision_id,
-            op_id: OpId::from_uuid(fresh()?),
-            actor,
-            project,
-            workspace,
+        &DefineRequest::new(
+            beamcraft_commands::CommandContext {
+                revision_id,
+                op_id: OpId::from_uuid(fresh()?),
+                actor,
+                project,
+                workspace,
+            },
             definition,
-        },
+        ),
         &mut NoFault,
     )?;
     defined_json(&defined)
