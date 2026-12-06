@@ -35,6 +35,8 @@ pub struct Properties {
     pub level: Option<Replace<String>>,
     /// New placement translation in model millimetres.
     pub translation_mm: Option<[f64; 3]>,
+    /// Offset from the current placement in model millimetres.
+    pub move_mm: Option<[f64; 3]>,
     /// New plate thickness in millimetres.
     pub thickness_mm: Option<f64>,
     /// New plate thickness side.
@@ -43,6 +45,8 @@ pub struct Properties {
     pub profile: Option<Profile>,
     /// Member roll in radians.
     pub roll_rad: Option<f64>,
+    /// New member axis points in element-local millimetres.
+    pub axis_points_mm: Option<Vec<[f64; 3]>>,
     /// Whole on-axis section placement.
     pub section: Option<SectionPosition>,
 }
@@ -124,6 +128,7 @@ pub(super) fn update(request: UpdatePart) -> Result<(Reply, Vec<u8>), Refusal> {
             material,
             level,
             translation_mm: input.translation_mm,
+            move_mm: input.move_mm,
             plate: PlatePatch {
                 thickness_mm: input.thickness_mm,
                 thickness_side,
@@ -132,8 +137,8 @@ pub(super) fn update(request: UpdatePart) -> Result<(Reply, Vec<u8>), Refusal> {
             member: MemberPatch {
                 profile,
                 roll_rad: input.roll_rad,
+                axis_points_mm: input.axis_points_mm,
                 section_placement: input.section.as_ref().map(section_position).transpose()?,
-                ..MemberPatch::default()
             },
             ..ElementPatch::default()
         },

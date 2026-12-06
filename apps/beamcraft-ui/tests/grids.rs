@@ -269,7 +269,7 @@ fn displayed_grid_can_be_picked_edited_and_restored_by_workspace_history() {
             },
         )
         .unwrap();
-    beamcraft_ui::command::commit_edit(&f.cli, &deletion, &Stats::default()).unwrap();
+    beamcraft_ui::command::commit_edit(&crate::support::worker_for(&f.cli), deletion).unwrap();
     assert!(
         source::reload(
             &f.cli,

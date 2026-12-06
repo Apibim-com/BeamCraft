@@ -2110,20 +2110,18 @@ impl App {
 
     /// Runs one edit command on a worker thread; the editor is already marked busy.
     fn spawn_edit(&mut self, edit: crate::edit::Edit) {
-        let cli = self.source.cli.clone();
-        let stats = Arc::clone(&self.stats);
-        self.spawn_edit_task(false, move || command::commit_edit(&cli, &edit, &stats));
+        self.spawn_edit_task(false, move || {
+            command::commit_edit(&command::model_worker()?, edit)
+        });
     }
 
     /// Runs the commands of a selection of several elements in order.
-    fn spawn_batch(&mut self, kind: EditKind, commands: Vec<Vec<String>>) {
+    fn spawn_batch(&mut self, edits: Vec<crate::edit::Edit>) {
         if !self.editor.begin_batch() {
             return;
         }
-        let cli = self.source.cli.clone();
-        let stats = Arc::clone(&self.stats);
         self.spawn_edit_task(true, move || {
-            command::commit_many(&cli, kind, &commands, &stats)
+            command::commit_many(&command::model_worker()?, edits)
         });
     }
 
@@ -2302,15 +2300,15 @@ impl App {
         }
         let ids = self.selection_ids();
         if ids.len() > 1 {
-            let commands: Result<Vec<_>, _> = ids
+            let edits: Result<Vec<_>, _> = ids
                 .into_iter()
                 .map(|id| {
                     self.editor
-                        .two_point_args(armed.kind, id, from, point, target)
+                        .two_point_edit(armed.kind, &id, from, point, target)
                 })
                 .collect();
-            match commands {
-                Ok(commands) => self.spawn_batch(armed.kind, commands),
+            match edits {
+                Ok(edits) => self.spawn_batch(edits),
                 Err(error) => self.edit_note = Some(Err(error.to_string())),
             }
             return;

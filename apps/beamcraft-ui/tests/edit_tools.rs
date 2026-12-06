@@ -2,13 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 // Contributor-original synthetic plates, MPL-2.0.
 
-//! V05.2 end to end: selecting by a click, moving, copying, deleting, undo and redo, driven
-//! through the edit tools' mapping and reply parsing against the real `beamcraft` binary, give
-//! exactly what the CLI gives by hand (same placement, same mesh digest, same world bounds); a
-//! click finds the element under it in this process, without starting the CLI; a lookup that is no longer
-//! wanted stops its process; a cancelled preview publishes nothing; a refusal
-//! reaches the panel with the engine's code and message. The CLI binary must exist next to this
-//! package's binary; missing prerequisites fail acceptance.
+//! Native model edits and history steps through the model worker, compared with the CLI.
+//! Store and viewport checks cover placement, mesh, world bounds, selection and refusals.
 
 #![allow(
     clippy::unwrap_used,
@@ -204,7 +199,7 @@ fn commit(
 ) -> Result<beamcraft_ui::edit::Edited, beamcraft_ui::tools::ToolError> {
     editor.preview(kind, target).unwrap();
     let edit = editor.begin_commit(target).unwrap();
-    let result = command::commit_edit(cli, &edit, &Stats::default());
+    let result = command::commit_edit(&support::worker_for(cli), edit);
     editor.finish();
     result
 }
@@ -645,18 +640,18 @@ fn undo_and_redo_run_in_a_workspace_and_never_touch_the_published_store() {
     assert_ne!(moved, published_state);
     // Undo restores the earlier state, redo the edit again.
     let undo = editor.begin_direct(EditKind::Undo, work).unwrap().unwrap();
-    let undone = command::commit_edit(&cli, &undo, &Stats::default()).unwrap();
+    let undone = command::commit_edit(&support::worker_for(&cli), undo).unwrap();
     editor.finish();
     assert_eq!(undone.kind, EditKind::Undo);
     assert_eq!(state(&cli, &workspace), published_state);
     let redo = editor.begin_direct(EditKind::Redo, work).unwrap().unwrap();
-    command::commit_edit(&cli, &redo, &Stats::default()).unwrap();
+    command::commit_edit(&support::worker_for(&cli), redo).unwrap();
     editor.finish();
     assert_eq!(state(&cli, &workspace), moved);
     // Nothing to undo any more after undoing everything: the engine's refusal is shown.
     for _ in 0..3 {
         let undo = editor.begin_direct(EditKind::Undo, work).unwrap().unwrap();
-        let result = command::commit_edit(&cli, &undo, &Stats::default());
+        let result = command::commit_edit(&support::worker_for(&cli), undo);
         editor.finish();
         if let Err(e) = result {
             assert_eq!(e.code, "INVALID_ARGUMENT");
