@@ -2556,7 +2556,7 @@ impl App {
             || self.array.commit_job.is_some()
     }
 
-    /// Starts the committed property edit on a worker: the same `update-element` the CLI runs.
+    /// Starts the property write on the model worker.
     fn start_property_commit(&mut self) {
         if self.other_command_running() {
             self.props_note = Some(Err(
@@ -2567,15 +2567,15 @@ impl App {
         let Some(edit) = self.props.begin_commit(&self.source.store) else {
             return;
         };
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.props_job = Some(rx);
         self.props_note = None;
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-properties".into())
             .spawn(move || {
-                let _ = tx.send(command::commit_property(&cli, &edit, &stats));
+                let result = command::model_worker()
+                    .and_then(|worker| command::commit_property(&worker, edit));
+                let _ = tx.send(result);
             });
         if spawned.is_err() {
             self.props_job = None;
@@ -2590,7 +2590,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the command thread ended without a result".into(),
             }),
         };

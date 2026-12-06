@@ -217,33 +217,23 @@ fn head(cli: &Path, store: &Path) -> String {
     )
 }
 
-/// What the panel does: read the details, fill the form, preview, commit.
+/// Reads properties, fills the form, previews and commits the typed operation.
 fn edit_properties(
-    cli: &Path,
+    worker: &Path,
     store: &Path,
     id: &str,
     fill: impl FnOnce(&mut Properties),
-) -> (
-    Result<beamcraft_ui::edit::Edited, beamcraft_ui::tools::ToolError>,
-    Vec<String>,
-) {
+) -> Result<beamcraft_ui::edit::Edited, beamcraft_ui::tools::ToolError> {
     let mut props = Properties::default();
-    props.load(
-        id,
-        command::element_details(&support::worker_for(cli), store, id),
-    );
-    props.observe_head(
-        command::definitions(cli, store, &Stats::default())
-            .unwrap()
-            .head,
-    );
-    assert_eq!(props.state(), Some(State::Current));
+    let details = command::element_details(worker, store, id)?;
+    props.observe_head(Some(details.revision.clone()));
+    props.load(id, Ok(details));
     fill(&mut props);
     props.preview(store).unwrap();
     let edit = props.begin_commit(store).unwrap();
-    let result = command::commit_property(cli, &edit, &Stats::default());
+    let result = command::commit_property(worker, edit);
     props.finish();
-    (result, edit.args)
+    result
 }
 
 #[test]
@@ -364,20 +354,37 @@ fn a_property_edit_saves_exactly_what_update_element_by_hand_saves() {
         element(&cli, &stores.hand(), PLATE)
     );
 
-    // A plate: every editable property at once.
-    let (result, args) = edit_properties(&cli, &stores.ui(), PLATE, |p| {
+    let installed = support::worker_for(&cli);
+    let worker = stores.root.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &worker).unwrap();
+    assert!(!stores.root.join(cli.file_name().unwrap()).exists());
+    let edited = edit_properties(&worker, &stores.ui(), PLATE, |p| {
         p.form.name = "Gusset".into();
         p.form.material = Some(ui.heavy.clone());
         p.form.thickness = "12.5".into();
         p.form.translation = ["100".into(), "-20.5".into(), "300".into()];
-    });
-    let edited = result.unwrap();
+    })
+    .unwrap();
     assert_eq!(edited.element_id.as_deref(), Some(PLATE));
-    // The same command typed by hand, on the other store.
-    let mut by_hand_args: Vec<&str> = args.iter().map(String::as_str).collect();
     let hand_store = stores.hand();
-    *by_hand_args.get_mut(2).unwrap() = s(&hand_store);
-    let typed = ok(&cli, &by_hand_args);
+    let typed = ok(
+        &cli,
+        &[
+            "update-element",
+            "--store",
+            s(&hand_store),
+            "--id",
+            PLATE,
+            "--name",
+            "Gusset",
+            "--material-digest",
+            &ui.heavy,
+            "--thickness",
+            "12.5",
+            "--translation",
+            "100,-20.5,300",
+        ],
+    );
     assert_eq!(text(&typed, &["outcome"]), "element_updated");
     assert_eq!(
         element(&cli, &stores.ui(), PLATE),
@@ -396,28 +403,48 @@ fn a_property_edit_saves_exactly_what_update_element_by_hand_saves() {
     assert_eq!(details.material.as_deref(), Some(ui.heavy.as_str()));
     assert_eq!(details.quantities.mass_status.as_deref(), Some("current"));
 
-    // A member: name, material (none to a definition) and position.
-    let (result, args) = edit_properties(&cli, &stores.ui(), BEAM, |p| {
+    // Apply the same member changes in both adapters.
+    edit_properties(&worker, &stores.ui(), BEAM, |p| {
         p.form.name = "Beam 7".into();
         p.form.material = Some(ui.steel.clone());
         p.form.translation = ["0".into(), "250".into(), "0".into()];
-    });
-    result.unwrap();
-    let mut by_hand_args: Vec<&str> = args.iter().map(String::as_str).collect();
-    *by_hand_args.get_mut(2).unwrap() = s(&hand_store);
-    ok(&cli, &by_hand_args);
+    })
+    .unwrap();
+    ok(
+        &cli,
+        &[
+            "update-element",
+            "--store",
+            s(&hand_store),
+            "--id",
+            BEAM,
+            "--name",
+            "Beam 7",
+            "--material-digest",
+            &ui.steel,
+            "--translation",
+            "0,250,0",
+        ],
+    );
     assert_eq!(
         element(&cli, &stores.ui(), BEAM),
         element(&cli, &stores.hand(), BEAM)
     );
 
-    // Clearing the material is the engine's explicit `none`.
-    let (result, args) = edit_properties(&cli, &stores.ui(), PLATE, |p| p.form.material = None);
-    result.unwrap();
-    assert!(args.windows(2).any(|w| w == ["--material-digest", "none"]));
-    let mut by_hand_args: Vec<&str> = args.iter().map(String::as_str).collect();
-    *by_hand_args.get_mut(2).unwrap() = s(&hand_store);
-    ok(&cli, &by_hand_args);
+    // An explicit cleared material is preserved across the worker transport.
+    edit_properties(&worker, &stores.ui(), PLATE, |p| p.form.material = None).unwrap();
+    ok(
+        &cli,
+        &[
+            "update-element",
+            "--store",
+            s(&hand_store),
+            "--id",
+            PLATE,
+            "--material-digest",
+            "none",
+        ],
+    );
     assert_eq!(
         element(&cli, &stores.ui(), PLATE),
         element(&cli, &stores.hand(), PLATE)
@@ -512,15 +539,24 @@ fn an_unreadable_element_is_unknown_and_an_engine_refusal_publishes_nothing() {
     // A material the store does not define passes the window's checks and is the engine's refusal.
     let before = head(&cli, &ui);
     let unknown_material = "0".repeat(64);
-    let (result, args) = edit_properties(&cli, &ui, PLATE, |p| {
+    let error = edit_properties(&support::worker_for(&cli), &ui, PLATE, |p| {
         p.form.material = Some(unknown_material.clone());
-    });
-    let error = result.unwrap_err();
-    let mut by_hand_args: Vec<&str> = args.iter().map(String::as_str).collect();
+    })
+    .unwrap_err();
     let hand = stores.hand();
     fixture(&cli, &hand);
-    *by_hand_args.get_mut(2).unwrap() = s(&hand);
-    let (code, body) = by_hand(&cli, &by_hand_args);
+    let (code, body) = by_hand(
+        &cli,
+        &[
+            "update-element",
+            "--store",
+            s(&hand),
+            "--id",
+            PLATE,
+            "--material-digest",
+            &unknown_material,
+        ],
+    );
     assert_ne!(code, 0);
     assert_eq!(error.code, text(&body, &["code"]));
     assert_eq!(error.message, text(&body, &["message"]));
@@ -570,7 +606,9 @@ fn workspace_publication_runs_with_only_the_worker_and_shows_its_refusals() {
 
     // An edit made in the workspace through the properties editor, then published.
     let published_before = element(&cli, &published, PLATE);
-    let (result, _) = edit_properties(&cli, &workspace, PLATE, |p| p.form.name = "Edited".into());
+    let result = edit_properties(&worker, &workspace, PLATE, |p| {
+        p.form.name = "Edited".into()
+    });
     result.unwrap();
     assert_eq!(element(&cli, &published, PLATE), published_before);
     let status = command::workspace_status(&worker, publisher.operation_target().unwrap()).unwrap();
@@ -594,7 +632,7 @@ fn workspace_publication_runs_with_only_the_worker_and_shows_its_refusals() {
 
     // The published head moves behind the workspace's back: a second publish is refused and only
     // displayed; nothing is merged and the published head stays where it was.
-    let (result, _) = edit_properties(&cli, &workspace, BEAM, |p| p.form.name = "Mine".into());
+    let result = edit_properties(&worker, &workspace, BEAM, |p| p.form.name = "Mine".into());
     result.unwrap();
     ok(
         &cli,
@@ -658,11 +696,11 @@ fn named_level_assignment_changes_only_the_relationship_and_can_be_reset_or_remo
     draft.load(PLATE, Ok(details)); // Reset reloads values, never executes a command.
     assert_eq!(draft.form.level, None);
     assert_eq!(head(&cli, &store), pin);
-    let (assigned, args) = edit_properties(&cli, &store, PLATE, |props| {
+    let worker = support::worker_for(&cli);
+    edit_properties(&worker, &store, PLATE, |props| {
         props.form.level = Some(level.into())
-    });
-    assigned.unwrap();
-    assert!(args.windows(2).any(|pair| pair == ["--level", level]));
+    })
+    .unwrap();
     let after = ok(&cli, &["inspect-elements", "--store", s(&store)]);
     let plate = |reply: &Json| {
         at(reply, &["plates"])
@@ -683,9 +721,7 @@ fn named_level_assignment_changes_only_the_relationship_and_can_be_reset_or_remo
             "assigning a level must preserve {key}"
         );
     }
-    edit_properties(&cli, &store, PLATE, |props| props.form.level = None)
-        .0
-        .unwrap();
+    edit_properties(&worker, &store, PLATE, |props| props.form.level = None).unwrap();
     assert_eq!(
         command::element_details(&support::worker_for(&cli), &store, PLATE)
             .unwrap()

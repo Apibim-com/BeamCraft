@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 mod annotation;
 mod element;
 mod ifc_export;
+mod update;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use element::{ChangedElement, DeleteElement, delete_element_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
+pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK09";
+const MAGIC: [u8; 8] = *b"BCWORK10";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
@@ -50,6 +52,7 @@ enum Request {
     CreateAnnotation(crate::annotation::CreatePlacement),
     DeleteElement(DeleteElement),
     ExportIfc(IfcExport),
+    UpdatePart(Box<UpdatePart>),
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -73,6 +76,7 @@ enum Reply {
     CreatedAnnotation,
     DeletedElement(ChangedElement),
     ExportedIfc(ExportedIfc),
+    UpdatedElement(ChangedElement),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -241,6 +245,7 @@ fn exchange(
             | Request::CreateAnnotation(_)
             | Request::DeleteElement(_)
             | Request::ExportIfc(_)
+            | Request::UpdatePart(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -727,6 +732,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::CreateAnnotation(request) => annotation::create(request),
         Request::DeleteElement(request) => element::delete(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
+        Request::UpdatePart(request) => update::update(*request),
         Request::ForeignView {
             source,
             include_bodies,
