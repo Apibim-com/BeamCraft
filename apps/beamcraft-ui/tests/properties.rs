@@ -18,6 +18,7 @@
 )]
 
 use beamcraft_engine::query::pick::SelectionFilter;
+use beamcraft_host::control::Cancellation;
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::command;
 use beamcraft_ui::edit::Ray;
@@ -27,7 +28,7 @@ use beamcraft_ui::source;
 use beamcraft_ui::stats::Stats;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -229,7 +230,7 @@ fn edit_properties(
     let mut props = Properties::default();
     props.load(
         id,
-        command::element_details(cli, store, id, &Stats::default()),
+        command::element_details(&support::worker_for(cli), store, id),
     );
     props.observe_head(
         command::definitions(cli, store, &Stats::default())
@@ -252,8 +253,8 @@ fn a_click_selects_what_is_on_screen_with_one_element_lookup() {
     let store = stores.ui();
     fixture(&cli, &store);
     // A pick through the plate's centre from above hits it; a ray into the sky does not. The
-    // window's own path is `select`: the engine's pick on the snapshot it shows, then one
-    // `inspect-elements --element` for the editor's light report and the panel's full properties.
+    // The viewport picks on its snapshot and requests the light report and full properties
+    // together from the worker.
     let reply = ok(&cli, &["inspect-elements", "--store", s(&store)]);
     let element = &at(&reply, &["snapshot", "elements"]).array().unwrap()[0];
     let corner = |json: &Json| -> [f64; 3] {
@@ -270,14 +271,16 @@ fn a_click_selects_what_is_on_screen_with_one_element_lookup() {
     let ray = |origin: [f64; 3], direction: [f64; 3]| Ray { origin, direction };
     let stats = Stats::default();
     let snapshot = source::load(&cli, &store, &stats).unwrap();
-    let cancel = AtomicBool::new(false);
+    let installed = support::worker_for(&cli);
+    let worker = stores.root.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &worker).unwrap();
+    let cancel = Cancellation::default();
     let selected = command::select(
-        &cli,
+        &worker,
         &store,
         &snapshot,
         &ray([centre[0], centre[1], max[2] + 1000.0], [0.0, 0.0, -1.0]),
         &cancel,
-        &stats,
         SelectionFilter::ALL,
         None,
         None,
@@ -291,18 +294,44 @@ fn a_click_selects_what_is_on_screen_with_one_element_lookup() {
     // The two halves of the lookup read one reply and agree with a separate lookup.
     assert_eq!(
         selected.details,
-        command::element_details(&cli, &store, PLATE, &Stats::default())
+        command::element_details(&worker, &store, PLATE)
     );
-    assert_eq!(selected.details.unwrap().info(), info);
+    let details = selected.details.unwrap();
+    assert_eq!(details.info(), info);
+    let accepted = at(&reply, &["plates"])
+        .array()
+        .unwrap()
+        .iter()
+        .find(|entry| text(entry, &["element_id"]) == PLATE)
+        .unwrap();
+    assert_eq!(
+        details.thickness_mm,
+        Some(
+            at(accepted, &["dimensions_mm", "thickness"])
+                .float()
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        details.quantities.volume_mm3,
+        Some(
+            at(accepted, &["quantities", "volume", "mm3"])
+                .float()
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        details.revision.manifest_digest,
+        snapshot.pin().revision().to_string()
+    );
     // A ray into the sky hits nothing.
     assert!(
         command::select(
-            &cli,
+            &worker,
             &store,
             &snapshot,
             &ray([centre[0], centre[1], max[2] + 1000.0], [0.0, 0.0, 1.0]),
             &cancel,
-            &stats,
             SelectionFilter::ALL,
             None,
             None,
@@ -313,15 +342,10 @@ fn a_click_selects_what_is_on_screen_with_one_element_lookup() {
     );
     // A missing element is NOT_FOUND for both halves of the lookup, for an id no revision can
     // hold alike.
-    let gone = command::element_details(
-        &cli,
-        &store,
-        "019a7bf0-0000-7000-8000-0000000000ff",
-        &Stats::default(),
-    );
+    let gone = command::element_details(&worker, &store, "019a7bf0-0000-7000-8000-0000000000ff");
     assert_eq!(gone.unwrap_err().code, "NOT_FOUND");
     assert_eq!(
-        command::element_info(&cli, &store, "gone", &Stats::default())
+        command::element_info(&worker, &store, "gone")
             .unwrap_err()
             .code,
         "NOT_FOUND"
@@ -364,7 +388,8 @@ fn a_property_edit_saves_exactly_what_update_element_by_hand_saves() {
         text(&typed, &["revision", "sequence"])
     );
     // The new values are the engine's, not the form's: read back.
-    let details = command::element_details(&cli, &stores.ui(), PLATE, &Stats::default()).unwrap();
+    let details =
+        command::element_details(&support::worker_for(&cli), &stores.ui(), PLATE).unwrap();
     assert_eq!(details.name, "Gusset");
     assert_eq!(details.thickness_mm, Some(12.5));
     assert_eq!(details.translation_mm, [100.0, -20.5, 300.0]);
@@ -408,7 +433,7 @@ fn a_reading_older_than_the_head_is_stale_and_is_never_edited() {
     let mut props = Properties::default();
     props.load(
         PLATE,
-        command::element_details(&cli, &ui, PLATE, &Stats::default()),
+        command::element_details(&support::worker_for(&cli), &ui, PLATE),
     );
     let listed = command::definitions(&cli, &ui, &Stats::default())
         .unwrap()
@@ -454,7 +479,7 @@ fn a_reading_older_than_the_head_is_stale_and_is_never_edited() {
     // Re-reading makes it current again.
     props.load(
         PLATE,
-        command::element_details(&cli, &ui, PLATE, &Stats::default()),
+        command::element_details(&support::worker_for(&cli), &ui, PLATE),
     );
     assert_eq!(props.state(), Some(State::Current));
     assert_eq!(head(&cli, &ui), before, "reading publishes nothing");
@@ -471,7 +496,7 @@ fn an_unreadable_element_is_unknown_and_an_engine_refusal_publishes_nothing() {
     let mut props = Properties::default();
     props.load(
         missing,
-        command::element_details(&cli, &ui, missing, &Stats::default()),
+        command::element_details(&support::worker_for(&cli), &ui, missing),
     );
     assert!(matches!(props.state(), Some(State::Unknown { .. })));
     assert!(props.details().is_none());
@@ -480,7 +505,7 @@ fn an_unreadable_element_is_unknown_and_an_engine_refusal_publishes_nothing() {
     let mut props = Properties::default();
     props.load(
         PLATE,
-        command::element_details(&cli, &nowhere, PLATE, &Stats::default()),
+        command::element_details(&support::worker_for(&cli), &nowhere, PLATE),
     );
     assert!(matches!(props.state(), Some(State::Unknown { .. })));
 
@@ -620,7 +645,7 @@ fn named_level_assignment_changes_only_the_relationship_and_can_be_reset_or_remo
         ],
     );
     let before = ok(&cli, &["inspect-elements", "--store", s(&store)]);
-    let details = command::element_details(&cli, &store, PLATE, &Stats::default()).unwrap();
+    let details = command::element_details(&support::worker_for(&cli), &store, PLATE).unwrap();
     assert_eq!(
         details.levels,
         vec![(level.into(), "First floor".into(), 3500.0)]
@@ -662,7 +687,7 @@ fn named_level_assignment_changes_only_the_relationship_and_can_be_reset_or_remo
         .0
         .unwrap();
     assert_eq!(
-        command::element_details(&cli, &store, PLATE, &Stats::default())
+        command::element_details(&support::worker_for(&cli), &store, PLATE)
             .unwrap()
             .level,
         None

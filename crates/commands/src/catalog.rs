@@ -49,6 +49,16 @@ pub struct Revision {
     pub sequence: u64,
 }
 
+impl From<&session::pipeline::RevisionSummary> for Revision {
+    fn from(revision: &session::pipeline::RevisionSummary) -> Self {
+        Self {
+            id: revision.revision_id.clone(),
+            manifest: revision.manifest_digest.to_string(),
+            sequence: revision.sequence,
+        }
+    }
+}
+
 /// Section properties needed to choose and preview a profile.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Profile {
@@ -109,6 +119,15 @@ pub struct Level {
     pub name: String,
     /// Elevation in millimetres.
     pub elevation_mm: f64,
+}
+
+/// Levels offered by the verified model, in identity order.
+pub fn level_choices(inspection: &Inspection) -> impl Iterator<Item = Level> {
+    inspection.levels.levels().map(|(id, level)| Level {
+        id: id.to_string(),
+        name: level.name.clone(),
+        elevation_mm: level.elevation_mm,
+    })
 }
 
 /// Model definitions and environment presets pinned with one accepted snapshot.
@@ -189,11 +208,7 @@ pub fn catalog(store: &Path, inspection: &Inspection) -> Result<Catalog, Refusal
         })
     };
     Ok(Catalog {
-        revision: Revision {
-            id: inspection.revision.revision_id.clone(),
-            manifest: inspection.revision.manifest_digest.to_string(),
-            sequence: inspection.revision.sequence,
-        },
+        revision: (&inspection.revision).into(),
         profiles,
         materials,
         part_presets: presets
@@ -209,15 +224,7 @@ pub fn catalog(store: &Path, inspection: &Inspection) -> Result<Catalog, Refusal
                 thickness_mm: preset.thickness_mm,
             })
             .collect(),
-        levels: crate::level::views(&inspection.levels)
-            .into_iter()
-            .take(CATALOGUE_CHOICES)
-            .map(|level| Level {
-                id: level.id.to_string(),
-                name: level.name,
-                elevation_mm: level.elevation_mm,
-            })
-            .collect(),
+        levels: level_choices(inspection).take(CATALOGUE_CHOICES).collect(),
         filters: presets
             .filters
             .iter()

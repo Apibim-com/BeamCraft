@@ -16,7 +16,10 @@
 //! Plate contour editing and member profile/axis editing remain separate tools.
 
 use crate::edit::sequence_of;
-use crate::tools::{FormError, MAX_TEXT, ToolError, decode, rejection, text};
+use crate::tools::{FormError, MAX_TEXT, ToolError, text};
+#[cfg(test)]
+use crate::tools::{decode, rejection};
+use beamcraft_commands::part_view;
 use beamcraft_json::Json;
 use beamcraft_model::limits::{COORDINATE_CAP_MM, DIMENSION_CAP_MM};
 use std::path::Path;
@@ -154,10 +157,118 @@ pub struct Details {
     pub quantities: Quantities,
 }
 
+impl From<part_view::Part> for Details {
+    fn from(part: part_view::Part) -> Self {
+        let (material, material_name) = part.material.map_or((None, None), |material| {
+            (Some(material.digest), material.name)
+        });
+        let quantities = part.quantities;
+        let mut details = Self {
+            id: part.id.to_string(),
+            kind: String::new(),
+            revision: part.revision.into(),
+            name: part.name,
+            class: part.class,
+            material,
+            material_name,
+            translation_mm: part.translation_mm,
+            orientation_xyzw: Some(part.orientation_xyzw),
+            contour: None,
+            thickness_mm: None,
+            thickness_side: None,
+            plate_size_mm: None,
+            section_mm: None,
+            axis_points_mm: None,
+            profile: None,
+            profile_name: None,
+            roll_rad: None,
+            section_placement: None,
+            level: part.level,
+            levels: part
+                .levels
+                .into_iter()
+                .map(|level| (level.id, level.name, level.elevation_mm))
+                .collect(),
+            shared_definition: part
+                .shared_definition
+                .map(|shared| (shared.owner.to_string(), shared.part_count)),
+            quantities: Quantities {
+                stored_volume_freshness: quantities.stored_volume_freshness,
+                stored_mass_freshness: quantities.stored_mass_freshness,
+                volume_mm3: Some(quantities.volume_mm3),
+                volume_status: Some(quantities.volume_status),
+                mass_kg: quantities.mass_kg,
+                mass_status: Some(quantities.mass_status),
+                density_kg_m3: quantities.density_kg_m3,
+            },
+        };
+        match part.geometry {
+            part_view::Geometry::Plate {
+                size_mm,
+                thickness_mm,
+                thickness_side,
+                contour,
+            } => {
+                details.kind = "plate".into();
+                details.thickness_mm = Some(thickness_mm);
+                details.thickness_side = Some(thickness_side);
+                details.plate_size_mm = Some(size_mm);
+                details.contour = contour.map(|contour| crate::edit::PlateContour {
+                    points: contour.points,
+                    corners: contour
+                        .corners
+                        .into_iter()
+                        .map(|(vertex, treatment)| {
+                            use steel::model::command::{CornerTreatment, PlateCorner};
+                            let treatment = match treatment {
+                                part_view::Treatment::Chamfer([d1_mm, d2_mm]) => {
+                                    CornerTreatment::Chamfer { d1_mm, d2_mm }
+                                }
+                                part_view::Treatment::Round(radius_mm) => {
+                                    CornerTreatment::Round { radius_mm }
+                                }
+                            };
+                            PlateCorner { vertex, treatment }
+                        })
+                        .collect(),
+                    translation_mm: part.translation_mm,
+                    orientation_xyzw: part.orientation_xyzw,
+                });
+            }
+            part_view::Geometry::Member {
+                kind,
+                profile,
+                section_mm,
+                endpoints_mm,
+                roll_rad,
+                section_placement,
+            } => {
+                details.kind = kind;
+                details.profile = Some(profile.digest);
+                details.profile_name = profile.name;
+                details.section_mm = Some(section_mm);
+                details.axis_points_mm = endpoints_mm;
+                details.roll_rad = roll_rad;
+                details.section_placement = section_placement.map(|placement| SectionPosition {
+                    plane: placement.plane,
+                    plane_offset_mm: placement.plane_offset_mm,
+                    depth: placement.depth,
+                    depth_offset_mm: placement.depth_offset_mm,
+                    start_offset_mm: placement.start_offset_mm,
+                    end_offset_mm: placement.end_offset_mm,
+                });
+            }
+        }
+        details
+    }
+}
+
+#[cfg(test)]
 fn unreadable() -> ToolError {
     ToolError::local("UNREADABLE_REPLY", "the CLI reply lacks a field")
 }
 
+#[cfg(test)]
 fn floats<const N: usize>(json: &Json) -> Option<[f64; N]> {
     let items = json.array().ok()?;
     if items.len() != N {
@@ -170,10 +281,12 @@ fn floats<const N: usize>(json: &Json) -> Option<[f64; N]> {
     Some(out)
 }
 
+#[cfg(test)]
 fn optional_float(json: &Json, key: &str) -> Option<f64> {
     json.get(key).ok()?.float().ok().filter(|v| v.is_finite())
 }
 
+#[cfg(test)]
 fn read_quantities(element: &Json) -> Quantities {
     let volume = element.get("quantities").and_then(|q| q.get("volume")).ok();
     let mass = element.get("quantities").and_then(|q| q.get("mass")).ok();
@@ -200,11 +313,8 @@ fn read_quantities(element: &Json) -> Quantities {
 /// translation, a plate's thickness) and the revision are required: without them the element's
 /// properties are unknown and the reply is `UNREADABLE_REPLY`. Everything else is optional and
 /// stays `None` when absent. An id the revision does not hold is `NOT_FOUND`.
-pub fn parse_details(
-    id: &str,
-    exit_code: Option<i32>,
-    stdout: &[u8],
-) -> Result<Details, ToolError> {
+#[cfg(test)]
+fn parse_details(id: &str, exit_code: Option<i32>, stdout: &[u8]) -> Result<Details, ToolError> {
     let reply = decode(stdout)?;
     if let Some(error) = rejection(&reply, exit_code) {
         return Err(error);

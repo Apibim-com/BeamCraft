@@ -6,11 +6,8 @@
 //! made here. Output is read with a cap and the process is killed after a deadline; a read-only
 //! lookup is also killed as soon as its answer is no longer wanted.
 
-use crate::edit::{
-    Edit, EditKind, Edited, ElementInfo, Ray, inspect_element_args, parse_edited,
-    parse_element_info,
-};
-use crate::props::{Details, PropertyEdit, parse_details};
+use crate::edit::{Edit, EditKind, Edited, ElementInfo, Ray, parse_edited};
+use crate::props::{Details, PropertyEdit};
 use crate::publish::{Published, Status};
 use crate::stats::Stats;
 use crate::tools::{
@@ -274,55 +271,34 @@ impl Selected {
     }
 }
 
-/// Looks up one element of the accepted revision.
-pub fn element_info(
-    cli: &Path,
-    store: &Path,
-    id: &str,
-    stats: &Stats,
-) -> Result<ElementInfo, ToolError> {
-    lookup(cli, store, id, &NEVER, stats).0
+/// Looks up an element of the accepted revision.
+pub fn element_info(worker: &Path, store: &Path, id: &str) -> Result<ElementInfo, ToolError> {
+    element_details(worker, store, id).map(|details| details.info())
 }
 
-/// Reads the properties of one element of the accepted revision, with the revision they come from.
-pub fn element_details(
-    cli: &Path,
-    store: &Path,
-    id: &str,
-    stats: &Stats,
-) -> Result<Details, ToolError> {
-    lookup(cli, store, id, &NEVER, stats).1
+/// Reads properties of a part from the accepted revision.
+pub fn element_details(worker: &Path, store: &Path, id: &str) -> Result<Details, ToolError> {
+    lookup(worker, store, id, &Cancellation::default())
 }
 
-/// [`element_info`] and [`element_details`] of one element from one `inspect-elements --element ID`:
-/// one process and one inspection, with a reply of one element whatever the size of the model.
-/// `cancel` gives it up ([`run_cancellable`]).
+/// Reads the selected properties in one cancellable worker request.
 pub fn lookup(
-    cli: &Path,
+    worker: &Path,
     store: &Path,
     id: &str,
-    cancel: &AtomicBool,
-    stats: &Stats,
-) -> (Result<ElementInfo, ToolError>, Result<Details, ToolError>) {
-    // An id no revision can hold is not in this one (the CLI would refuse it as malformed).
-    if ElementId::parse(id).is_err() {
-        let gone = ToolError::local("NOT_FOUND", "the element is not in the accepted revision");
-        return (Err(gone.clone()), Err(gone));
-    }
-    match run_cancellable(
-        cli,
-        &inspect_element_args(store, id),
-        DEADLINE,
-        MAX_OUTPUT,
-        cancel,
-        stats,
-    ) {
-        Ok(output) => (
-            parse_element_info(id, output.code, &output.stdout),
-            parse_details(id, output.code, &output.stdout),
-        ),
-        Err(e) => (Err(e.clone()), Err(e)),
-    }
+    cancel: &Cancellation,
+) -> Result<Details, ToolError> {
+    let id = ElementId::parse(id).map_err(|_| {
+        ToolError::local("NOT_FOUND", "the element is not in the accepted revision")
+    })?;
+    let control = control_for(cancel.clone())?;
+    let part = beamcraft_commands::worker::part_details_at(
+        worker,
+        &store.to_string_lossy(),
+        id,
+        &control,
+    )?;
+    Ok(part.into())
 }
 
 /// Picks along `ray` on `snapshot`, the snapshot the window shows, in this process: the
@@ -370,17 +346,14 @@ pub fn pick_id(
     Ok(picked)
 }
 
-/// Selects along `ray`: the engine's pick on `snapshot`, the snapshot the window shows, in this
-/// process, then [`lookup`] of the element it hit. A click costs one CLI process and one
-/// inspection; `cancel` gives the lookup up.
+/// Picks on the visible snapshot, then reads the hit's properties through the worker.
 #[allow(clippy::too_many_arguments)]
 pub fn select(
-    cli: &Path,
+    worker: &Path,
     store: &Path,
     snapshot: &ViewSnapshot,
     ray: &Ray,
-    cancel: &AtomicBool,
-    stats: &Stats,
+    cancel: &Cancellation,
     selection: SelectionFilter,
     view: Option<&beamcraft_engine::views::ModelView>,
     hidden: Option<&std::collections::BTreeSet<beamcraft_engine::ElementId>>,
@@ -389,8 +362,8 @@ pub fn select(
     let Some(id) = pick_id(snapshot, ray, selection, view, hidden, cut, false)? else {
         return Ok(None);
     };
-    let (info, details) = lookup(cli, store, &id, cancel, stats);
-    Ok(Some(Selected { id, info, details }))
+    let details = lookup(worker, store, &id, cancel);
+    Ok(Some(Selected::from_details(id, details)))
 }
 
 /// Runs a previewed property edit (`update-element`) and reads its reply.
@@ -409,8 +382,8 @@ pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
         .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
 }
 
-fn worker_control() -> Result<Control, ToolError> {
-    Control::new(Some(DEADLINE.as_secs() * 1000), Cancellation::default())
+fn control_for(cancellation: Cancellation) -> Result<Control, ToolError> {
+    Control::new(Some(DEADLINE.as_secs() * 1000), cancellation)
         .map_err(beamcraft_commands::worker::Failure::from)
         .map_err(ToolError::from)
 }
@@ -420,7 +393,12 @@ pub fn publish(
     worker: &Path,
     target: beamcraft_commands::workspace::Target,
 ) -> Result<Published, ToolError> {
-    Ok(beamcraft_commands::worker::workspace_publish(worker, target, &worker_control()?)?.into())
+    Ok(beamcraft_commands::worker::workspace_publish(
+        worker,
+        target,
+        &control_for(Cancellation::default())?,
+    )?
+    .into())
 }
 
 /// Reads status for a published store and a workspace directory.
@@ -428,5 +406,10 @@ pub fn workspace_status(
     worker: &Path,
     target: beamcraft_commands::workspace::Target,
 ) -> Result<Status, ToolError> {
-    Ok(beamcraft_commands::worker::workspace_status(worker, target, &worker_control()?)?.into())
+    Ok(beamcraft_commands::worker::workspace_status(
+        worker,
+        target,
+        &control_for(Cancellation::default())?,
+    )?
+    .into())
 }

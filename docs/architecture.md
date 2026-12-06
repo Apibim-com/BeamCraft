@@ -245,6 +245,11 @@ The model library creates and seeds projects through the same project operation 
 `create-project`. Project creation resolves the author and environment, reserves the folder
 and applies template grids, levels and material definitions in the model worker.
 
+The viewport picks on its displayed snapshot and reads the selected part through one
+cancellable worker request. The verified reading includes placement, dimensions, quantities,
+level choices and linked-part ownership. The CLI and worker share the rules that project
+definition names, level choices, linked-part ownership and the mass display value.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on

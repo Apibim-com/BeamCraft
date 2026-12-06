@@ -246,22 +246,10 @@ pub struct ElementInfo {
     pub contour: Option<PlateContour>,
 }
 
-/// The arguments of the CLI command that reports one element of the accepted revision with its
-/// placement and properties (`inspect-elements --element ID`: a reply of one element, whatever the
-/// size of the model).
-pub fn inspect_element_args(store: &Path, id: &str) -> Vec<String> {
-    vec![
-        "inspect-elements".into(),
-        "--store".into(),
-        store.to_string_lossy().into_owned(),
-        "--element".into(),
-        id.to_owned(),
-    ]
-}
-
 /// Reads the reply of `inspect-elements` for one element. An id the revision does not hold is
 /// `NOT_FOUND`.
-pub fn parse_element_info(
+#[cfg(test)]
+fn parse_element_info(
     id: &str,
     exit_code: Option<i32>,
     stdout: &[u8],
@@ -316,6 +304,7 @@ pub fn parse_element_info(
 /// an unreadable reply, not "no grips": the CLI always reports the contour of a flat plate.
 /// Shared by the selection's light report and the properties panel's details, which read the
 /// same one-element reply and must agree.
+#[cfg(test)]
 pub(crate) fn plate_contour(
     element: &Json,
     translation_mm: [f64; 3],

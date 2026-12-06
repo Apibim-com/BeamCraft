@@ -42,6 +42,7 @@ use crate::tools::{BeamPlace, Choice, Created, MAX_TEXT, ToolError, ToolKind, To
 use crate::{Error, check_font, command, json_string, source};
 use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::element::ElementId;
+use beamcraft_host::control::Cancellation;
 use beamcraft_model::command::Placement;
 use session::settings::{self, CameraPreference, Settings};
 use std::collections::BTreeMap;
@@ -365,7 +366,7 @@ fn note_loaded(stats: &Stats, loaded: &Loaded) {
 struct SelectJob {
     asked: u64,
     rx: Receiver<Result<Option<Selected>, ToolError>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Cancellation,
     /// The window re-reads the selection after an edit: the user asked for nothing, so its
     /// answer keeps the edit's outcome in the status line and shows no "Looking up…".
     refresh: bool,
@@ -1825,15 +1826,12 @@ impl App {
     }
 
     /// Registers a lookup under a new epoch; returns the flag that gives it up.
-    fn begin_select(
-        &mut self,
-        rx: Receiver<Result<Option<Selected>, ToolError>>,
-    ) -> Arc<AtomicBool> {
-        let cancel = Arc::new(AtomicBool::new(false));
+    fn begin_select(&mut self, rx: Receiver<Result<Option<Selected>, ToolError>>) -> Cancellation {
+        let cancel = Cancellation::default();
         self.select_job = Some(SelectJob {
             asked: self.select_epoch.advance(),
             rx,
-            cancel: Arc::clone(&cancel),
+            cancel: cancel.clone(),
             refresh: false,
         });
         cancel
@@ -1852,7 +1850,7 @@ impl App {
             self.empty_click();
             return;
         };
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = self.begin_select(rx);
         let selection = if self.selection.assembly_select_mode() {
@@ -1930,18 +1928,21 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-pick".into())
             .spawn(move || {
-                let _ = tx.send(command::select(
-                    &cli,
-                    &store,
-                    &snapshot,
-                    &ray,
-                    &cancel,
-                    &stats,
-                    selection,
-                    view.as_ref(),
-                    overlay.as_ref().map(|o| o.hidden()),
-                    cut.as_ref(),
-                ));
+                let _read = stats.select_reads.track();
+                let picked = command::model_worker().and_then(|worker| {
+                    command::select(
+                        &worker,
+                        &store,
+                        &snapshot,
+                        &ray,
+                        &cancel,
+                        selection,
+                        view.as_ref(),
+                        overlay.as_ref().map(|o| o.hidden()),
+                        cut.as_ref(),
+                    )
+                });
+                let _ = tx.send(picked);
             });
         if spawned.is_err() {
             self.select_job = None;
@@ -1950,11 +1951,11 @@ impl App {
     }
 
     /// Drops any lookup in flight: its result is no longer wanted (Esc, an accepted edit, a
-    /// newer lookup), so its CLI process is stopped as well (issue 26, finding 9).
+    /// newer lookup), so its worker process is stopped as well (issue 26, finding 9).
     fn invalidate_select(&mut self) {
         self.select_epoch.advance();
         if let Some(job) = self.select_job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel.cancel();
         }
     }
 
@@ -2508,7 +2509,7 @@ impl App {
         };
         // This lookup replaces any one in flight.
         self.invalidate_select();
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = self.begin_select(rx);
         if let Some(job) = self.select_job.as_mut() {
@@ -2518,17 +2519,15 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-info".into())
             .spawn(move || {
-                let (info, details) = command::lookup(&cli, &store, &id, &cancel, &stats);
+                let _read = stats.select_reads.track();
+                let details = command::model_worker()
+                    .and_then(|worker| command::lookup(&worker, &store, &id, &cancel));
                 // An element the revision no longer holds clears the selection; any other
                 // failure keeps it selected without details, so the move form is emptied
                 // rather than left with the position from before the edit.
-                let reply = match info {
+                let reply = match &details {
                     Err(e) if e.code == "NOT_FOUND" => None,
-                    info => Some(Selected {
-                        id: id.clone(),
-                        info,
-                        details,
-                    }),
+                    _ => Some(Selected::from_details(id, details)),
                 };
                 let _ = tx.send(Ok(reply));
             });
@@ -3997,6 +3996,7 @@ impl App {
             last_commit_ok: self.last_commit_ok,
             selects_finished: self.selects_finished,
             select_busy: self.select_job.is_some(),
+            active_select_reads: self.stats.select_reads.get(),
             target: self
                 .views
                 .active_pane()
@@ -4649,7 +4649,6 @@ pub(crate) mod tests {
     use eframe::egui_wgpu;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
     /// The workspace's `beamcraft` CLI binary, found beside the running test binary through
     /// any cargo build layout: cargo ≤1.99 hardlinks tests into `target/debug/deps`, so two
@@ -6412,13 +6411,9 @@ pub(crate) mod tests {
             .unwrap()
             .string()
             .unwrap();
-        let mut details = crate::command::element_details(
-            &cli,
-            &app.source.store,
-            member_id,
-            &crate::stats::Stats::default(),
-        )
-        .unwrap();
+        let worker = super::command::model_worker().unwrap();
+        let mut details =
+            crate::command::element_details(&worker, &app.source.store, member_id).unwrap();
         details.quantities.stored_volume_freshness = Some("stale".into());
         let stamp = details.revision.clone();
         app.props.load(member_id, Ok(details));
@@ -9672,10 +9667,10 @@ pub(crate) mod tests {
         let Some(mut app) = headless() else { return };
         let (_tx, rx) = std::sync::mpsc::channel();
         let cancel = app.begin_select(rx);
-        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!cancel.is_cancelled());
         // What Esc, an accepted edit and a newer lookup do.
         app.invalidate_select();
-        assert!(cancel.load(Ordering::Relaxed), "its CLI process is stopped");
+        assert!(cancel.is_cancelled(), "its worker process is stopped");
         assert!(app.select_job.is_none());
     }
 
