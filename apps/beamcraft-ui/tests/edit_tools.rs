@@ -777,6 +777,118 @@ fn arrays_match_the_cli_and_refuse_oversized_counts_with_only_the_worker_install
 }
 
 #[test]
+fn fabrication_through_the_worker_matches_the_cli_and_keeps_refused_edits_atomic() {
+    use beamcraft_commands::worker::{
+        CuttingPlane, FabricatePart, FabricationEdit, HoleInput, fabricate_part_at,
+    };
+    use beamcraft_host::control::Control;
+    use beamcraft_model::id::{ElementId, OpId};
+    use steel::model::command::KeepSide;
+
+    let Some(cli) = cli() else { return };
+    let stores = Stores::new();
+    let (native, hand) = (stores.ui(), stores.hand());
+    for store in [&native, &hand] {
+        two_plates(&cli, store);
+    }
+    let binary = support::worker_for(&cli);
+    let worker = stores.root.join(binary.file_name().unwrap());
+    std::fs::copy(binary, &worker).unwrap();
+    assert!(!stores.root.join(cli.file_name().unwrap()).exists());
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let apply = |edit| {
+        fabricate_part_at(
+            &worker,
+            FabricatePart {
+                store: native.clone(),
+                actor: None,
+                target: ElementId::parse(A).unwrap(),
+                edit,
+            },
+            &control,
+        )
+    };
+    let authored = "019a7bf0-0000-7000-8000-00000000b001";
+    let original = state(&cli, &native);
+    let hole = HoleInput::PlateRectangle {
+        corner_mm: [100.0, 100.0],
+        dimensions_mm: [50.0, 30.0],
+    };
+    apply(FabricationEdit::AddHole(hole)).unwrap();
+    ok(
+        &cli,
+        &[
+            "add-hole",
+            "--store",
+            s(&hand),
+            "--id",
+            A,
+            "--operation-id",
+            authored,
+            "--hole-rect",
+            "100,100,50,30",
+        ],
+    );
+    assert_eq!(state(&cli, &native), state(&cli, &hand));
+    let parts = ok(&cli, &["inspect-elements", "--store", s(&native)]);
+    let plate = at(&parts, &["plates"])
+        .array()
+        .unwrap()
+        .iter()
+        .find(|part| text(part, &["element_id"]) == A)
+        .unwrap();
+    let record = at(plate, &["hole_records"])
+        .array()
+        .unwrap()
+        .first()
+        .unwrap();
+    let hole_id = OpId::parse(&text(record, &["operation_id"])).unwrap();
+    let before = head(&cli, &native);
+    assert!(apply(FabricationEdit::AddHole(hole)).is_err());
+    assert_eq!(head(&cli, &native), before);
+    apply(FabricationEdit::RemoveHole(hole_id)).unwrap();
+    ok(
+        &cli,
+        &[
+            "remove-hole",
+            "--store",
+            s(&hand),
+            "--id",
+            A,
+            "--operation-id",
+            authored,
+        ],
+    );
+    assert_eq!(state(&cli, &native), original);
+
+    let plane = CuttingPlane {
+        point_mm: [500.0, 0.0, 0.0],
+        normal: [1.0, 0.0, 0.0],
+        keep: KeepSide::Positive,
+    };
+    apply(FabricationEdit::CutPlane(plane)).unwrap();
+    ok(
+        &cli,
+        &[
+            "cut-by-plane",
+            "--store",
+            s(&hand),
+            "--id",
+            A,
+            "--operation-id",
+            "019a7bf0-0000-7000-8000-00000000b002",
+            "--point",
+            "500,0,0",
+            "--normal",
+            "1,0,0",
+            "--keep",
+            "positive",
+        ],
+    );
+    assert_eq!(state(&cli, &native), state(&cli, &hand));
+}
+
+#[test]
 fn the_window_binary_refuses_a_store_and_a_workspace_together() {
     let ui = env!("CARGO_BIN_EXE_beamcraft-ui");
     // Both a store and a workspace is a usage error (the workspace is the store).

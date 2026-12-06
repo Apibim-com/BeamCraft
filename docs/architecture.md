@@ -293,6 +293,9 @@ front ends. The copy count is admitted before either adapter allocates identitie
 The Weld bench submits selected part identities and fillet properties to the same weld
 validation and publication used by the CLI.
 
+Fitting, cutting, splitting, combining and through-hole edits go through the same fabrication
+operations as the CLI. The worker submits typed part identities, millimetres and directions.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on
