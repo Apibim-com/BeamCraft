@@ -17,10 +17,9 @@ use beamcraft_engine::query::pick::SelectionFilter;
 use beamcraft_host::control::Cancellation;
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::camera::Camera;
+use beamcraft_ui::command;
 use beamcraft_ui::edit::{EditKind, Editor, Target, ndc_of, pick_in, pick_point_in, ray_through};
 use beamcraft_ui::scene::Scene;
-use beamcraft_ui::stats::Stats;
-use beamcraft_ui::{command, source};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,7 +210,7 @@ fn an_orthographic_click_picks_and_snaps_like_the_perspective_one() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
     two_plates(&cli, &stores.ui());
-    let snapshot = source::load(&cli, &stores.ui(), &Stats::default()).unwrap();
+    let snapshot = support::load_store(&stores.ui()).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     let (framing_target, extent) = scene.framing();
     let aspect = 1.6;
@@ -255,7 +254,7 @@ fn a_click_selects_what_the_engine_picks() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
     two_plates(&cli, &stores.ui());
-    let snapshot = source::load(&cli, &stores.ui(), &Stats::default()).unwrap();
+    let snapshot = support::load_store(&stores.ui()).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     let (framing_target, extent) = scene.framing();
     let aspect = 1.6;
@@ -395,7 +394,7 @@ fn a_click_selects_an_i_section_member_and_a_holed_plate() {
             HOLED,
         ],
     );
-    let snapshot = source::load(&cli, &stores.ui(), &Stats::default()).unwrap();
+    let snapshot = support::load_store(&stores.ui()).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     let (framing_target, extent) = scene.framing();
     let aspect = 1.6;
@@ -955,41 +954,4 @@ fn the_window_binary_refuses_a_file_store_root_before_any_window() {
     // The `--source` exemption needs real IFC bytes, and the headless `--source --screenshot`
     // render is covered end to end by the screenshot suite; the gate itself is unit-tested.
     std::fs::remove_file(&file).unwrap();
-}
-
-/// The no-argument launch is what a double-clicked app bundle does: the default session
-/// bootstraps a published store, forks a per-user workspace, and a rerun changes nothing.
-#[test]
-fn a_launch_without_arguments_bootstraps_a_default_workspace_and_forks_it_once() {
-    let Some(cli) = cli() else {
-        return;
-    };
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("v05-2-tests")
-        .join(format!(
-            "default-{}-{}",
-            crate::support::boot_nonce(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-    let _ = std::fs::remove_dir_all(&root);
-
-    let (workspace, published) =
-        source::default_workspace_at(&root, &cli, &Stats::default()).unwrap();
-    assert!(workspace.is_dir());
-    assert!(published.is_dir());
-    let status = [
-        "inspect-workspace",
-        "--store",
-        s(&published),
-        "--workspace-dir",
-        s(&workspace),
-    ];
-    let before = format!("{:?}", ok(&cli, &status));
-
-    // A second launch reuses the session: same paths, no second fork, no new revision.
-    let again = source::default_workspace_at(&root, &cli, &Stats::default()).unwrap();
-    assert_eq!(again, (workspace.clone(), published.clone()));
-    assert_eq!(format!("{:?}", ok(&cli, &status)), before);
-
-    let _ = std::fs::remove_dir_all(&root);
 }

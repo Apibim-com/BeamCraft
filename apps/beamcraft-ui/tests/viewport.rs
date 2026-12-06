@@ -25,7 +25,7 @@ use beamcraft_ui::render::{DARK_BACKGROUND, Gpu, Renderer, Uploaded, wait};
 use beamcraft_ui::scene::{Scene, SelectedDraw, instance_bytes};
 use beamcraft_ui::stats::Stats;
 use beamcraft_ui::tools::{ToolKind, Tools};
-use beamcraft_ui::{Error, command, source};
+use beamcraft_ui::{Error, command};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -358,8 +358,7 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
             "0,2000,0",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root, &stats).unwrap();
+    let snapshot = support::load_store(&root).unwrap();
     // The viewport sees the engine's snapshot of the head: the same token inspect-elements reports.
     let inspect = run(&cli, &["inspect-elements", "--store", store]);
     assert!(inspect.contains(snapshot.token().as_str()));
@@ -379,7 +378,7 @@ fn the_accepted_revision_of_a_store_is_the_viewport_scene() {
     // A store without a revision is the typed empty state, not a failure.
     let empty = root.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    match source::load(&cli, &empty, &stats) {
+    match support::load_store(&empty) {
         Err(Error::NoRevision) => (),
         other => panic!("expected the empty-store state, got {other:?}"),
     }
@@ -568,11 +567,10 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v03-tests-oriented");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let stats = Stats::default();
     // Both stores go through the same path the Commit button runs: form -> preview -> commit.
     let member_of = |store: &Path, roll: &str| {
         let mut tools = Tools::default();
-        let definitions = command::definitions(&cli, store, &stats).unwrap();
+        let definitions = support::definitions(store).unwrap();
         tools.apply_definitions(Ok(definitions));
         let digest = tools.definitions.profiles[0].digest.clone();
         assert!(tools.definitions.profiles[0].rect_mm.is_some());
@@ -629,7 +627,7 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
     // The unrolled section frame, by hand: width 200 along X_m = +Y, height 300 along
     // Y_m = (-1,0,1)/sqrt(2), so the box reaches 100 in Y and 150/sqrt(2) outside the axis.
     let plain = Scene::from_snapshot(
-        &source::load(&cli, &plain_store, &stats).unwrap(),
+        &support::load_store(&plain_store).unwrap(),
         Representation::Full,
     )
     .unwrap();
@@ -647,7 +645,7 @@ fn an_oriented_beam_created_through_the_ui_renders_a_rotated_silhouette() {
 
     let gpu = gpu();
     let rolled = Scene::from_snapshot(
-        &source::load(&cli, &rolled_store, &stats).unwrap(),
+        &support::load_store(&rolled_store).unwrap(),
         Representation::Full,
     )
     .unwrap();
@@ -752,7 +750,7 @@ fn a_bolt_group_shows_its_fasteners_in_the_viewport() {
             "150",
         ],
     );
-    let snapshot = source::load(&cli, &root.join("store"), &Stats::default()).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     // Two plates share one mesh; the group adds its merged fastener mesh.
     assert_eq!(scene.elements, 3);
@@ -905,8 +903,7 @@ fn a_din_bolt_group_on_the_knee_brace_joint_shows_the_full_stack_in_the_viewport
             "none",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root.join("store"), &stats).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     assert_eq!(scene.elements, 3);
     // The merged stack of both fasteners, by hand from the library definition (head across
@@ -1061,8 +1058,7 @@ fn the_default_catalogue_set_colours_the_element_classes_in_the_viewport() {
             "none",
         ],
     );
-    let stats = Stats::default();
-    let snapshot = source::load(&cli, &root.join("store"), &stats).unwrap();
+    let snapshot = support::load_store(&root.join("store")).unwrap();
     assert_eq!(snapshot.len(), 3, "the member, the plate and the group");
     // The window's own evaluation path: the built-in catalogue set against the store head.
     let set = beamcraft_ui::colour_sets::Sets::default()

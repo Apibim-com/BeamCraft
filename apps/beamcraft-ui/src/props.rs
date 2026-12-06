@@ -15,14 +15,16 @@
 //! assignment through the existing update command. Levels are read from the pinned inspection.
 //! Plate contour editing and member profile/axis editing remain separate tools.
 
-use crate::edit::sequence_of;
-use crate::tools::{FormError, MAX_TEXT, ToolError, text};
 #[cfg(test)]
-use crate::tools::{decode, rejection};
+use crate::edit::sequence_of;
+use crate::tools::{FormError, MAX_TEXT, ToolError};
+#[cfg(test)]
+use crate::tools::{decode, rejection, text};
 use beamcraft_commands::part_creation::Profile;
 use beamcraft_commands::part_view;
 pub use beamcraft_commands::part_view::SectionPosition;
 use beamcraft_commands::worker::{Properties as Changes, Replace, UpdatePart};
+#[cfg(test)]
 use beamcraft_json::Json;
 use beamcraft_model::id::ElementId;
 use beamcraft_model::limits::{COORDINATE_CAP_MM, DIMENSION_CAP_MM};
@@ -51,6 +53,7 @@ impl From<beamcraft_commands::catalog::Revision> for RevisionStamp {
 
 impl RevisionStamp {
     /// Reads the `revision` object of an engine reply.
+    #[cfg(test)]
     pub fn from_json(revision: &Json) -> Option<Self> {
         Some(Self {
             revision_id: text(revision, "revision_id")?,

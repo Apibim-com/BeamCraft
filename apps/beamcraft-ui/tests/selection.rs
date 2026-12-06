@@ -19,8 +19,6 @@ use beamcraft_host::control::Cancellation;
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::command;
 use beamcraft_ui::edit::{Ray, pick_in};
-use beamcraft_ui::source;
-use beamcraft_ui::stats::Stats;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,7 +109,7 @@ fn fixture_with_plate() -> (Fixture, PathBuf, beamcraft_engine::ViewSnapshot, Ra
         "--new-id",
         PLATE,
     ]);
-    let snapshot = source::load(&f.cli, &store, &Stats::default()).unwrap();
+    let snapshot = support::load_store(&store).unwrap();
     let ray = Ray {
         origin: [500.0, 250.0, 1000.0],
         direction: [0.0, 0.0, -1.0],

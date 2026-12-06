@@ -6,6 +6,7 @@
 
 pub use beamcraft_commands::part_creation::StraightKind as MemberKind;
 use beamcraft_commands::part_creation::{Member, NewPart, Outline, Profile, Shape};
+#[cfg(test)]
 use beamcraft_json::{Json, Limits};
 use std::fmt;
 use std::path::Path;
@@ -528,11 +529,13 @@ pub struct Created {
     pub replayed: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn decode(stdout: &[u8]) -> Result<Json, ToolError> {
     beamcraft_json::decode(stdout, &Limits::DEFAULT)
         .map_err(|_| ToolError::local("UNREADABLE_REPLY", "the CLI reply is not valid JSON"))
 }
 
+#[cfg(test)]
 pub(crate) fn text(json: &Json, key: &str) -> Option<String> {
     json.get(key)
         .ok()
@@ -541,6 +544,7 @@ pub(crate) fn text(json: &Json, key: &str) -> Option<String> {
 }
 
 /// The refusal in a reply, if the reply is one.
+#[cfg(test)]
 pub(crate) fn rejection(reply: &Json, exit_code: Option<i32>) -> Option<ToolError> {
     let outcome = text(reply, "outcome");
     let rejected = matches!(outcome.as_deref(), Some("rejected" | "outcome_unknown"));
@@ -795,220 +799,12 @@ impl Definitions {
     }
 }
 
-/// The arguments of the command that lists the definitions of `store`.
-pub fn definitions_args(store: &Path) -> Vec<String> {
-    vec![
-        "definitions".into(),
-        "--store".into(),
-        store.to_string_lossy().into_owned(),
-    ]
-}
-
-/// The most definitions listed in the panel.
-pub const MAX_CHOICES: usize = 1000;
-
 /// Prefix of a profile choice that is only in the project's environment, not in the model yet:
-/// the rest is its designation, which the CLI defines in the model when the member is created.
+/// the rest is its designation, resolved when the member is created.
 pub const BY_NAME: &str = "name:";
 
 fn short(digest: &str) -> &str {
     digest.get(..8).unwrap_or(digest)
-}
-
-fn dimension(definition: &Json, key: &str) -> Option<String> {
-    definition
-        .get(key)
-        .ok()
-        .and_then(|v| v.float().ok())
-        .map(|v| format!("{v}"))
-}
-
-fn extract_profile_meta(
-    entry: &Json,
-    designation: String,
-    family: String,
-    from_environment: bool,
-) -> (ProfileMeta, Option<[f64; 2]>) {
-    let w = entry.get("width_mm").ok().and_then(|v| v.float().ok());
-    let h = entry.get("height_mm").ok().and_then(|v| v.float().ok());
-    let extent_mm = w.zip(h).map(|(w, h)| [w, h]);
-    let mut parameters_mm = Vec::new();
-    if let Ok(Json::Object(map)) = entry.get("parameters_mm") {
-        for (k, v) in map {
-            if let Ok(val) = v.float() {
-                parameters_mm.push((k.clone(), val));
-            }
-        }
-    } else if let Some([w, h]) = extent_mm
-        && family == "rectangle"
-    {
-        parameters_mm.push(("b".into(), w));
-        parameters_mm.push(("h".into(), h));
-    }
-    let meta = ProfileMeta {
-        designation,
-        family,
-        standard: text(entry, "standard").filter(|s| !s.is_empty()),
-        extent_mm,
-        parameters_mm,
-        area_mm2: entry.get("area_mm2").ok().and_then(|v| v.float().ok()),
-        mass_per_meter_kg: entry
-            .get("mass_per_meter_kg")
-            .ok()
-            .and_then(|v| v.float().ok()),
-        from_environment,
-    };
-    (meta, extent_mm)
-}
-
-/// Reads the reply of `definitions`. Every definition that is not a material is offered as a
-/// profile; whether the engine accepts a kind for a member is the engine's decision.
-pub fn parse_definitions(exit_code: Option<i32>, stdout: &[u8]) -> Result<Definitions, ToolError> {
-    let reply = decode(stdout)?;
-    if let Some(error) = rejection(&reply, exit_code) {
-        return Err(error);
-    }
-    let unreadable = || ToolError::local("UNREADABLE_REPLY", "the CLI reply lacks a field");
-    let mut out = Definitions {
-        head: reply
-            .get("revision")
-            .ok()
-            .and_then(RevisionStamp::from_json),
-        ..Definitions::default()
-    };
-    // Profiles of the project's environment that the model does not define yet; the CLI defines
-    // one when a member is created from it.
-    let environment: Vec<Choice> = reply
-        .get("environment_profiles")
-        .and_then(Json::array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| {
-                    let designation = text(entry, "designation")?;
-                    let family = text(entry, "kind").unwrap_or_else(|| "i_shape".into());
-                    let digest = format!("{BY_NAME}{designation}");
-                    let (meta, extent) =
-                        extract_profile_meta(entry, designation.clone(), family, true);
-                    out.profile_meta.insert(digest.clone(), meta);
-                    Some(Choice {
-                        label: designation,
-                        digest,
-                        rect_mm: extent,
-                    })
-                })
-                .take(MAX_CHOICES)
-                .collect()
-        })
-        .unwrap_or_default();
-    out.presets = reply
-        .get("environment_presets")
-        .and_then(Json::array)
-        .map(|list| {
-            list.iter()
-                .take(MAX_CHOICES)
-                .filter_map(|entry| {
-                    Some(PartPreset {
-                        id: text(entry, "id")?,
-                        kind: text(entry, "kind")?,
-                        name: text(entry, "name")?,
-                        class: match entry.get("class") {
-                            Ok(Json::Number(spelling)) => spelling.parse().unwrap_or(0),
-                            _ => 0,
-                        },
-                        material: text(entry, "material"),
-                        profile: text(entry, "profile"),
-                        thickness_mm: dimension(entry, "thickness_mm")
-                            .and_then(|t| t.parse::<f64>().ok()),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    // An entry that does not read is skipped: the environment's presets are offers, not state.
-    let listed = |key: &str| -> Vec<Json> {
-        reply
-            .get(key)
-            .and_then(Json::array)
-            .map(|list| list.iter().take(MAX_CHOICES).cloned().collect())
-            .unwrap_or_default()
-    };
-    out.view_filters = listed("environment_view_filters")
-        .iter()
-        .filter_map(|j| beamcraft_host::views::filter_from_json(j).ok())
-        .collect();
-    out.view_presets = listed("environment_view_presets")
-        .iter()
-        .filter_map(|j| beamcraft_host::presets::preset_from_json(j).ok())
-        .collect();
-    out.levels = reply
-        .get("levels")
-        .and_then(Json::array)
-        .map(|list| {
-            list.iter()
-                .take(MAX_CHOICES)
-                .filter_map(|entry| {
-                    Some(LevelChoice {
-                        id: text(entry, "id")?,
-                        name: text(entry, "name")?,
-                        elevation_mm: dimension(entry, "elevation_mm")?.parse().ok()?,
-                        elements: entry
-                            .get("elements")
-                            .ok()
-                            .and_then(|list| list.array().ok())
-                            .map_or(0, <[Json]>::len),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for definition in reply
-        .get("definitions")
-        .and_then(Json::array)
-        .map_err(|_| unreadable())?
-        .iter()
-        .take(MAX_CHOICES)
-    {
-        let digest = text(definition, "digest").ok_or_else(unreadable)?;
-        let kind = text(definition, "kind").ok_or_else(unreadable)?;
-        // The readable name the engine stores with the definition (A07.2) leads the label;
-        // definitions published before it fall back to the grade or designation they have.
-        let display = text(definition, "display_name").filter(|n| !n.is_empty());
-        if kind == "material" {
-            let grade = display
-                .or_else(|| text(definition, "grade"))
-                .unwrap_or_else(|| "material".into());
-            out.materials.push(Choice {
-                label: format!("{grade} ({})", short(&digest)),
-                digest,
-                rect_mm: None,
-            });
-        } else if kind != "fastener" {
-            // A fastener definition is not a section: the profile dropdown (v05-1 decision 4)
-            // and the menu's profile catalog list profiles only. The bolt catalog carries the
-            // fasteners.
-            let name = display
-                .or_else(|| text(definition, "designation"))
-                .unwrap_or_else(|| kind.clone());
-            let (width, height) = (
-                dimension(definition, "width_mm"),
-                dimension(definition, "height_mm"),
-            );
-            let size = match (&width, &height) {
-                (Some(w), Some(h)) => format!(" {w} x {h} mm"),
-                _ => String::new(),
-            };
-            let (meta, rect_mm) =
-                extract_profile_meta(definition, name.clone(), kind.clone(), false);
-            out.profile_meta.insert(digest.clone(), meta);
-            out.profiles.push(Choice {
-                label: format!("{name}{size} ({})", short(&digest)),
-                digest,
-                rect_mm,
-            });
-        }
-    }
-    out.profiles.extend(environment);
-    Ok(out)
 }
 
 /// The tools panel's state machine: edit, preview (stage one command), commit or cancel.
@@ -1536,11 +1332,14 @@ mod tests {
 
     #[test]
     fn a_profile_of_the_environment_is_offered_and_created_by_name() {
-        let reply = br#"{"definition_count":0,"definitions":[],"environment_profiles":[{"designation":"I-300x150","kind":"i_shape"}],"outcome":"definitions"}"#;
-        let definitions = parse_definitions(Some(0), reply).unwrap();
-        assert_eq!(definitions.profiles.len(), 1);
-        assert_eq!(definitions.profiles[0].digest, "name:I-300x150");
-        assert_eq!(definitions.profiles[0].label, "I-300x150");
+        let definitions = Definitions {
+            profiles: vec![Choice {
+                digest: "name:I-300x150".into(),
+                label: "I-300x150".into(),
+                rect_mm: Some([150.0, 300.0]),
+            }],
+            ..Definitions::default()
+        };
 
         let mut tools = Tools::default();
         tools.member.profile = Some("name:I-300x150".into());
@@ -1564,9 +1363,23 @@ mod tests {
 
     #[test]
     fn a_column_top_follows_the_level_or_the_height() {
-        let reply = br#"{"definition_count":0,"definitions":[],"levels":[{"id":"L1","name":"Roof","elevation_mm":6000},{"id":"L0","name":"Floor","elevation_mm":0}],"outcome":"definitions"}"#;
-        let definitions = parse_definitions(Some(0), reply).unwrap();
-        assert_eq!(definitions.levels.len(), 2);
+        let definitions = Definitions {
+            levels: vec![
+                LevelChoice {
+                    id: "L1".into(),
+                    name: "Roof".into(),
+                    elevation_mm: 6000.0,
+                    elements: 0,
+                },
+                LevelChoice {
+                    id: "L0".into(),
+                    name: "Floor".into(),
+                    elevation_mm: 0.0,
+                    elements: 0,
+                },
+            ],
+            ..Definitions::default()
+        };
         let mut form = MemberForm {
             kind: MemberKind::Column,
             ..MemberForm::default()
@@ -1608,12 +1421,48 @@ mod tests {
 
     #[test]
     fn a_new_part_starts_from_the_default_preset_of_its_kind() {
-        let reply = br#"{"definition_count":1,"definitions":[{"digest":"m1","kind":"material","display_name":"Steel","density_kg_m3":7850}],"environment_profiles":[{"designation":"H-200x200","kind":"i_shape"}],"environment_presets":[
-            {"id":"Column","kind":"column","name":"Column","class":1,"material":"Steel","profile":"H-200x200","thickness_mm":null},
-            {"id":"Plate","kind":"plate","name":"Plate","class":3,"material":"Steel","profile":null,"thickness_mm":12},
-            {"id":"Plate_Thin","kind":"plate","name":"Thin","class":4,"material":null,"profile":null,"thickness_mm":6}],"outcome":"definitions"}"#;
-        let definitions = parse_definitions(Some(0), reply).unwrap();
-        assert_eq!(definitions.presets.len(), 3);
+        let definitions = Definitions {
+            profiles: vec![Choice {
+                digest: "name:H-200x200".into(),
+                label: "H-200x200".into(),
+                rect_mm: None,
+            }],
+            materials: vec![Choice {
+                digest: "m1".into(),
+                label: "Steel".into(),
+                rect_mm: None,
+            }],
+            presets: vec![
+                PartPreset {
+                    id: "Column".into(),
+                    kind: "column".into(),
+                    name: "Column".into(),
+                    class: 1,
+                    material: Some("Steel".into()),
+                    profile: Some("H-200x200".into()),
+                    thickness_mm: None,
+                },
+                PartPreset {
+                    id: "Plate".into(),
+                    kind: "plate".into(),
+                    name: "Plate".into(),
+                    class: 3,
+                    material: Some("Steel".into()),
+                    profile: None,
+                    thickness_mm: Some(12.0),
+                },
+                PartPreset {
+                    id: "Plate_Thin".into(),
+                    kind: "plate".into(),
+                    name: "Thin".into(),
+                    class: 4,
+                    material: None,
+                    profile: None,
+                    thickness_mm: Some(6.0),
+                },
+            ],
+            ..Definitions::default()
+        };
 
         let mut tools = Tools::default();
         // Asked before the listing arrived: applied as soon as it does.
@@ -1719,57 +1568,6 @@ mod tests {
             message: "no revision".into(),
         };
         assert_eq!(tools.apply_definitions(Err(empty)), None);
-    }
-
-    #[test]
-    fn definitions_split_into_profiles_and_materials() {
-        // A07.2 definitions carry a stored display name; it leads the label.
-        let reply = format!(
-            r#"{{"definition_count":2,"definitions":[{{"density_kg_m3":7850,"digest":"{m}","display_name":"Structural steel","grade":"S355","kind":"material","used_by":[]}},{{"digest":"{DIGEST}","display_name":"Roof beams","height_mm":300,"kind":"rectangle","width_mm":200,"used_by":[]}}],"outcome":"definitions"}}"#,
-            m = "36281e26dd4affda6b39d884fe8a8bb04deb71684215741c188dac0806710ba9"
-        );
-        let definitions = parse_definitions(Some(0), reply.as_bytes()).unwrap();
-        assert_eq!(definitions.materials.len(), 1);
-        assert_eq!(definitions.profiles.len(), 1);
-        assert_eq!(definitions.profiles[0].digest, DIGEST);
-        // The rectangle dimensions also feed the display-only ghost preview.
-        assert_eq!(definitions.profiles[0].rect_mm, Some([200.0, 300.0]));
-        assert_eq!(definitions.materials[0].rect_mm, None);
-        assert_eq!(
-            definitions.profiles[0].label,
-            "Roof beams 200 x 300 mm (5d660ddd)"
-        );
-        assert_eq!(
-            definitions.materials[0].label,
-            "Structural steel (36281e26)"
-        );
-        // Definitions published before A07.2 have no display name: the designation or grade
-        // and the kind still label them.
-        let unnamed = format!(
-            r#"{{"definition_count":2,"definitions":[{{"density_kg_m3":7850,"digest":"{m}","display_name":null,"grade":"S355","kind":"material","used_by":[]}},{{"digest":"{DIGEST}","display_name":null,"height_mm":300,"kind":"rectangle","width_mm":200,"used_by":[]}}],"outcome":"definitions"}}"#,
-            m = "36281e26dd4affda6b39d884fe8a8bb04deb71684215741c188dac0806710ba9"
-        );
-        let definitions = parse_definitions(Some(0), unnamed.as_bytes()).unwrap();
-        assert_eq!(
-            definitions.profiles[0].label,
-            "rectangle 200 x 300 mm (5d660ddd)"
-        );
-        assert_eq!(definitions.materials[0].label, "S355 (36281e26)");
-        let error = parse_definitions(
-            Some(2),
-            br#"{"code":"NOT_FOUND","message":"no revision","outcome":"rejected"}"#,
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "NOT_FOUND");
-        assert_eq!(definitions_args(store()), ["definitions", "--store", "S"]);
-        // No revision object in the reply: the head is unknown, not invented.
-        assert_eq!(definitions.head, None);
-        let with_head = r#"{"definitions":[],"outcome":"definitions","revision":{"revision_id":"r9","sequence":"9","manifest_digest":"abc"}}"#;
-        let head = parse_definitions(Some(0), with_head.as_bytes())
-            .unwrap()
-            .head
-            .unwrap();
-        assert_eq!((head.sequence, head.manifest_digest.as_str()), (9, "abc"));
     }
 
     #[test]

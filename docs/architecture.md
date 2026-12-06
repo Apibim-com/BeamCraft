@@ -57,7 +57,7 @@ rest is desktop-native.
 ```mermaid
 flowchart TD
     user(["user, scripts, agents"]) --> cli
-    ui["beamcraft-ui<br/>window"] -. "runs as a process" .-> cli
+    ui["beamcraft-ui<br/>window"]
     cli["beamcraft-cli<br/>arguments and output"]
     ui -. "typed model requests" .-> worker["beamcraft-usd-worker"]
     cli -. "typed view requests" .-> worker
@@ -302,21 +302,20 @@ the CLI. The native window saves the resulting display settings through its view
 Reference browsing, attachment, placement and unit correction run through the worker and
 share the pinned reference operations with the CLI.
 
-The window's own state is not a CLI command. Settings, recent projects, project folders, the
-next free project name and the list of environments come from `session`, called in the window's
-process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on
-screen. The window therefore opens no project layers, but it reads the small environment layers
-through `session`, so it installs the steel discipline at start as the CLI does. It never depends
-on `beamcraft-cli`: an app does not depend on an app.
+The Numbering bench previews a verified proposal and commits its reviewed digest. The profile
+catalogue and Bolt bench share the definition and bolt operations used by the CLI. The drawing
+and sheet windows edit verified document revisions and write the same SVG and PDF files as
+the headless commands. Historical exports reopen the selected version's archived source.
 
-The direction is one command layer under both apps, as in a headless-first design where every
-action is a registered command that the CLI, the window and agents all call. Its first step is
-done: the commands, the steel decoders and `registry.rs` live in `beamcraft-commands`
-(`crates/commands`, #208), below both apps, and the CLI binary is argument parsing, help and
-rendering over it. The CLI reaches the per-kind operations only through `PartRecord` ("Platform
-and disciplines"). Next, the window calls the same library where it now starts a process, and
-`session` gains a long-lived session over a verified revision (#766). Until then modelling
-commands and `export-view` stay processes.
+A native installation places `beamcraft-usd-worker` beside `beamcraft-ui`. The UI consumes typed
+operation results, and the module boundary checker guards the UI against direct process launches
+outside its OS dialog module. The host limits worker requests and replies and cancels abandoned
+reads. A lost write acknowledgement prompts a read of the verified state.
+
+Window preferences, recent projects and the environment catalogue use `session`. These reads
+run on a background thread. Picking and snapping use the engine snapshot already on screen.
+The application operations live in `beamcraft-commands`, with the steel rules and geometry in
+`steel`.
 
 ## Geometry
 

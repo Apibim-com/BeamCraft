@@ -11,13 +11,13 @@
     clippy::panic
 )]
 
+use crate::support;
 use beamcraft_commands::worker::{EditGrid, GridOperation};
 use beamcraft_engine::query::pick::{SnapContext, SnapKind, SnapQuery, snap_with_context};
 use beamcraft_json::{Json, Limits};
 use beamcraft_ui::camera::Camera;
 use beamcraft_ui::grid::{CreatedGrid, GridForm, GridScene};
-use beamcraft_ui::source::{self, Known, Refreshed};
-use beamcraft_ui::stats::Stats;
+use beamcraft_ui::source::{Known, Refreshed};
 use beamcraft_ui::tools::ToolError;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -115,13 +115,7 @@ fn displayed_grid_can_be_picked_edited_and_restored_by_workspace_history() {
         workspace.to_str().unwrap(),
     ]);
     let initial = f.ok(&["list-grids", "--store", workspace.to_str().unwrap()]);
-    let read = source::reload(
-        &f.cli,
-        &workspace,
-        &Known::default(),
-        None,
-        &Stats::default(),
-    );
+    let read = support::refresh_store(&workspace, &Known::default(), None);
     let guides = read.grids.unwrap();
     let grid = guides.get(&created.id).unwrap();
     assert!(grid.editable);
@@ -224,15 +218,9 @@ fn displayed_grid_can_be_picked_edited_and_restored_by_workspace_history() {
             assert_eq!(a.get("label"), b.get("label"));
         }
     }
-    let reopened = source::reload(
-        &f.cli,
-        &workspace,
-        &Known::default(),
-        None,
-        &Stats::default(),
-    )
-    .grids
-    .unwrap();
+    let reopened = support::refresh_store(&workspace, &Known::default(), None)
+        .grids
+        .unwrap();
     let saved = &reopened.get(&created.id).unwrap().form;
     assert_eq!(saved.u.expression, "0 2*6500");
     assert_eq!(saved.u.labels, "1 2 3");
@@ -273,17 +261,11 @@ fn displayed_grid_can_be_picked_edited_and_restored_by_workspace_history() {
         .unwrap();
     beamcraft_ui::command::commit_edit(&crate::support::worker_for(&f.cli), deletion).unwrap();
     assert!(
-        source::reload(
-            &f.cli,
-            &workspace,
-            &Known::default(),
-            None,
-            &Stats::default()
-        )
-        .grids
-        .unwrap()
-        .grids
-        .is_empty()
+        support::refresh_store(&workspace, &Known::default(), None)
+            .grids
+            .unwrap()
+            .grids
+            .is_empty()
     );
     f.ok(&[
         "undo-workspace",
@@ -369,9 +351,8 @@ fn inserted_grid_matches_the_cli_and_is_displayed_from_one_pinned_read() {
                 }
             }
         }
-        let stats = Stats::default();
-        let refreshed = source::reload(&f.cli, &store, &Known::default(), None, &stats);
-        assert_eq!(stats.cli_runs.get(), 1);
+        let refreshed = support::refresh_store(&store, &Known::default(), None);
+        assert_eq!(refreshed.timing.processes, 1);
         let guides = refreshed.grids.unwrap();
         assert_eq!(guides.lines.len(), 6);
         let Refreshed::New(scene) = refreshed.scene.unwrap() else {
@@ -405,7 +386,7 @@ fn growing_both_coordinate_families_keeps_every_line_across_the_whole_grid() {
     let created = f
         .commit(GridForm::default().prepare(&store, Some(ACTOR)).unwrap())
         .unwrap();
-    let initial = source::reload(&f.cli, &store, &Known::default(), None, &Stats::default())
+    let initial = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     let original = &initial.get(&created.id).unwrap().form;
@@ -417,7 +398,7 @@ fn growing_both_coordinate_families_keeps_every_line_across_the_whole_grid() {
         .unwrap();
     assert!(matches!(&request.operation, GridOperation::Update(patch) if patch.fit_spans));
     f.commit(request).unwrap();
-    let enlarged = source::reload(&f.cli, &store, &Known::default(), None, &Stats::default())
+    let enlarged = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     let grid = enlarged.get(&created.id).unwrap();
@@ -447,7 +428,7 @@ fn growing_both_coordinate_families_keeps_every_line_across_the_whole_grid() {
     ]);
     let fit = beamcraft_ui::grid::fit_request(&store, &created.id, Some(ACTOR)).unwrap();
     f.commit(fit).unwrap();
-    let repaired = source::reload(&f.cli, &store, &Known::default(), None, &Stats::default())
+    let repaired = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     assert_eq!(enlarged, repaired);
@@ -483,7 +464,7 @@ fn edited_rotated_rectangle_uses_master_queries_and_preserves_placed_parts() {
         "3500",
     ]);
     let before = f.ok(&["inspect-elements", "--store", path]);
-    let initial = source::reload(&f.cli, &store, &Known::default(), None, &Stats::default())
+    let initial = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     let original = &initial.get(&created.id).unwrap().form;
@@ -502,8 +483,8 @@ fn edited_rotated_rectangle_uses_master_queries_and_preserves_placed_parts() {
     assert_eq!(before.get("plates"), after.get("plates"));
     let head = f.head(&store);
     // The window snaps in its own process, on the snapshot and the grids it shows.
-    let snapshot = source::load(&f.cli, &store, &Stats::default()).unwrap();
-    let shown = source::reload(&f.cli, &store, &Known::default(), None, &Stats::default())
+    let snapshot = support::load_store(&store).unwrap();
+    let shown = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     let context = SnapContext {
@@ -583,7 +564,6 @@ fn invalid_input_and_engine_refusals_publish_no_grid() {
     assert!(refused.message.contains("unique"));
     assert!(!refused.message.contains("GRID_LABEL_DUPLICATE"));
     assert_eq!(f.head(&store), before);
-    assert!(GridScene::from_reply(br#"{"outcome":"grids","grids":[{"u":{"lines":[{"label":"A","start_mm":[0,1],"end_mm":[0,1,0]}]},"v":{"lines":[]}}]}"#).is_err());
 }
 
 #[test]
@@ -593,7 +573,6 @@ fn drawn_line_forms_round_trip_through_the_worker_and_engine_snaps() {
     use beamcraft_ui::grid::{DrawAction, DrawLineForm};
     let f = Fixture::new();
     let store = f.root.join("ui");
-    let stats = Stats::default();
     let form = GridForm {
         rotation: "12.3456789".into(),
         origin: ["1000".into(), "2000".into()],
@@ -610,7 +589,7 @@ fn drawn_line_forms_round_trip_through_the_worker_and_engine_snaps() {
     assert_eq!(before, f.head(&store));
     let created = f.commit(request).unwrap();
     let id = created.id;
-    let properties = source::reload(&f.cli, &store, &Known::default(), None, &stats)
+    let properties = support::refresh_store(&store, &Known::default(), None)
         .grids
         .unwrap();
     let original = &properties.get(&id).unwrap().form;
@@ -636,31 +615,23 @@ fn drawn_line_forms_round_trip_through_the_worker_and_engine_snaps() {
         .unwrap();
     let inspect = || f.ok(&["list-grids", "--store", store.to_str().unwrap()]);
     let initial = inspect();
-    // The additive local endpoints must agree with what the user sees.
-    fn corrupt_local(json: &mut Json) {
-        match json {
-            Json::Object(fields) => {
-                if fields.contains_key("start_local_mm") {
-                    fields.insert(
-                        "start_local_mm".into(),
-                        Json::Array(vec![Json::uint(999), Json::uint(999)]),
-                    );
-                }
-                for value in fields.values_mut() {
-                    corrupt_local(value);
-                }
-            }
-            Json::Array(values) => {
-                for value in values {
-                    corrupt_local(value);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut corrupt = initial.clone();
-    corrupt_local(&mut corrupt);
-    assert!(GridScene::from_reply(&corrupt.encode(&Limits::DEFAULT).unwrap()).is_err());
+    // Reject a disagreement between the local snapping and displayed world endpoints.
+    let mut guides = beamcraft_commands::worker::store_view_at(
+        &support::worker_for(&f.cli),
+        store.to_str().unwrap(),
+        true,
+        None,
+    )
+    .unwrap()
+    .guides
+    .unwrap();
+    let mut lines = guides
+        .grids
+        .iter_mut()
+        .flat_map(|grid| grid.families.iter_mut())
+        .flat_map(|family| family.lines.iter_mut());
+    lines.next().unwrap().local[0] = [999.0, 999.0];
+    assert!(GridScene::from_guides(guides).is_err());
     let v = &at(&initial, &["grids"]).array().unwrap()[0]
         .get("v")
         .unwrap()
@@ -669,7 +640,7 @@ fn drawn_line_forms_round_trip_through_the_worker_and_engine_snaps() {
         .array()
         .unwrap()[0];
     line.axis = v.get("axis_id").unwrap().string().unwrap().into();
-    let read = source::reload(&f.cli, &store, &Known::default(), None, &stats);
+    let read = support::refresh_store(&store, &Known::default(), None);
     let guides = read.grids.unwrap();
     assert_eq!(guides.query_grids.len(), 1);
     assert!(!guides.get(&id).unwrap().editable);
@@ -736,7 +707,7 @@ fn drawn_line_forms_round_trip_through_the_worker_and_engine_snaps() {
     );
     // New data remains available after a fresh pinned reload.
     assert_eq!(
-        source::reload(&f.cli, &store, &Known::default(), None, &stats)
+        support::refresh_store(&store, &Known::default(), None)
             .grids
             .unwrap()
             .lines

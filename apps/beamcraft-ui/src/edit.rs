@@ -17,6 +17,7 @@ use beamcraft_engine::query::feature::FeatureKind;
 use beamcraft_engine::query::pick::{PickQuery, RayPick, SelectionFilter, pick};
 use beamcraft_engine::solid::rotate_vector;
 use beamcraft_engine::{ElementId, ViewSnapshot};
+#[cfg(test)]
 use beamcraft_json::Json;
 use beamcraft_model::limits::COORDINATE_CAP_MM;
 use std::path::Path;
@@ -977,6 +978,7 @@ impl Edited {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sequence_of(revision: &Json) -> Option<u64> {
     let value = revision.get("sequence").ok()?;
     value

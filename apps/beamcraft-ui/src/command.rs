@@ -1,203 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! Supervised model operations for native tools. Part creation, selection and publication use
-//! typed model requests. The remaining CLI-based workflows use the bounded subprocess runner.
+//! Supervised typed model operations for native tools.
 
 use crate::edit::{Edit, EditKind, Edited, ElementInfo, Ray};
 use crate::props::{Details, PropertyEdit};
 use crate::publish::{Published, Status};
-use crate::stats::Stats;
-use crate::tools::{
-    Created, Definitions, Prepared, ToolError, definitions_args, parse_definitions,
-};
+use crate::tools::{Created, Prepared, ToolError};
 use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::query::pick::SelectionFilter;
 use beamcraft_host::control::{Cancellation, Control};
 use beamcraft_model::id::ElementId;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-
-/// The longest a command may run before it is killed.
-pub const DEADLINE: Duration = Duration::from_secs(120);
-
-/// The most standard output read from one command.
-pub const MAX_OUTPUT: usize = 4 * 1024 * 1024;
-
-/// The cancel flag of a query nobody gives up.
-static NEVER: AtomicBool = AtomicBool::new(false);
-
-/// A finished process: its exit status (`None` when it was ended by a signal) and its output.
-#[derive(Debug)]
-pub struct Output {
-    /// The exit status.
-    pub code: Option<i32>,
-    /// Standard output, capped at [`MAX_OUTPUT`].
-    pub stdout: Vec<u8>,
-}
-
-/// Counts a running CLI process for the perf counters until it is dropped.
-struct Active<'a>(&'a Stats);
-
-impl<'a> Active<'a> {
-    fn new(stats: &'a Stats) -> Self {
-        stats.cli_runs.add(1);
-        stats.cli_active.add(1);
-        Self(stats)
-    }
-}
-
-impl Drop for Active<'_> {
-    fn drop(&mut self) {
-        self.0.cli_active.decrement();
-    }
-}
-
-fn drain(
-    stream: Option<impl Read + Send + 'static>,
-    cap: usize,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(stream) = stream {
-            let cap = u64::try_from(cap).unwrap_or(u64::MAX);
-            let mut limited = stream.take(cap.saturating_add(1));
-            if limited.read_to_end(&mut bytes).is_err() {
-                bytes.clear();
-            }
-            // Keep reading so the child never blocks on a full pipe.
-            let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
-        }
-        bytes
-    })
-}
-
-/// Runs `cli args...` and waits for it, at most `deadline`; output is capped at [`MAX_OUTPUT`].
-pub fn run(
-    cli: &Path,
-    args: &[String],
-    deadline: Duration,
-    stats: &Stats,
-) -> Result<Output, ToolError> {
-    run_capped(cli, args, deadline, MAX_OUTPUT, stats)
-}
-
-/// Like [`run`] with an explicit output cap (more than `cap` bytes of output is an error).
-pub fn run_capped(
-    cli: &Path,
-    args: &[String],
-    deadline: Duration,
-    cap: usize,
-    stats: &Stats,
-) -> Result<Output, ToolError> {
-    run_cancellable(cli, args, deadline, cap, &NEVER, stats)
-}
-
-/// Like [`run_capped`], and given up as soon as `cancel` is set: the process is killed (or never
-/// started) and the answer is `CANCELLED`. Only for read-only queries, whose answer can simply be
-/// dropped; a change command is never cancelled.
-#[allow(clippy::too_many_arguments)]
-pub fn run_cancellable(
-    cli: &Path,
-    args: &[String],
-    deadline: Duration,
-    cap: usize,
-    cancel: &AtomicBool,
-    stats: &Stats,
-) -> Result<Output, ToolError> {
-    let cancelled = || {
-        ToolError::local(
-            "CANCELLED",
-            "the lookup was no longer wanted and was stopped",
-        )
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return Err(cancelled());
-    }
-    let mut command = Command::new(cli);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console window flashes for the console-subsystem CLI.
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn().map_err(|e| {
-        ToolError::local(
-            "CLI_UNAVAILABLE",
-            format!("the beamcraft CLI could not be started ({})", e.kind()),
-        )
-    })?;
-    let _active = Active::new(stats);
-    let reader = drain(child.stdout.take(), cap);
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                stats.cli_ns.add_duration(started.elapsed());
-                break status;
-            }
-            Ok(None) if cancel.load(Ordering::Relaxed) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                stats.cli_ns.add_duration(started.elapsed());
-                stats.cli_killed.add(1);
-                let _ = reader.join();
-                return Err(cancelled());
-            }
-            Ok(None) if started.elapsed() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                stats.cli_ns.add_duration(started.elapsed());
-                let _ = reader.join();
-                return Err(ToolError::local(
-                    "OUTCOME_UNKNOWN",
-                    "the CLI did not finish in time and was stopped (reload to see whether the change was accepted)",
-                ));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                return Err(ToolError::local(
-                    "CLI_FAILED",
-                    format!("waiting for the CLI failed ({})", e.kind()),
-                ));
-            }
-        }
-    };
-    let stdout = reader.join().unwrap_or_default();
-    if stdout.len() > cap {
-        return Err(ToolError::local(
-            "CLI_FAILED",
-            "the CLI reply exceeds the size limit",
-        ));
-    }
-    Ok(Output {
-        code: status.code(),
-        stdout,
-    })
-}
 
 /// Commits a prepared part through the model worker.
 pub fn commit(worker: &Path, prepared: Prepared) -> Result<Created, ToolError> {
     let control = control_for(Cancellation::default())?;
     let part = beamcraft_commands::worker::create_part_at(worker, prepared.request, &control)?;
     Ok(Created::from_part(prepared.kind, part))
-}
-
-/// Lists the profile and material definitions of the store's accepted revision.
-pub fn definitions(cli: &Path, store: &Path, stats: &Stats) -> Result<Definitions, ToolError> {
-    let output = run(cli, &definitions_args(store), DEADLINE, stats)?;
-    parse_definitions(output.code, &output.stdout)
 }
 
 /// Runs one reviewed part edit or history step through the model worker.
@@ -366,7 +186,7 @@ pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
 }
 
 pub(crate) fn control_for(cancellation: Cancellation) -> Result<Control, ToolError> {
-    Control::new(Some(DEADLINE.as_secs() * 1000), cancellation)
+    Control::new(Some(120_000), cancellation)
         .map_err(beamcraft_commands::worker::Failure::from)
         .map_err(ToolError::from)
 }
