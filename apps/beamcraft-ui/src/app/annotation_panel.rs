@@ -325,11 +325,11 @@ impl App {
                     });
                 }
                 Tool::Mark => {
-                    crate::app::field(ui, "Attribute", &mut self.annotation.attribute, 140.0);
+                    crate::app::field(ui, "Attribute", &mut self.annotation.attribute);
                     ui.label("Pick the feature to mark; the text is the attribute's value.");
                 }
                 Tool::Leader => {
-                    crate::app::field(ui, "Text", &mut self.annotation.text, 180.0);
+                    crate::app::field(ui, "Text", &mut self.annotation.text);
                     ui.label(match self.annotation.leader_end {
                         Some(_) => "Pick the feature the leader points at.",
                         None => "Pick the leader's end point, then its feature.",

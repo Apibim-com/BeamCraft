@@ -41,6 +41,14 @@ pub enum ContourEdit {
         #[serde(with = "optional_treatment")]
         treatment: Option<CornerTreatment>,
     },
+    /// Changes several corner treatments in a single contour update.
+    SetCorners {
+        /// Vertex indices in the authored contour.
+        vertices: Vec<usize>,
+        /// New treatment. An absent value restores the sharp corner.
+        #[serde(with = "optional_treatment")]
+        treatment: Option<CornerTreatment>,
+    },
     /// Moves both endpoints of an edge by the same displacement.
     MoveEdge {
         /// Index of the edge's first vertex.
@@ -53,12 +61,24 @@ pub enum ContourEdit {
 mod optional_treatment {
     use super::CornerTreatment;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use steel::model::command::CornerStyle;
 
     #[derive(Serialize, Deserialize)]
     #[serde(remote = "CornerTreatment")]
     enum Treatment {
-        Chamfer { d1_mm: f64, d2_mm: f64 },
-        Round { radius_mm: f64 },
+        Chamfer {
+            d1_mm: f64,
+            d2_mm: f64,
+        },
+        Round {
+            radius_mm: f64,
+        },
+        Profile {
+            #[serde(with = "crate::part_view::CornerStyleWire")]
+            style: CornerStyle,
+            dimensions_mm: [f64; 2],
+            offsets_mm: [f64; 2],
+        },
     }
 
     #[derive(Serialize, Deserialize)]
@@ -134,6 +154,22 @@ pub fn edit_contour(
         }
         ContourEdit::SetCorner { vertex, treatment } => {
             contour_edit::set_corner(points, corners, vertex, treatment)
+        }
+        ContourEdit::SetCorners {
+            ref vertices,
+            treatment,
+        } => {
+            if vertices.len() > points.len() {
+                return Err(Refusal::new(
+                    ErrorCode::LimitExceeded,
+                    "too many selected contour corners",
+                ));
+            }
+            let mut corners = corners.clone();
+            for &vertex in vertices {
+                (_, corners) = contour_edit::set_corner(points, &corners, vertex, treatment)?;
+            }
+            Ok((points.clone(), corners))
         }
     }?;
     let request = UpdateRequest {

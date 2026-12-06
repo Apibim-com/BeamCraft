@@ -814,6 +814,32 @@ pub struct GridScene {
     pub part_classes: std::collections::BTreeMap<ElementId, i32>,
 }
 
+pub(crate) struct GridDisplay {
+    segments: Vec<Option<[[f64; 3]; 2]>>,
+    selected: Vec<std::ops::Range<usize>>,
+}
+
+pub(crate) fn guide_colour(palette: theme::Palette) -> egui::Color32 {
+    palette.link.gamma_multiply(0.6)
+}
+
+impl GridDisplay {
+    fn is_selected(&self, index: usize) -> bool {
+        self.selected.iter().any(|range| range.contains(&index))
+    }
+
+    pub(crate) fn guides(&self, origin: [f64; 3]) -> impl Iterator<Item = [[f32; 3]; 2]> + '_ {
+        self.segments
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, points)| {
+                let points = (*points).filter(|_| !self.is_selected(index))?;
+                let [ox, oy, oz] = origin;
+                Some(points.map(|[x, y, z]| [(x - ox) as f32, (y - oy) as f32, (z - oz) as f32]))
+            })
+    }
+}
+
 /// Properties read from the same engine inspection as the displayed guides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridProperties {
@@ -951,9 +977,8 @@ impl GridScene {
     }
 
     /// Picks a visible guide in screen pixels. This is display hit testing of engine endpoints.
-    /// `shown` is the view the pane displays: a line its depth slab leaves out is not drawn
-    /// (see [`Self::paint`]), so it is not picked either, and a click where nothing is drawn
-    /// selects no grid (the 584 recheck: an elevation's hidden lines still selected theirs).
+    /// Only guides within the active view's depth slab can be picked. In an elevation, hidden
+    /// axes are excluded even when they project onto the same screen line (issue 584 recheck).
     pub fn hit_test(
         &self,
         rect: egui::Rect,
@@ -1066,13 +1091,8 @@ impl GridScene {
         (centre, extent)
     }
 
-    /// Paints construction guides and labels using engine endpoints, without authoring geometry.
-    /// A bubble hangs outward off each line end, past the corner its line shares with the
-    /// crossing family, and a bubble that would cover one already placed is dropped: at a low
-    /// pitch or in an elevation the ends pile up, and stacked labels read as one long chain
-    /// (issue 562 items 35 and 38). A line seen nearly end-on owns no labels at all, so an
-    /// elevation does not draw a plan grid's labels on one horizontal line. The selected grid's
-    /// bubbles claim their places first. `shown` is the view the pane displays: in a vertical
+    /// Prepares the same world segments for the line pass and the label overlay.
+    /// `shown` is the view the pane displays: in a vertical
     /// view, lines outside its depth slab draw and label nothing, so an elevation on grid axis
     /// B labels B and not the family's first line, which an elevation flattens onto the same
     /// screen line (issue 584 item 8). A grid line stands for its vertical grid plane, which a
@@ -1080,19 +1100,16 @@ impl GridScene {
     /// (the 584 recheck: a level plan at 2000 with a ±500 depth lost every line). The work
     /// area is not part of the test: its box may lie strictly inside the spans while grid
     /// endpoints sit at the model limits, so requiring the endpoints inside would drop every
-    /// guide from a work-area view (PR 587 review). Returns the screen rectangles of the
-    /// bubbles it drew.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(
+    /// guide from a work-area view (PR 587 review).
+    pub(crate) fn display(
         &self,
-        ui: &egui::Ui,
         rect: egui::Rect,
         view: &View,
         origin: [f64; 3],
-        selected: Option<&str>,
+        selected: &[String],
         shown: Option<&beamcraft_engine::views::ModelView>,
         elevations: &[f64],
-    ) -> Vec<egui::Rect> {
+    ) -> GridDisplay {
         let in_view = |points: &[[f64; 3]; 2]| line_in_view(shown, points);
         // What each line draws as. A line seen end-on in an elevation or a section (a crossing
         // axis) stands for its vertical grid plane, so it draws upright through the levels, as
@@ -1121,22 +1138,41 @@ impl GridScene {
                 long(&upright).then_some(upright)
             })
             .collect();
+        let selected = selected
+            .iter()
+            .filter_map(|id| self.get(id))
+            .map(|grid| grid.lines.clone())
+            .collect();
+        GridDisplay { segments, selected }
+    }
+
+    /// Draws the labels and the grid strokes that belong above the model as editor overlays.
+    /// Bubbles sit beyond their line ends, with selected grids claiming spaces first. Returns
+    /// their screen rectangles so the level labels can avoid them.
+    pub(crate) fn paint(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        view: &View,
+        origin: [f64; 3],
+        display: &GridDisplay,
+        depth_tested: bool,
+    ) -> Vec<egui::Rect> {
         let painter = ui.painter_at(rect);
         let palette = theme::Palette::current(ui);
-        let selected_lines = selected
-            .and_then(|id| self.get(id))
-            .map(|g| g.lines.clone());
-        for (index, points) in segments.iter().enumerate() {
+        let is_selected = |index| display.is_selected(index);
+        for (index, points) in display.segments.iter().enumerate() {
             let Some(points) = points else {
                 continue;
             };
-            let active = selected_lines
-                .as_ref()
-                .is_some_and(|range| range.contains(&index));
+            let active = is_selected(index);
+            if !active && depth_tested {
+                continue;
+            }
             let color = if active {
                 theme::BRAND
             } else {
-                palette.link.gamma_multiply(0.6)
+                guide_colour(palette)
             };
             if let Some([a, b]) = project_segment(*points, rect, view, origin) {
                 painter.line_segment(
@@ -1148,22 +1184,15 @@ impl GridScene {
         // Labels in a second pass, the selected grid first, so its bubbles claim their places;
         // the stable sort keeps the model order within each group.
         let mut order: Vec<usize> = (0..self.lines.len()).collect();
-        order.sort_by_key(|index| {
-            usize::from(
-                !selected_lines
-                    .as_ref()
-                    .is_some_and(|range| range.contains(index)),
-            )
-        });
+        order.sort_by_key(|index| usize::from(!is_selected(*index)));
         let mut placed: Vec<egui::Rect> = Vec::new();
         for index in order {
-            let (Some(line), Some(Some(points))) = (self.lines.get(index), segments.get(index))
+            let (Some(line), Some(Some(points))) =
+                (self.lines.get(index), display.segments.get(index))
             else {
                 continue;
             };
-            let active = selected_lines
-                .as_ref()
-                .is_some_and(|range| range.contains(&index));
+            let active = is_selected(index);
             let Some([a, b]) = project_segment(*points, rect, view, origin) else {
                 continue;
             };
@@ -1315,7 +1344,8 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, None, &[]);
+                let display = scene.display(rect, &view, [0.0; 3], &[], None, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &display, false);
             },
         );
         output.textures_delta.clear();
@@ -1484,7 +1514,8 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, shown, &[]);
+                let display = scene.display(rect, &view, [0.0; 3], &[], shown, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &display, false);
             },
         );
         output.textures_delta.clear();
@@ -1786,7 +1817,8 @@ mod form_tests {
                 ..Default::default()
             },
             |ui| {
-                scene.paint(ui, rect, &view, [0.0; 3], None, None, &[]);
+                let display = scene.display(rect, &view, [0.0; 3], &[], None, &[]);
+                scene.paint(ui, rect, &view, [0.0; 3], &display, false);
             },
         );
         output.textures_delta.clear();

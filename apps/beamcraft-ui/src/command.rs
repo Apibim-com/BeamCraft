@@ -185,6 +185,35 @@ pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {
         .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
 }
 
+pub(crate) fn commit_properties(
+    worker: &Path,
+    store: &Path,
+    base: String,
+    changes: Vec<beamcraft_commands::worker::PropertyChange>,
+) -> Result<String, ToolError> {
+    let count = changes.len();
+    if count == 0 {
+        return Ok("The selected properties already have these values.".into());
+    }
+    commit_property_batch(worker, store, base, changes)?;
+    Ok(format!("Updated {count} elements."))
+}
+
+pub(crate) fn commit_property_batch(
+    worker: &Path,
+    store: &Path,
+    base: String,
+    changes: Vec<beamcraft_commands::worker::PropertyChange>,
+) -> Result<crate::props::RevisionStamp, ToolError> {
+    let control = control_for(Cancellation::default())?;
+    let batch = beamcraft_commands::worker::PropertyBatch {
+        store: store.to_path_buf(),
+        expected_manifest: base,
+        changes,
+    };
+    Ok(beamcraft_commands::worker::property_batch_at(worker, batch, &control)?.into())
+}
+
 pub(crate) fn control_for(cancellation: Cancellation) -> Result<Control, ToolError> {
     Control::new(Some(120_000), cancellation)
         .map_err(beamcraft_commands::worker::Failure::from)

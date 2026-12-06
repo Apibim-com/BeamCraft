@@ -22,6 +22,7 @@ use beamcraft_host::ids::IdSource;
 use beamcraft_host::revision::RevisionStore;
 use beamcraft_host::storage::BlobStore;
 use beamcraft_json::{Json, Limits};
+use beamcraft_model::digest::ContentDigest;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::{OpId, RevisionId};
 use session::Refusal;
@@ -244,15 +245,17 @@ impl<'a> Session<'a> {
     /// batch. A refusal carries its own exit, so a script summary counts it; when a batch is
     /// already open, the refusal abandons it through the same rule as any refused command.
     fn batch_open(&mut self, options: &[String]) -> (Json, u8) {
-        match self.batch_open_inner(options) {
+        match batch_word_options(options).and_then(|()| self.batch_open_at(None)) {
             Ok(json) => (json, 0),
             Err(refusal) => (refusal_json(&refusal), refusal_exit(refusal.code)),
         }
     }
 
-    fn batch_open_inner(&mut self, options: &[String]) -> Result<Json, Refusal> {
-        batch_word_options(options)?;
-        let opened = self.batch.open()?;
+    pub(crate) fn batch_open_at(
+        &mut self,
+        expected: Option<ContentDigest>,
+    ) -> Result<Json, Refusal> {
+        let opened = self.batch.open_at(expected)?;
         Ok(Json::object([
             ("outcome", Json::text("batch_opened")),
             ("base", Json::text(opened.manifest.to_string())),
@@ -266,7 +269,7 @@ impl<'a> Session<'a> {
     /// own exit, so a script summary counts a commit that consumed the batch and published
     /// nothing as failed; a refusal never doubles as the abandonment trigger, which stays
     /// the draft being open after the line.
-    fn batch_commit(&mut self, options: &[String]) -> (Json, u8) {
+    pub(crate) fn batch_commit(&mut self, options: &[String]) -> (Json, u8) {
         let parsed = match batch_commit_options(options) {
             Ok(parsed) => parsed,
             Err(refusal) => return (refusal_json(&refusal), refusal_exit(refusal.code)),

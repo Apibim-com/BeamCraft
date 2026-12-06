@@ -41,6 +41,8 @@ pub struct Properties {
     pub thickness_mm: Option<f64>,
     /// New plate thickness side.
     pub thickness_side: Option<String>,
+    /// Authored contour points in plate-local millimetres.
+    pub contour_points_mm: Option<Vec<[f64; 3]>>,
     /// Selected section for a member.
     pub profile: Option<Profile>,
     /// Member roll in radians.
@@ -132,6 +134,7 @@ pub(super) fn update(request: UpdatePart) -> Result<(Reply, Vec<u8>), Refusal> {
             plate: PlatePatch {
                 thickness_mm: input.thickness_mm,
                 thickness_side,
+                contour_points_mm: input.contour_points_mm,
                 ..PlatePatch::default()
             },
             member: MemberPatch {

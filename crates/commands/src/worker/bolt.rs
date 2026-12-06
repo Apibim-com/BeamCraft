@@ -82,12 +82,21 @@ pub fn fastener_at(
     }
 }
 
+/// Placed bolt groups with the verified revision supplying their properties.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BoltGroupListing {
+    /// Groups available in the property selector.
+    pub groups: Vec<BoltGroupView>,
+    /// Revision that supplied the group values.
+    pub revision: Option<crate::catalog::Revision>,
+}
+
 /// Lists placed bolt groups of the verified head for editing.
 pub fn bolt_groups_at(
     worker: &Path,
     store: PathBuf,
     control: &Control,
-) -> Result<Vec<BoltGroupView>, Failure> {
+) -> Result<BoltGroupListing, Failure> {
     match exchange(worker, Request::ListBoltGroups { store }, Some(control))? {
         (Reply::BoltGroups(groups), bundle) if bundle.is_empty() => Ok(groups),
         _ => Err(malformed()),
@@ -145,9 +154,34 @@ pub(super) fn read_fastener(query: &LibraryFastener) -> Result<(Reply, Vec<u8>),
 pub(super) fn list_groups(store: &Path) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
     let store = crate::view::open_store(store)?;
+    let stamp = |store: &beamcraft_host::revision::RevisionStore| match store.open() {
+        Ok(revision) => {
+            let info = revision.info();
+            Ok(Some(crate::catalog::Revision {
+                id: info.revision().to_string(),
+                manifest: info.manifest_digest().to_string(),
+                sequence: info.sequence(),
+            }))
+        }
+        Err(beamcraft_host::revision::RevisionError::NoRevision) => Ok(None),
+        Err(error) => Err(Refusal::from(error)),
+    };
+    let revision = stamp(&store)?;
     let mut groups = bolt_groups(&store)?;
+    let key = |revision: &Option<crate::catalog::Revision>| {
+        revision.as_ref().map(|r| (r.manifest.clone(), r.sequence))
+    };
+    if key(&revision) != key(&stamp(&store)?) {
+        return Err(Refusal::new(
+            ErrorCode::BaseRevisionMismatch,
+            "the model changed; reload the properties",
+        ));
+    }
     groups.truncate(LIST_LIMIT);
-    Ok((Reply::BoltGroups(groups), Vec::new()))
+    Ok((
+        Reply::BoltGroups(BoltGroupListing { groups, revision }),
+        Vec::new(),
+    ))
 }
 
 pub(super) fn commit(mut request: EditBoltGroup) -> Result<(Reply, Vec<u8>), Refusal> {

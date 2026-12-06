@@ -48,6 +48,11 @@ impl<'a> BatchSession<'a> {
 
     /// Pins the verified store head as the base of a new draft.
     pub fn open(&mut self) -> Result<OpenedBatch, Refusal> {
+        self.open_at(None)
+    }
+
+    /// Opens a draft, requiring the supplied revision when one is provided.
+    pub fn open_at(&mut self, expected: Option<ContentDigest>) -> Result<OpenedBatch, Refusal> {
         if draft::is_open() {
             return Err(Refusal::invalid("a batch is already open"));
         }
@@ -65,6 +70,12 @@ impl<'a> BatchSession<'a> {
                 "the store has no revision to batch on; create the first revision outside a batch",
             )
         })?;
+        if expected.is_some_and(|digest| digest != base.digest) {
+            return Err(Refusal::new(
+                ErrorCode::BaseRevisionMismatch,
+                "the model changed; reload the properties",
+            ));
+        }
         let opened = OpenedBatch {
             manifest: base.digest,
             sequence: head.info().sequence(),

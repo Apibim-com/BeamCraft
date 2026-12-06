@@ -285,8 +285,8 @@ fn caption(level: &LevelChoice) -> String {
 /// What a section's level captions must know about the rest of the pane.
 #[derive(Clone, Copy, Default)]
 pub struct SectionMarks<'a> {
-    /// The id of the level selected in the Levels panel, drawn in the brand colour.
-    pub selected: Option<&'a str>,
+    /// The levels selected in the Levels panel, drawn in the brand colour.
+    pub selected: Option<&'a std::collections::BTreeSet<String>>,
     /// Screen rectangles a caption keeps clear of: the grid bubbles drawn before it.
     pub avoid: &'a [egui::Rect],
 }
@@ -315,7 +315,7 @@ pub fn paint_sections(
         let Some(row) = section_row(view, rect, origin_z, level.elevation_mm) else {
             continue;
         };
-        let active = selected == Some(level.id.as_str());
+        let active = selected.is_some_and(|ids| ids.contains(&level.id));
         let color = if active {
             theme::BRAND
         } else {

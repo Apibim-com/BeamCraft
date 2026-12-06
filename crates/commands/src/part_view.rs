@@ -8,7 +8,7 @@ use crate::plate::Inspection;
 use beamcraft_model::{ErrorCode, digest::ContentDigest, id::ElementId};
 use serde::{Deserialize, Serialize};
 use session::Refusal;
-use steel::model::command::{CornerTreatment, PlateSide, SectionPlacement};
+use steel::model::command::{CornerStyle, CornerTreatment, PlateSide, SectionPlacement};
 
 const MAX_LEVEL_CHOICES: usize = 4096;
 
@@ -31,6 +31,19 @@ pub struct SharedDefinition {
     pub part_count: usize,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CornerStyle")]
+pub(crate) enum CornerStyleWire {
+    Sharp,
+    Chamfer,
+    Round,
+    Arc,
+    ArcPoint,
+    Square,
+    SquareParallel,
+    LineArc,
+}
+
 /// Authored treatment at a contour vertex.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Treatment {
@@ -38,6 +51,16 @@ pub enum Treatment {
     Chamfer([f64; 2]),
     /// A round with its radius in millimetres.
     Round(f64),
+    /// Outline shape and independent offsets of the plate faces.
+    Profile {
+        /// Outline shape.
+        #[serde(with = "CornerStyleWire")]
+        style: CornerStyle,
+        /// Edge distances or radius.
+        dimensions_mm: [f64; 2],
+        /// Upper and lower face offsets.
+        offsets_mm: [f64; 2],
+    },
 }
 
 /// An editable contour of a flat plate.
@@ -221,6 +244,15 @@ pub fn read(inspection: &Inspection, id: ElementId) -> Result<Part, Refusal> {
                                 Treatment::Chamfer([d1_mm, d2_mm])
                             }
                             CornerTreatment::Round { radius_mm } => Treatment::Round(radius_mm),
+                            CornerTreatment::Profile {
+                                style,
+                                dimensions_mm,
+                                offsets_mm,
+                            } => Treatment::Profile {
+                                style,
+                                dimensions_mm,
+                                offsets_mm,
+                            },
                         };
                         (corner.vertex, treatment)
                     })

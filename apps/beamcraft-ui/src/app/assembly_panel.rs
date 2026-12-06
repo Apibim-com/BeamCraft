@@ -339,7 +339,7 @@ impl App {
         let selected_element = self.editor.selected().map(|s| s.id.clone());
 
         kit::section(ui, "asm", "Create assembly", true, |ui| {
-            super::field(ui, "Name", &mut self.assembly.name, 140.0);
+            super::field(ui, "Name", &mut self.assembly.name);
             kit::prop_info(
                 ui,
                 "1. Main part",
@@ -383,13 +383,8 @@ impl App {
         });
 
         kit::section(ui, "asm", "Numbering series", true, |ui| {
-            super::field(
-                ui,
-                "Assembly prefix",
-                &mut self.numbering.assembly_prefix,
-                80.0,
-            );
-            super::field(ui, "Start number", &mut self.numbering.assembly_start, 80.0);
+            super::field(ui, "Assembly prefix", &mut self.numbering.assembly_prefix);
+            super::field(ui, "Start number", &mut self.numbering.assembly_start);
         });
 
         kit::section(ui, "asm", "Assemblies in model", true, |ui| {
@@ -453,7 +448,7 @@ impl App {
                     {
                         self.assembly.target_part = sel.to_owned();
                     }
-                    super::field(ui, "Part ID", &mut self.assembly.target_part, 140.0);
+                    super::field(ui, "Part ID", &mut self.assembly.target_part);
 
                     kit::prop_row(ui, "Membership", |ui| {
                         ui.horizontal(|ui| {

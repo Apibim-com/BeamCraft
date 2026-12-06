@@ -8,6 +8,18 @@ use crate::tools::{ToolError, ToolKind};
 use beamcraft_engine::query::pick::{
     SnapContext, SnapCursor, SnapKind, SnapQuery, snap_with_context,
 };
+use beamcraft_engine::work_plane::WorkPlane;
+
+fn point_at_plane_depth(
+    plane: WorkPlane,
+    point: [f64; 3],
+    depth: f64,
+) -> Result<[f64; 3], ToolError> {
+    let coordinate_error =
+        |e: beamcraft_model::command::CommandError| ToolError::local("INVALID_ARGUMENT", e.message);
+    let [x, y, _] = plane.to_local(point).map_err(coordinate_error)?;
+    plane.to_world([x, y, depth]).map_err(coordinate_error)
+}
 
 /// A labelled drop-down that keeps one of `options`' tokens in `value`.
 /// The sides a plate's thickness is laid off from, as `--thickness-side` tokens and their names.
@@ -41,7 +53,8 @@ pub(super) fn token_combo(
         .map_or("", |(_, name)| *name);
     crate::kit::prop_row(ui, label, |ui| {
         egui::ComboBox::from_id_salt(id)
-            .width((ui.available_width() - crate::kit::FIT).max(60.0))
+            .width(ui.available_width())
+            .truncate()
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (token, name) in options {
@@ -215,6 +228,37 @@ impl App {
         self.creation_hit(ray, planar).map(|(point, _)| point)
     }
 
+    /// Plane of a face-on view. Orthographic orbit views still pick in 3D.
+    fn flat_pick_plane(&self) -> Option<WorkPlane> {
+        let camera = &self.views.active_pane()?.camera;
+        if !camera.is_orthographic() {
+            return None;
+        }
+        let [x, y, z, _] = camera.view(1.0).ok()?.back;
+        let aligned = |normal: [f64; 3]| {
+            let dot = [x, y, z]
+                .map(f64::from)
+                .into_iter()
+                .zip(normal)
+                .map(|(view, normal)| view * normal)
+                .sum::<f64>();
+            dot.abs() > 1.0 - 1e-7
+        };
+        if let Some(view) = self.views.active_view().filter(|view| !view.is_default)
+            && aligned(view.plane.normal())
+        {
+            return Some(view.plane);
+        }
+        [
+            ("xy", [0.0, 0.0, 1.0]),
+            ("xz", [0.0, 1.0, 0.0]),
+            ("yz", [1.0, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .find(|(_, normal)| aligned(*normal))
+        .and_then(|(plane, _)| WorkPlane::parallel(plane, 0.0).ok())
+    }
+
     /// Whether a grid-line snap lies where the user sees the line. A grid line stands for a
     /// vertical guide plane: seen edge-on (a plan, or an elevation across the line) the whole
     /// guide shows as the line, so any height on it counts. Seen at an angle or face-on (an
@@ -264,12 +308,16 @@ impl App {
                 .ok()
             })
             .flatten();
-        let fallback_plane = draft_plane.or(self.tools.plane).unwrap_or_else(|| {
-            let origin = self.plate_draft.points().last().copied().unwrap_or([0.; 3]);
-            beamcraft_engine::work_plane::WorkPlane::new(origin, [1., 0., 0.], [0., 1., 0.])
-                .unwrap_or_default()
-        });
-        let point = if planar {
+        let flat_plane = self.flat_pick_plane();
+        let fallback_plane = flat_plane
+            .or(draft_plane)
+            .or(self.tools.plane)
+            .unwrap_or_else(|| {
+                let origin = self.plate_draft.points().last().copied().unwrap_or([0.; 3]);
+                beamcraft_engine::work_plane::WorkPlane::new(origin, [1., 0., 0.], [0., 1., 0.])
+                    .unwrap_or_default()
+            });
+        let point = if planar || flat_plane.is_some() {
             fallback_plane.ray_point(ray.origin, ray.direction)
         } else if let Some(plane) = self.tools.plane {
             plane.ray_point(ray.origin, ray.direction)
@@ -318,7 +366,9 @@ impl App {
                 "Aim at the model or the active work plane.",
             )
         })?;
-        let plane = if planar {
+        let plane = if flat_plane.is_some() {
+            flat_plane
+        } else if planar {
             draft_plane
         } else {
             self.tools.plane
@@ -332,7 +382,30 @@ impl App {
             .camera
             .view(pane.target.aspect())
             .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?;
-        let viewport_height = pane.body.height().max(1.0);
+        let (target, kind) =
+            self.snap_target(ray, point, plane, &view, pane.body.height(), planar)?;
+        if planar
+            && self.distance_input.is_empty()
+            && kind == Some(SnapKind::Vertex)
+            && self.plate_draft.points().first() == Some(&target)
+            && self.plate_draft.points().len() >= 3
+        {
+            return Ok((target, kind));
+        }
+        self.constrain_creation(target, kind, ray, planar)
+    }
+
+    /// Finds the nearby target using the snap switches and the supplied construction plane.
+    pub(super) fn snap_target(
+        &self,
+        ray: crate::edit::Ray,
+        point: [f64; 3],
+        plane: Option<WorkPlane>,
+        view: &View,
+        viewport_height: f32,
+        close_contour: bool,
+    ) -> Result<([f64; 3], Option<SnapKind>), ToolError> {
+        let viewport_height = viewport_height.max(1.0);
         let scene_origin = self
             .loaded
             .as_ref()
@@ -405,7 +478,7 @@ impl App {
                     * 0.5,
             )
         };
-        if planar
+        if close_contour
             && self.distance_input.is_empty()
             && self.plate_draft.points().len() >= 3
             && let Some(first) = self.plate_draft.points().first()
@@ -423,7 +496,7 @@ impl App {
             // A view that hides the grid kind hides its lines, so it hides its snaps too
             // (issue 569 item 13, the review on the 1111 batch): `grids_shown` is only the
             // pane's guides switch.
-            let shown = pane.view.and_then(|id| self.views.book.get(&id));
+            let shown = self.views.active_view();
             let grids = if self.grids_shown()
                 && shown.is_none_or(|v| v.shows_kind(beamcraft_engine::ElementKind::Grid))
             {
@@ -515,16 +588,11 @@ impl App {
                     })
                     .min_by(|(_, a), (_, b)| a.total_cmp(b))
                 {
-                    return self.constrain_creation(
-                        hit.point_world_mm,
-                        Some(hit.kind),
-                        ray,
-                        planar,
-                    );
+                    return Ok((hit.point_world_mm, Some(hit.kind)));
                 }
             }
         }
-        self.constrain_creation(point, None, ray, planar)
+        Ok((point, None))
     }
 
     /// Sets a temporary Ctrl+Click reference origin without placing a part, so the user can
@@ -570,11 +638,23 @@ impl App {
                     .or_else(|| self.grid_line_start_point())
             }
         });
-        let Some(reference) = reference else {
-            return Ok((point, kind));
+        let flat = self.flat_pick_plane();
+        let Some(mut reference) = reference else {
+            return Ok((
+                flat.map_or(Ok(point), |plane| point_at_plane_depth(plane, point, 0.0))?,
+                kind,
+            ));
         };
         let mut aim = self.distance_aim.unwrap_or(point);
-        if self.selection.orthogonal && kind.is_none() && self.distance_aim.is_none() {
+        if let Some(plane) = flat {
+            if planar || self.plate_mode || self.beam_mode {
+                reference = point_at_plane_depth(plane, reference, 0.0)?;
+            }
+            let [_, _, depth] = plane
+                .to_local(reference)
+                .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.message))?;
+            aim = point_at_plane_depth(plane, aim, depth)?;
+        } else if self.selection.orthogonal && kind.is_none() && self.distance_aim.is_none() {
             aim = beamcraft_engine::coordinate::orthogonal_cursor(
                 reference,
                 ray.origin,
@@ -589,16 +669,10 @@ impl App {
                 aim,
                 None,
                 self.selection.orthogonal,
-                self.tools.plane,
+                flat.or(self.tools.plane),
             )
         } else {
-            beamcraft_engine::coordinate::typed_step(
-                reference,
-                Some(aim),
-                &self.distance_input,
-                self.selection.orthogonal,
-                self.tools.plane,
-            )
+            self.typed_creation_step(reference, Some(aim))
         }
         .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.message))?;
         let same = resolved
@@ -606,6 +680,57 @@ impl App {
             .zip(point)
             .all(|(a, b)| (a - b).abs() <= 1e-6);
         Ok((resolved, if same { kind } else { None }))
+    }
+
+    fn typed_creation_step(
+        &self,
+        reference: [f64; 3],
+        aim: Option<[f64; 3]>,
+    ) -> Result<[f64; 3], beamcraft_model::command::CommandError> {
+        let flat = self.flat_pick_plane();
+        let reference = match flat.filter(|_| self.plate_mode || self.beam_mode) {
+            Some(plane) => {
+                let [x, y, _] = plane.to_local(reference)?;
+                plane.to_world([x, y, 0.0])?
+            }
+            None => reference,
+        };
+        let typed_axis = self
+            .distance_input
+            .trim_start()
+            .starts_with(['x', 'X', 'y', 'Y', 'z', 'Z']);
+        let frame = if typed_axis && flat.is_some() {
+            None
+        } else {
+            flat.or(self.tools.plane)
+        };
+        let aim = match (flat, aim) {
+            (Some(plane), Some(aim)) => {
+                let [x, y, _] = plane.to_local(aim)?;
+                let [_, _, depth] = plane.to_local(reference)?;
+                Some(plane.to_world([x, y, depth])?)
+            }
+            _ => aim,
+        };
+        let result = beamcraft_engine::coordinate::typed_step(
+            reference,
+            aim,
+            &self.distance_input,
+            self.selection.orthogonal,
+            frame,
+        )?;
+        if let Some(plane) = flat {
+            let [_, _, from] = plane.to_local(reference)?;
+            let [_, _, to] = plane.to_local(result)?;
+            if (to - from).abs() > 1e-6 {
+                return Err(beamcraft_model::command::CommandError::new(
+                    beamcraft_model::error::ErrorCode::InvalidArgument,
+                    "coordinate",
+                    "The offset must lie in the active view plane.",
+                ));
+            }
+        }
+        Ok(result)
     }
 
     pub(super) fn construction_keyboard(&mut self, ctx: &egui::Context) {
@@ -628,6 +753,7 @@ impl App {
         let has_ref = (self.plate_mode && !self.plate_draft.points().is_empty())
             || (self.beam_mode && self.beam.start().is_some())
             || self.two_point.as_ref().and_then(|t| t.from).is_some()
+            || self.selected_points_reference().is_some()
             || self.grid_line_start_point().is_some()
             || self.ctrl_reference.is_some();
         let events = ctx.input(|i| i.events.clone());
@@ -716,6 +842,7 @@ impl App {
                         self.two_point.as_ref().and_then(|t| t.from)
                     }
                 })
+                .or_else(|| self.selected_points_reference())
                 .ok_or_else(|| {
                     "Pick the first point (or Ctrl+click a reference point).".to_owned()
                 })?;
@@ -724,17 +851,9 @@ impl App {
             } else {
                 self.beam_hover.or(self.member_cursor)
             });
-            let point = beamcraft_engine::coordinate::typed_step(
-                reference,
-                aim,
-                &self.distance_input,
-                self.selection.orthogonal,
-                self.tools.plane,
-            )
-            .map_err(|_| {
-                "Enter a length in mm along the cursor direction, or an axis offset such as X-800."
-                    .to_owned()
-            })?;
+            let point = self
+                .typed_creation_step(reference, aim)
+                .map_err(|e| e.message)?;
             if chain {
                 self.ctrl_reference = Some(point);
                 return Ok::<bool, String>(true);
@@ -750,6 +869,12 @@ impl App {
             } else if self.grid_line.click.is_some() {
                 self.accept_grid_point(point);
             } else if self.two_point.is_some() {
+                if let Some(move_points) = self.two_point.as_mut()
+                    && move_points.points.is_some()
+                    && move_points.from.is_none()
+                {
+                    move_points.from = Some(reference);
+                }
                 self.accept_two_point(point);
             }
             Ok::<bool, String>(false)
@@ -780,6 +905,9 @@ impl App {
     pub(super) fn create_from_form(&mut self) {
         if self.other_command_running() {
             return;
+        }
+        if self.tools.active == ToolKind::Plate && self.tools.plate_plane.is_none() {
+            self.tools.plate_plane = self.flat_pick_plane();
         }
         match self.tools.preview(&self.source.store) {
             Ok(_) => self.start_commit(),
@@ -831,8 +959,8 @@ impl App {
 
     fn place_plate_by_size_at(&mut self, centre: [f64; 3]) {
         let plane = self
-            .tools
-            .plane
+            .flat_pick_plane()
+            .or(self.tools.plane)
             .or_else(|| {
                 self.views
                     .active_view()
@@ -867,7 +995,20 @@ impl App {
         if self.other_command_running() {
             return;
         }
-        match self.plate_draft.spatial_contour(self.tools.plane) {
+        let flat = self.flat_pick_plane();
+        if let Some(plane) = flat
+            && self.plate_draft.points().iter().any(|point| {
+                !plane
+                    .to_local(*point)
+                    .is_ok_and(|[_, _, depth]| depth.abs() <= 1e-6)
+            })
+        {
+            self.tool_note = Some(Err(
+                "Finish the plate in the view where its contour was drawn.".into(),
+            ));
+            return;
+        }
+        match self.plate_draft.spatial_contour(flat.or(self.tools.plane)) {
             Ok((contour, plane)) => {
                 self.tools.plate_plane = Some(plane);
                 self.tools.plate.contour = contour;
@@ -989,7 +1130,7 @@ impl App {
         }
     }
 
-    /// Draw an axial distance in the same work frame used to resolve the placement.
+    /// Label an axial placement guide with its displacement along the global model axes.
     pub(super) fn paint_axis_dimension(
         &self,
         painter: &egui::Painter,
@@ -1007,18 +1148,37 @@ impl App {
         let (Ok([x, y, z]), Ok([tx, ty, tz])) = (frame.to_local(from), frame.to_local(to)) else {
             return false;
         };
+        let nonzero = |value: f64| value.abs() > 1e-6;
+        if [tx - x, ty - y, tz - z]
+            .into_iter()
+            .filter(|v| nonzero(*v))
+            .count()
+            != 1
+        {
+            return false;
+        }
+        let [x, y, z] = from;
+        let [tx, ty, tz] = to;
         let axes = [
             ("X", tx - x, egui::Color32::from_rgb(245, 88, 86)),
             ("Y", ty - y, egui::Color32::from_rgb(66, 196, 99)),
             ("Z", tz - z, egui::Color32::from_rgb(69, 148, 255)),
         ];
-        let mut active = axes.into_iter().filter(|(_, v, _)| v.abs() > 1e-6);
-        let Some((axis, value, color)) = active.next() else {
-            return false;
+        let active: Vec<_> = axes.into_iter().filter(|(_, v, _)| nonzero(*v)).collect();
+        let (label, color) = match active.as_slice() {
+            [] => return false,
+            [(axis, value, color)] => (format!("{axis} {value:+.1} mm"), *color),
+            axes => (
+                format!(
+                    "{} mm",
+                    axes.iter()
+                        .map(|(axis, value, _)| format!("{axis} {value:+.1}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ),
+                crate::theme::BRAND,
+            ),
         };
-        if active.next().is_some() {
-            return false;
-        }
         painter.add(egui::Shape::dashed_line(
             &[a, b],
             egui::Stroke::new(2.0, color),
@@ -1030,7 +1190,7 @@ impl App {
         painter.text(
             a.lerp(b, 0.5) - egui::vec2(0.0, 8.0),
             egui::Align2::CENTER_BOTTOM,
-            format!("{axis} {value:+.1} mm"),
+            label,
             egui::FontId::proportional(13.0),
             color,
         );
@@ -1046,6 +1206,14 @@ impl App {
     ) {
         let Some(ref_pt) = self.ctrl_reference else {
             return;
+        };
+        let ref_pt = if let Some(plane) = self.flat_pick_plane() {
+            let Ok(reference) = point_at_plane_depth(plane, ref_pt, 0.0) else {
+                return;
+            };
+            reference
+        } else {
+            ref_pt
         };
         let origin = self
             .loaded
@@ -1079,8 +1247,11 @@ impl App {
             egui::FontId::proportional(11.0),
             accent,
         );
-        if let Some(target) = hover
-            && let Some(target_px) = project(target)
+        if let Some(target) = hover.and_then(|point| {
+            self.flat_pick_plane().map_or(Some(point), |plane| {
+                point_at_plane_depth(plane, point, 0.0).ok()
+            })
+        }) && let Some(target_px) = project(target)
         {
             if self.paint_axis_dimension(&painter, [at, target_px], ref_pt, target) {
                 return;
@@ -1164,21 +1335,21 @@ impl App {
                 ToolKind::Plate => {
                     crate::kit::type_header(ui, crate::theme::Icon::Plate, "Plate", |ui| preset_combo(ui, &mut self.tools));
                     crate::kit::section(ui, "plate", "Part", true, |ui| {
-                        field(ui, "Name", &mut self.tools.plate.name, 160.0);
+                        field(ui, "Name", &mut self.tools.plate.name);
                         super::class_field(ui, &mut self.tools.plate.class);
-                        field(ui, "Thickness, mm", &mut self.tools.plate.thickness, 80.0);
+                        field(ui, "Thickness, mm", &mut self.tools.plate.thickness);
                         token_combo(ui, "plate-thickness-side", "Thickness from", &mut self.tools.plate.thickness_side, THICKNESS_SIDES);
                         choice_combo(ui, "plate-material", "Material", &mut self.tools.plate.material, &self.tools.definitions.materials, false);
                     });
                     crate::kit::section(ui, "plate", "Numbering series", false, |ui| {
-                        field(ui, "Part prefix", &mut self.numbering.plate_prefix, 80.0);
-                        field(ui, "Start number", &mut self.numbering.plate_start, 80.0);
+                        field(ui, "Part prefix", &mut self.numbering.plate_prefix);
+                        field(ui, "Start number", &mut self.numbering.plate_start);
                     });
                     crate::kit::section(ui, "plate", "Placement", true, |ui| {
                     crate::kit::prop_choice(ui, "plate-mode", "Shape", &mut self.tools.plate.by_size, &[(false, "By contour"), (true, "By size")]);
                     if self.tools.plate.by_size {
-                        field(ui, "Width, mm", &mut self.tools.plate.width, 80.0);
-                        field(ui, "Length, mm", &mut self.tools.plate.length, 80.0);
+                        field(ui, "Width, mm", &mut self.tools.plate.width);
+                        field(ui, "Length, mm", &mut self.tools.plate.length);
                         ui.label("Click the centre of the plate (or Ctrl+click a reference point, aim, type offset + Enter). Width runs along the work plane's X, length along its Y.");
                     } else {
                     ui.label("Pick contour vertices in 3D (Ctrl+click sets a reference point for offset). Aim, type a length and press Enter to add a point. O toggles orthogonal X/Y/Z. Enter without a length, right-click, wheel-click or Finish creates the plate.");
@@ -1192,7 +1363,7 @@ impl App {
                         if ui.add_enabled(self.plate_draft.points().len() >= 3, egui::Button::new("Reverse direction")).clicked() { self.plate_draft.reverse(); }
                     });
                     crate::kit::fold(ui, "plate", "Precise point · work-plane mm", false, |ui| {
-                        for (axis, text) in ["X", "Y"].into_iter().zip(&mut self.plate_input) { field(ui, axis, text, 100.0); }
+                        for (axis, text) in ["X", "Y"].into_iter().zip(&mut self.plate_input) { field(ui, axis, text); }
                         if ui.button("Add point").clicked() {
                             let numbers = self.plate_input.clone().map(|s| s.parse::<f64>().ok());
                             if let [Some(x),Some(y)] = numbers {
@@ -1219,7 +1390,7 @@ impl App {
                     };
                     crate::kit::type_header(ui, icon, kind, |ui| preset_combo(ui, &mut self.tools));
                     crate::kit::section(ui, "member", "Part", true, |ui| {
-                    field(ui, "Name", &mut self.tools.member.name, 160.0);
+                    field(ui, "Name", &mut self.tools.member.name);
                     super::class_field(ui, &mut self.tools.member.class);
                     if super::profile_row(
                         ui,
@@ -1237,28 +1408,28 @@ impl App {
                             digest: l.id.clone(),
                             rect_mm: None,
                         }).collect();
-                        field(ui, "Height, mm", &mut self.tools.member.height, 80.0);
+                        field(ui, "Height, mm", &mut self.tools.member.height);
                         choice_combo(ui, "column-top-level", "Top level", &mut self.tools.member.top_level, &levels, false);
                     }
                     });
                     crate::kit::section(ui, "member", "Numbering series", false, |ui| {
                         if column {
-                            field(ui, "Part prefix", &mut self.numbering.column_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.column_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.column_prefix);
+                            field(ui, "Start number", &mut self.numbering.column_start);
                         } else {
-                            field(ui, "Part prefix", &mut self.numbering.beam_prefix, 80.0);
-                            field(ui, "Start number", &mut self.numbering.beam_start, 80.0);
+                            field(ui, "Part prefix", &mut self.numbering.beam_prefix);
+                            field(ui, "Start number", &mut self.numbering.beam_start);
                         }
                     });
                     crate::kit::section(ui, "member", "Position", true, |ui| {
                         let member = &mut self.tools.member;
-                        field(ui, "Rotation, °", &mut member.roll, 80.0);
+                        field(ui, "Rotation, °", &mut member.roll);
                         token_combo(ui, "member-plane", "On plane", &mut member.plane, &[("left", "Left"), ("centre", "Middle"), ("right", "Right")]);
-                        field(ui, "On plane offset, mm", &mut member.plane_offset, 80.0);
+                        field(ui, "On plane offset, mm", &mut member.plane_offset);
                         token_combo(ui, "member-depth", "At depth", &mut member.depth, &[("front", "Front"), ("centre", "Middle"), ("back", "Behind")]);
-                        field(ui, "At depth offset, mm", &mut member.depth_offset, 80.0);
-                        field(ui, "Start offset, mm", &mut member.start_offset, 80.0);
-                        field(ui, "End offset, mm", &mut member.end_offset, 80.0);
+                        field(ui, "At depth offset, mm", &mut member.depth_offset);
+                        field(ui, "Start offset, mm", &mut member.start_offset);
+                        field(ui, "End offset, mm", &mut member.end_offset);
                     });
                     crate::kit::section(ui, "member", "Placement", true, |ui| {
                     ui.label(if column && self.beam.start().is_none() { "Click the base point (or Ctrl+click a reference point, aim, type offset + Enter). Top follows level or height." } else if self.beam.start().is_some() { "Aim, type a length in mm and press Enter, or pick the end point. Ctrl+click sets a reference point. O toggles orthogonal X/Y/Z." } else { "Pick the start point (or Ctrl+click a reference point for offset), then the end point in the model view." });
@@ -1277,8 +1448,8 @@ impl App {
                         for (label, point) in [("Start (mm)", &mut self.tools.member.start), ("End (mm)", &mut self.tools.member.end)] {
                             ui.label(label); super::point_fields(ui, point);
                         }
-                        field(ui, "Start expression", &mut self.tools.member.start_input, 160.0);
-                        field(ui, "End expression", &mut self.tools.member.end_input, 160.0);
+                        field(ui, "Start expression", &mut self.tools.member.start_input);
+                        field(ui, "End expression", &mut self.tools.member.end_input);
                     });
                     });
                 }
@@ -1300,6 +1471,100 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::guide_edge_on;
+
+    #[test]
+    fn flat_picks_stay_at_ground_level_or_in_the_saved_plan_or_section() {
+        use beamcraft_engine::{query::pick::SnapKind, views::ModelView, work_plane::WorkPlane};
+        use beamcraft_model::id::Uuid7;
+        let Some(mut app) = crate::app::tests::headless() else {
+            return;
+        };
+        let old_work_plane = WorkPlane::parallel("xy", 2500.0).unwrap();
+        app.tools.plane = Some(old_work_plane);
+        app.views.active_pane_mut().unwrap().camera =
+            crate::camera::Camera::aligned_to(old_work_plane, [0.0; 3], 8000.0, 8000.0).unwrap();
+        let plan_ray = crate::edit::Ray {
+            origin: [200.0, 300.0, 9000.0],
+            direction: [0.0, 0.0, -1.0],
+        };
+        assert_eq!(
+            app.creation_point(plan_ray, true).unwrap(),
+            [200.0, 300.0, 0.0]
+        );
+        app.ctrl_reference = Some([100.0, 100.0, 0.0]);
+        app.selection.orthogonal = true;
+        assert_eq!(
+            app.constrain_creation(
+                [200.0, 300.0, 2500.0],
+                Some(SnapKind::Vertex),
+                plan_ray,
+                true
+            )
+            .unwrap()
+            .0,
+            [100.0, 300.0, 0.0]
+        );
+        app.ctrl_reference = None;
+        app.selection.orthogonal = false;
+        for (index, plane, ray, expected) in [
+            (
+                1,
+                WorkPlane::parallel("xy", 4000.0).unwrap(),
+                plan_ray,
+                [200.0, 300.0, 4000.0],
+            ),
+            (
+                2,
+                WorkPlane::parallel("xz", 1800.0).unwrap(),
+                crate::edit::Ray {
+                    origin: [200.0, 9000.0, 500.0],
+                    direction: [0.0, -1.0, 0.0],
+                },
+                [200.0, 1800.0, 500.0],
+            ),
+        ] {
+            let id = Uuid7::parse(&format!("019a7bf0-0000-7000-8000-00000000000{index}")).unwrap();
+            let model_view = ModelView::new(id, &format!("Flat view {index}"), plane, 8000.0);
+            app.views.book.insert(model_view.clone()).unwrap();
+            let pane = app.views.active_pane_mut().unwrap();
+            pane.set_view(Some(&model_view));
+            pane.camera =
+                crate::camera::Camera::aligned_to(plane, [0.0; 3], 8000.0, 8000.0).unwrap();
+            assert_eq!(app.creation_point(ray, true).unwrap(), expected);
+            assert_eq!(app.creation_point(ray, false).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn placement_guides_show_global_displacement_in_a_section() {
+        use beamcraft_engine::work_plane::WorkPlane;
+
+        let Some(mut app) = crate::app::tests::headless() else {
+            return;
+        };
+        let origin = [10.0, 20.0, 5.0];
+        app.tools.plane = Some(WorkPlane::vertical(origin, [110.0, 120.0, 5.0]).unwrap());
+        app.selection.orthogonal = true;
+        let ctx = egui::Context::default();
+        for (target, expected) in [
+            ([10.0, 20.0, 212.2], "Z +207.2 mm"),
+            ([40.0, 50.0, 5.0], "X +30.0 · Y +30.0 mm"),
+        ] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(app.paint_axis_dimension(
+                    ui.painter(),
+                    [egui::pos2(100.0, 200.0), egui::pos2(200.0, 100.0)],
+                    origin,
+                    target,
+                ));
+            });
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+            });
+            output.drop_without_applying_deltas();
+            assert!(shown, "expected {expected}");
+        }
+    }
 
     #[test]
     fn a_grid_guide_is_a_line_only_when_seen_edge_on() {

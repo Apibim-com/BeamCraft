@@ -596,19 +596,19 @@ impl App {
                 }
                 CutMode::ByPlane | CutMode::Split => {
                     if self.fit.cut_mode == CutMode::Split {
-                        super::field(ui, "New part name", &mut self.fit.split_name, 130.0);
+                        super::field(ui, "New part name", &mut self.fit.split_name);
                     }
                     for (label, val) in ["Point X, mm", "Point Y, mm", "Point Z, mm"]
                         .into_iter()
                         .zip(&mut self.fit.point)
                     {
-                        super::field(ui, label, val, 110.0);
+                        super::field(ui, label, val);
                     }
                     for (label, val) in ["Normal X", "Normal Y", "Normal Z"]
                         .into_iter()
                         .zip(&mut self.fit.normal)
                     {
-                        super::field(ui, label, val, 110.0);
+                        super::field(ui, label, val);
                     }
                     super::creation_panel::token_combo(
                         ui,
@@ -661,35 +661,35 @@ impl App {
                         .into_iter()
                         .zip(&mut self.fit.point)
                     {
-                        super::field(ui, label, val, 110.0);
+                        super::field(ui, label, val);
                     }
                     for (label, val) in ["Axis X", "Axis Y", "Axis Z"]
                         .into_iter()
                         .zip(&mut self.fit.normal)
                     {
-                        super::field(ui, label, val, 110.0);
+                        super::field(ui, label, val);
                     }
-                    super::field(ui, "Diameter, mm", &mut self.fit.diameter, 110.0);
+                    super::field(ui, "Diameter, mm", &mut self.fit.diameter);
                 }
                 HoleKind::PlateRound => {
                     let [lx, ly] = &mut self.fit.local_xy;
-                    super::field(ui, "Local X, mm", lx, 110.0);
-                    super::field(ui, "Local Y, mm", ly, 110.0);
-                    super::field(ui, "Diameter, mm", &mut self.fit.diameter, 110.0);
+                    super::field(ui, "Local X, mm", lx);
+                    super::field(ui, "Local Y, mm", ly);
+                    super::field(ui, "Diameter, mm", &mut self.fit.diameter);
                 }
                 HoleKind::PlateRect => {
                     let [lx, ly] = &mut self.fit.local_xy;
                     let [rw, rh] = &mut self.fit.rect_wh;
-                    super::field(ui, "Local X, mm", lx, 110.0);
-                    super::field(ui, "Local Y, mm", ly, 110.0);
-                    super::field(ui, "Width, mm", rw, 110.0);
-                    super::field(ui, "Height, mm", rh, 110.0);
+                    super::field(ui, "Local X, mm", lx);
+                    super::field(ui, "Local Y, mm", ly);
+                    super::field(ui, "Width, mm", rw);
+                    super::field(ui, "Height, mm", rh);
                 }
             }
         });
 
         kit::section(ui, "hole", "Remove hole", false, |ui| {
-            super::field(ui, "Operation ID", &mut self.fit.remove_op_id, 130.0);
+            super::field(ui, "Operation ID", &mut self.fit.remove_op_id);
             kit::prop_row(ui, "", |ui| {
                 let can_remove =
                     !busy && self.fit.part.is_some() && !self.fit.remove_op_id.trim().is_empty();

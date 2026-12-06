@@ -31,6 +31,7 @@ mod history;
 mod ifc_export;
 mod level;
 mod numbering;
+mod property_batch;
 mod reference;
 mod update;
 mod weld;
@@ -38,8 +39,8 @@ pub use annotation::{annotations_at, create_annotation_at};
 pub use array::{ArrayParts, array_parts_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
 pub use bolt::{
-    BoltEdit, EditBoltGroup, LibraryFastener, bolt_groups_at, edit_bolt_group_at, fastener_at,
-    list_fasteners_at,
+    BoltEdit, BoltGroupListing, EditBoltGroup, LibraryFastener, bolt_groups_at, edit_bolt_group_at,
+    fastener_at, list_fasteners_at,
 };
 pub use contour::{EditContour, edit_contour_at};
 pub use definition::{NewProfile, define_profile_at};
@@ -66,6 +67,7 @@ pub use numbering::{
     ApprovalCounts, NumberingApproval, NumberingGroup, NumberingPreview, approve_numbering_at,
     preview_numbering_at,
 };
+pub use property_batch::{PropertyBatch, PropertyChange, property_batch_at};
 pub use reference::{
     EditReference, ReferenceEdit, ReferencePosition, ReferenceUnits, edit_reference_at,
     references_at,
@@ -73,13 +75,14 @@ pub use reference::{
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{NewWeld, create_weld_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK25";
+const MAGIC: [u8; 8] = *b"BCWORK26";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
 const MAX_FILTER_REQUEST: usize = MAX_REQUEST + 2 * crate::filters::MAX_RULE_BYTES;
 // Each selected identity is a UUID string plus JSON delimiters.
 const MAX_SELECTION_REQUEST: usize = MAX_REQUEST + 40 * beamcraft_engine::limits::MAX_ELEMENTS;
+const MAX_PROPERTY_REQUEST: usize = 1024 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -139,6 +142,7 @@ enum Request {
         store: PathBuf,
     },
     EditBoltGroup(Box<EditBoltGroup>),
+    PropertyBatch(PropertyBatch),
     InspectDrawing {
         directory: PathBuf,
         model_store: Option<PathBuf>,
@@ -169,6 +173,7 @@ impl Request {
         match self {
             Self::MatchFilter { .. } => MAX_FILTER_REQUEST,
             Self::DeleteSelection(_) => MAX_SELECTION_REQUEST,
+            Self::PropertyBatch(_) => MAX_PROPERTY_REQUEST,
             _ => MAX_REQUEST,
         }
     }
@@ -211,8 +216,9 @@ enum Reply {
     DefinedProfile(#[serde(with = "crate::digest_wire")] beamcraft_model::digest::ContentDigest),
     FastenerNames(Vec<String>),
     PinnedFastener(Box<crate::bolt::PinnedFastener>),
-    BoltGroups(Vec<crate::bolt::BoltGroupView>),
+    BoltGroups(bolt::BoltGroupListing),
     BoltGroupChanged(ChangedElement),
+    PropertyBatch(crate::catalog::Revision),
     DrawingHead(Box<DrawingHead>),
     DrawingVersions(Vec<DrawingVersion>),
     DrawingExported(usize),
@@ -423,6 +429,7 @@ fn exchange(
             | Request::ApproveNumbering(_)
             | Request::DefineProfile(_)
             | Request::EditBoltGroup(_)
+            | Request::PropertyBatch(_)
             | Request::EditDrawing(_)
             | Request::ExportDrawing(_)
     );
@@ -935,6 +942,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::LibraryFastener(query) => bolt::read_fastener(&query),
         Request::ListBoltGroups { store } => bolt::list_groups(&store),
         Request::EditBoltGroup(request) => bolt::commit(*request),
+        Request::PropertyBatch(request) => property_batch::commit(request),
         Request::InspectDrawing {
             directory,
             model_store,

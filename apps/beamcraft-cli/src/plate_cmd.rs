@@ -62,11 +62,11 @@ use steel::engine::committed::PlateRecord;
 use steel::engine::plate_draft::UnsupportedPlate;
 use steel::engine::quantity::{Freshness, is_superseded_algorithm};
 use steel::model::command::{
-    AddHole, BendPlate, BendRecord, BendSpec, ChamferPart, CombineParts, CornerTreatment,
-    CreateLoftedPlate, CreatePlate, CreatePolybeam, CreateStraightMember, CutByLine, CutByPart,
-    CutByPlane, CutByPolygon, CutRecord, FitEndToPart, HoleExtent, HoleSpec, KeepSide, MAX_HOLES,
-    MemberKind, PlateCorner, PlateSide, SectionDepthPosition, SectionPlacement,
-    SectionPlanePosition, SplitPart,
+    AddHole, BendPlate, BendRecord, BendSpec, ChamferPart, CombineParts, CornerStyle,
+    CornerTreatment, CreateLoftedPlate, CreatePlate, CreatePolybeam, CreateStraightMember,
+    CutByLine, CutByPart, CutByPlane, CutByPolygon, CutRecord, FitEndToPart, HoleExtent, HoleSpec,
+    KeepSide, MAX_HOLES, MemberKind, PlateCorner, PlateSide, SectionDepthPosition,
+    SectionPlacement, SectionPlanePosition, SplitPart,
 };
 use steel::model::command::{
     ArrayElements, ArrayStep, CopyElement, ElementMirror, ElementPatch, ElementRotate, MemberPatch,
@@ -1380,32 +1380,37 @@ fn corner_treatments(options: &BTreeMap<&str, &str>) -> Run<Vec<PlateCorner>> {
 /// One corner treatment of the `--corners` grammar without its `vertex=` prefix, shared with
 /// the single treatment of `set-plate-corner --corner` (A12.3).
 fn corner_treatment(text: &str) -> Run<CornerTreatment> {
-    let bad = || invalid("a corner treatment is chamfer:D1[,D2] or round:R");
-    let (kind, params) = text.split_once(':').ok_or_else(bad)?;
-    let values: Vec<f64> = params
-        .split(',')
-        .take(3)
-        .map(|v| v.trim().parse::<f64>())
-        .collect::<Result<_, _>>()
-        .map_err(|_| bad())?;
-    match kind.trim() {
-        "chamfer" => match values.as_slice() {
-            [d1] => Ok(CornerTreatment::Chamfer {
-                d1_mm: *d1,
-                d2_mm: *d1,
-            }),
-            [d1, d2] => Ok(CornerTreatment::Chamfer {
-                d1_mm: *d1,
-                d2_mm: *d2,
-            }),
-            _ => Err(bad()),
+    let bad = || invalid("invalid corner shape, dimensions or @DZ1,DZ2 offsets");
+    let (shape, offsets) = text
+        .split_once('@')
+        .map_or((text, None), |(shape, offsets)| (shape, Some(offsets)));
+    let (kind, params) = shape
+        .split_once(':')
+        .map_or((shape, None), |(kind, params)| (kind, Some(params)));
+    let style = CornerStyle::parse(kind.trim()).ok_or_else(bad)?;
+    let numbers = |params: &str| -> Run<Vec<f64>> {
+        params
+            .split(',')
+            .take(3)
+            .map(|value| value.trim().parse().map_err(|_| bad()))
+            .collect()
+    };
+    let parameters = params.map(numbers).transpose()?.unwrap_or_default();
+    let dimensions = match (style.dimension_count(), parameters.as_slice()) {
+        (0, []) => [0.0; 2],
+        (1, [radius]) => [*radius, 0.0],
+        (2, [d1]) if style == CornerStyle::Chamfer => [*d1; 2],
+        (2, [d1, d2]) => [*d1, *d2],
+        _ => return Err(bad()),
+    };
+    let offsets = match offsets.map(numbers).transpose()? {
+        None => [0.0; 2],
+        Some(values) => match values.as_slice() {
+            [upper, lower] => [*upper, *lower],
+            _ => return Err(bad()),
         },
-        "round" => match values.as_slice() {
-            [radius] => Ok(CornerTreatment::Round { radius_mm: *radius }),
-            _ => Err(bad()),
-        },
-        _ => Err(bad()),
-    }
+    };
+    CornerTreatment::new(style, dimensions, offsets).ok_or_else(bad)
 }
 
 /// The cutting plane of `cut-by-plane`: `--point X,Y,Z --normal X,Y,Z --keep positive|negative`,
@@ -3889,18 +3894,33 @@ fn corners_json(corners: &[PlateCorner]) -> Run<Json> {
     let records = corners
         .iter()
         .map(|corner| {
-            let values = match corner.treatment {
-                CornerTreatment::Chamfer { d1_mm, d2_mm } => vec![d1_mm, d2_mm],
-                CornerTreatment::Round { radius_mm } => vec![radius_mm],
-            };
-            Ok(Json::object([
+            let (style, dimensions, offsets) = corner.treatment.components();
+            let mut record = vec![
                 ("vertex", Json::uint(corner.vertex as u64)),
-                ("corner", Json::text(corner.treatment.kind())),
+                ("corner", Json::text(style.token())),
                 (
                     "values_mm",
-                    Json::Array(values.into_iter().map(num).collect::<Run<Vec<_>>>()?),
+                    Json::Array(
+                        dimensions
+                            .into_iter()
+                            .take(style.dimension_count())
+                            .map(num)
+                            .collect::<Run<Vec<_>>>()?,
+                    ),
                 ),
-            ]))
+            ];
+            if offsets != [0.0; 2] {
+                record.push((
+                    "offsets_mm",
+                    Json::Array(offsets.into_iter().map(num).collect::<Run<Vec<_>>>()?),
+                ));
+            }
+            Ok(Json::Object(
+                record
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            ))
         })
         .collect::<Run<Vec<_>>>()?;
     Ok(Json::Array(records))

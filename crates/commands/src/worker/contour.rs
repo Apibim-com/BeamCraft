@@ -18,6 +18,8 @@ pub struct EditContour {
     /// Plate being edited.
     #[serde(with = "crate::view::identity")]
     pub id: ElementId,
+    /// Acting profile, when supplied.
+    pub actor: Option<String>,
     /// Digest of the revision on screen, when editing a displayed contour.
     pub expected_manifest: Option<String>,
     /// Authored change to one point, edge or corner.
@@ -42,7 +44,7 @@ pub fn edit_contour_at(
 pub(super) fn commit(request: &EditContour) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
     let store = crate::view::open_store(&request.store)?;
-    let context = super::element::mutation_context(None)?;
+    let context = super::element::mutation_context(request.actor.as_deref())?;
     let expected = request
         .expected_manifest
         .as_deref()

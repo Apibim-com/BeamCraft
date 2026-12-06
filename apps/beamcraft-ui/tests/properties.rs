@@ -719,3 +719,74 @@ fn named_level_assignment_changes_only_the_relationship_and_can_be_reset_or_remo
         None
     );
 }
+
+#[test]
+fn a_typed_property_batch_publishes_once_and_abandons_a_refused_edit() {
+    use beamcraft_commands::worker::{
+        Properties as Patch, PropertyBatch, PropertyChange, UpdatePart, property_batch_at,
+    };
+    use beamcraft_host::control::Control;
+    use beamcraft_model::{ErrorCode, id::ElementId};
+
+    let cli = cli().expect("built beamcraft CLI");
+    let worker = support::worker_for(&cli);
+    let stores = Stores::new();
+    let store = stores.ui();
+    fixture(&cli, &store);
+    let details = |id| command::element_details(&worker, &store, id).unwrap();
+    let before = details(PLATE);
+    let update = |id, class| {
+        PropertyChange::Part(Box::new(UpdatePart {
+            store: store.clone(),
+            actor: None,
+            id: ElementId::parse(id).unwrap(),
+            properties: Patch {
+                class: Some(class),
+                ..Patch::default()
+            },
+        }))
+    };
+    let batch = |expected_manifest, changes| PropertyBatch {
+        store: store.clone(),
+        expected_manifest,
+        changes,
+    };
+    let control = || Control::new(Some(120_000), Cancellation::default()).unwrap();
+    let accepted = property_batch_at(
+        &worker,
+        batch(
+            before.revision.manifest_digest.clone(),
+            vec![update(PLATE, 7), update(BEAM, 8)],
+        ),
+        &control(),
+    )
+    .unwrap();
+    assert_eq!(accepted.sequence, before.revision.sequence + 1);
+    assert_eq!(details(PLATE).class, 7);
+    assert_eq!(details(BEAM).class, 8);
+
+    let refused = property_batch_at(
+        &worker,
+        batch(
+            accepted.manifest.clone(),
+            vec![
+                update(PLATE, 9),
+                update("019a7bf0-0000-7000-8000-00000000b099", 10),
+            ],
+        ),
+        &control(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotFound);
+    assert_eq!(details(PLATE).class, 7);
+    assert_eq!(details(PLATE).revision.sequence, accepted.sequence);
+
+    let stale = property_batch_at(
+        &worker,
+        batch(before.revision.manifest_digest, vec![update(PLATE, 11)]),
+        &control(),
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::BaseRevisionMismatch);
+    assert_eq!(details(PLATE).class, 7);
+}

@@ -178,6 +178,8 @@ const WORKSPACE_WORDS: &[&str] = &[
     "publish-workspace",
     "undo-workspace",
     "redo-workspace",
+    "undo-revision",
+    "redo-revision",
     "inspect-workspace",
     "inspect-workspace-history",
     "workspace",

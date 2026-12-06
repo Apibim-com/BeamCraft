@@ -312,19 +312,14 @@ impl App {
                     }
                 });
             });
-            super::field(ui, "Name", &mut self.reference.name, 140.0);
+            super::field(ui, "Name", &mut self.reference.name);
             for (label, coord) in ["X, mm", "Y, mm", "Z, mm"]
                 .into_iter()
                 .zip(&mut self.reference.translation)
             {
-                super::field(ui, label, coord, 110.0);
+                super::field(ui, label, coord);
             }
-            super::field(
-                ui,
-                "Rotation Z, °",
-                &mut self.reference.rotation_z_deg,
-                110.0,
-            );
+            super::field(ui, "Rotation Z, °", &mut self.reference.rotation_z_deg);
         });
 
         kit::section(ui, "ref", "Attached references", true, |ui| {
@@ -404,12 +399,7 @@ impl App {
                         }
                     });
 
-                    super::field(
-                        ui,
-                        "Meters per unit",
-                        &mut self.reference.meters_per_unit,
-                        90.0,
-                    );
+                    super::field(ui, "Meters per unit", &mut self.reference.meters_per_unit);
                     super::creation_panel::token_combo(
                         ui,
                         "ref-up-axis",

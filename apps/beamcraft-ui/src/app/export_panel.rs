@@ -135,7 +135,7 @@ impl Form {
             .color(palette.muted),
         );
         if !read_only {
-            field(ui, "Output file", &mut self.path, 420.0);
+            field(ui, "Output file", &mut self.path);
             ui.add(egui::Checkbox::new(
                 &mut self.overwrite,
                 "Replace an existing file",
