@@ -11,13 +11,14 @@ use crate::edit::{
     parse_element_info,
 };
 use crate::props::{Details, PropertyEdit, parse_details};
-use crate::publish::{Published, Status, parse_published, parse_status, status_args};
+use crate::publish::{Published, Status};
 use crate::stats::Stats;
 use crate::tools::{
     Created, Definitions, Prepared, ToolError, definitions_args, parse_created, parse_definitions,
 };
 use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::query::pick::SelectionFilter;
+use beamcraft_host::control::{Cancellation, Control};
 use beamcraft_model::id::ElementId;
 use std::io::Read;
 use std::path::Path;
@@ -403,19 +404,24 @@ pub fn commit_property(
     parse_edited(EditKind::Move, output.code, &output.stdout)
 }
 
-/// Runs a confirmed `publish-workspace` and reads its reply.
-pub fn publish(cli: &Path, args: &[String], stats: &Stats) -> Result<Published, ToolError> {
-    let output = run(cli, args, DEADLINE, stats)?;
-    parse_published(output.code, &output.stdout)
+fn worker_control() -> Result<Control, ToolError> {
+    Control::new(Some(DEADLINE.as_secs() * 1000), Cancellation::default())
+        .map_err(beamcraft_commands::worker::Failure::from)
+        .map_err(ToolError::from)
 }
 
-/// Reads `inspect-workspace` for a published store and a workspace directory.
+/// Runs a confirmed workspace publication.
+pub fn publish(
+    worker: &Path,
+    target: beamcraft_commands::workspace::Target,
+) -> Result<Published, ToolError> {
+    Ok(beamcraft_commands::worker::workspace_publish(worker, target, &worker_control()?)?.into())
+}
+
+/// Reads status for a published store and a workspace directory.
 pub fn workspace_status(
-    cli: &Path,
-    published: &Path,
-    workspace: &Path,
-    stats: &Stats,
+    worker: &Path,
+    target: beamcraft_commands::workspace::Target,
 ) -> Result<Status, ToolError> {
-    let output = run(cli, &status_args(published, workspace), DEADLINE, stats)?;
-    parse_status(output.code, &output.stdout)
+    Ok(beamcraft_commands::worker::workspace_status(worker, target, &worker_control()?)?.into())
 }

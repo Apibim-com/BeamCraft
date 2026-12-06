@@ -10,17 +10,10 @@ beamcraft-ui --synthetic COUNT --metrics FRAMES [--width W] [--height H] [--samp
 beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
 ```
 
-- IFC source views and store rendering in `--metrics` use typed requests to the sibling
-  `beamcraft-usd-worker`. Build the worker along with the UI. The IFC screenshot path can
-  run with only those two executables.
-- Interactive store refresh still uses the headless CLI in a separate process:
-  `beamcraft export-view --store ROOT --out - --with-definitions true` writes the pinned view
-  snapshot as one bundle, framed after the store's definitions from the same verified inspection,
-  and `beamcraft_engine::ViewSnapshot::from_bundle` rebuilds and re-validates it here. One refresh
-  is one process and one inspection; only when the export fails is the definitions listing asked on
-  its own. The UI never opens USD and never depends on the CLI crate (F08:
-  an app may not depend on an app). The CLI is looked up next to the UI executable unless `--cli`
-  names it.
+- Store refresh and IFC source views use typed requests to the sibling
+  `beamcraft-usd-worker`. One verified store read supplies the view, grids, definitions
+  and presets. Workspace status and confirmed publication also use the worker. Build
+  the worker along with the UI. The CLI is still used by modelling workflows awaiting migration.
 - Each distinct mesh is uploaded once and drawn with one instance per element placement.
   Attached read-only references in the [R01 translation-only display profile](../../docs/design/r01-readonly-reference.md#translation-only-viewport-path-issue-137)
   use the same path and contribute to camera fit; unsupported foreign transforms are explicit
@@ -74,7 +67,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4] [--cli PATH]
   snapshot, not invented drawings or views. Menu → New and Open create or open another model in
   the same window; Model library (Ctrl+K) returns to the library when launched from the start
   page. Ctrl+K searches supported commands in a native dialog.
-  Existing create/edit/property/publish commands still use the same CLI paths. Ribbon tools that
+  Existing create, edit and property commands still use the CLI. Ribbon tools that
   do not exist yet stay disabled, with a "Not available yet" tooltip.
 - An orthographic elevation or section shows every level as a dashed line over the model and the
   grids, running a little past them on both sides, with its name and elevation at the right end;

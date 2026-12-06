@@ -56,6 +56,11 @@ use steel::model::command::MemberKind as ModelMemberKind;
 /// Where a `--perf-run` report goes: the JSON object and whether every phase succeeded.
 pub type PerfReport = Sender<(String, bool)>;
 
+fn model_worker() -> Result<PathBuf, ToolError> {
+    source::worker_executable()
+        .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
+}
+
 /// Where the window reads its model from.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -1462,7 +1467,7 @@ impl App {
         &self.state
     }
 
-    /// Starts a refresh on a worker thread (the CLI queries and the scene build); the result is
+    /// Starts a refresh on a worker thread (the model query and the scene build); the result is
     /// applied by `poll_reload`. A refresh asked for while one runs is queued, so it still reads
     /// the store after whatever just changed it.
     fn reload(&mut self) {
@@ -1470,7 +1475,7 @@ impl App {
             self.reload_queued = true;
             return;
         }
-        let (cli, store) = (self.source.cli.clone(), self.source.store.clone());
+        let store = self.source.store.clone();
         // The overlay is shared with the worker so the new scene is coloured as it is built;
         // the window keeps the same Arc to recognise a stale delivery when the set changes.
         let overlay = self.colour.as_ref().map(|(_, overlay)| Arc::clone(overlay));
@@ -1481,15 +1486,14 @@ impl App {
             resident: l.uploaded.resident(),
         });
         let (tx, rx) = std::sync::mpsc::channel();
-        let stats = Arc::clone(&self.stats);
-        // A source file refreshes from the file itself; a store from the framed store export.
+        // A source file refreshes from the file itself; a store from the verified head.
         let source_file = self.source.ifc_source.clone();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-reload".into())
             .spawn(move || {
                 let reloaded = match &source_file {
                     Some(file) => source::reload_source(file, &known, overlay.as_deref()),
-                    None => source::reload(&cli, &store, &known, overlay.as_deref(), &stats),
+                    None => source::refresh_store(&store, &known, overlay.as_deref()),
                 };
                 let _ = tx.send(reloaded);
             });
@@ -2622,23 +2626,20 @@ impl App {
 
     /// Reads the workspace status on a worker when the window can publish.
     fn refresh_status(&mut self) {
-        let Ok((published, workspace)) = self.publisher.target() else {
+        let Some(target) = self.publisher.operation_target() else {
             return;
         };
         if self.status_job.is_some() {
             self.status_queued = true;
             return;
         }
-        let (published, workspace) = (published.to_path_buf(), workspace.to_path_buf());
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-status".into())
             .spawn(move || {
-                let _ = tx.send(command::workspace_status(
-                    &cli, &published, &workspace, &stats,
-                ));
+                let _ = tx.send(
+                    model_worker().and_then(|worker| command::workspace_status(&worker, target)),
+                );
             });
         if spawned.is_ok() {
             self.status_job = Some(rx);
@@ -2651,7 +2652,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "BACKEND_UNAVAILABLE".into(),
                 message: "the status thread ended without a result".into(),
             }),
         };
@@ -2662,7 +2663,7 @@ impl App {
         }
     }
 
-    /// Runs the confirmed `publish-workspace` on a worker.
+    /// Runs the confirmed publication on a worker.
     fn start_publish(&mut self) {
         if self.other_command_running() {
             self.publisher.cancel();
@@ -2671,22 +2672,21 @@ impl App {
             ));
             return;
         }
-        let Some(args) = self.publisher.confirm() else {
+        let Some(target) = self.publisher.confirm() else {
             return;
         };
-        let cli = self.source.cli.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.publish_job = Some(rx);
-        let stats = Arc::clone(&self.stats);
         let spawned = std::thread::Builder::new()
             .name("beamcraft-publish".into())
             .spawn(move || {
-                let _ = tx.send(command::publish(&cli, &args, &stats));
+                let _ =
+                    tx.send(model_worker().and_then(|worker| command::publish(&worker, target)));
             });
         if spawned.is_err() {
             self.publish_job = None;
             self.publisher.finish(Err(ToolError::local(
-                "CLI_UNAVAILABLE",
+                "BACKEND_UNAVAILABLE",
                 "the publish thread could not be started",
             )));
         }
@@ -2698,7 +2698,7 @@ impl App {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ToolError {
-                code: "CLI_FAILED".into(),
+                code: "OUTCOME_UNKNOWN".into(),
                 message: "the publish thread ended without a result".into(),
             }),
         };

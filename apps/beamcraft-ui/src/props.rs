@@ -32,6 +32,16 @@ pub struct RevisionStamp {
     pub sequence: u64,
 }
 
+impl From<beamcraft_commands::catalog::Revision> for RevisionStamp {
+    fn from(revision: beamcraft_commands::catalog::Revision) -> Self {
+        Self {
+            revision_id: revision.id,
+            manifest_digest: revision.manifest,
+            sequence: revision.sequence,
+        }
+    }
+}
+
 impl RevisionStamp {
     /// Reads the `revision` object of an engine reply.
     pub fn from_json(revision: &Json) -> Option<Self> {

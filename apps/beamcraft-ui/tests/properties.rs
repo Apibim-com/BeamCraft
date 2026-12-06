@@ -6,8 +6,8 @@
 //! reply parsing, run against the real `beamcraft` binary, saves exactly what the same
 //! `update-element` typed by hand saves; a stale reading is detected against the head the
 //! window reads and is never edited; an engine refusal reaches the panel with the CLI's code and
-//! publishes nothing; Publish is the CLI's `publish-workspace`, and its refusals are shown.
-//! The CLI binary next to this package's binary is required; missing prerequisites fail
+//! publishes nothing. Publish uses the model worker with the same workspace rules as the CLI.
+//! The CLI and worker binaries next to this package's binary are required; missing prerequisites fail
 //! (`cargo test --workspace` builds it).
 
 #![allow(
@@ -503,9 +503,17 @@ fn an_unreadable_element_is_unknown_and_an_engine_refusal_publishes_nothing() {
 }
 
 #[test]
-fn publish_is_workspace_publish_and_its_refusals_are_shown() {
+fn workspace_publication_runs_with_only_the_worker_and_shows_its_refusals() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
+    let worker_name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+    let worker = stores.root.join(&worker_name);
+    std::fs::copy(cli.with_file_name(&worker_name), &worker).unwrap();
+    assert!(
+        !worker
+            .with_file_name(format!("beamcraft{}", std::env::consts::EXE_SUFFIX))
+            .exists()
+    );
     let published = stores.ui();
     fixture(&cli, &published);
     let workspace = stores.workspace();
@@ -520,14 +528,13 @@ fn publish_is_workspace_publish_and_its_refusals_are_shown() {
         ],
     );
     let mut publisher = Publisher::new(Some(published.clone()), Some(workspace.clone()));
-    let status =
-        command::workspace_status(&cli, &published, &workspace, &Stats::default()).unwrap();
+    let status = command::workspace_status(&worker, publisher.operation_target().unwrap()).unwrap();
     assert_eq!(status.unsent_revisions, 0);
 
     // Nothing to publish is the engine's refusal, shown; the dialog ran the command once.
     publisher.request().unwrap();
-    let args = publisher.confirm().unwrap();
-    let refused = command::publish(&cli, &args, &Stats::default()).unwrap_err();
+    let target = publisher.confirm().unwrap();
+    let refused = command::publish(&worker, target).unwrap_err();
     assert_eq!(refused.code, "INVALID_ARGUMENT");
     let refused_message = refused.message.clone();
     publisher.finish(Err(refused));
@@ -541,12 +548,11 @@ fn publish_is_workspace_publish_and_its_refusals_are_shown() {
     let (result, _) = edit_properties(&cli, &workspace, PLATE, |p| p.form.name = "Edited".into());
     result.unwrap();
     assert_eq!(element(&cli, &published, PLATE), published_before);
-    let status =
-        command::workspace_status(&cli, &published, &workspace, &Stats::default()).unwrap();
+    let status = command::workspace_status(&worker, publisher.operation_target().unwrap()).unwrap();
     assert_eq!((status.unsent_revisions, status.base_is_current), (1, true));
     publisher.request().unwrap();
-    let args = publisher.confirm().unwrap();
-    let done = command::publish(&cli, &args, &Stats::default()).unwrap();
+    let target = publisher.confirm().unwrap();
+    let done = command::publish(&worker, target).unwrap();
     assert!(!done.replayed);
     publisher.finish(Ok(done.clone()));
     assert!(publisher.note.clone().unwrap().is_ok());
@@ -577,13 +583,12 @@ fn publish_is_workspace_publish_and_its_refusals_are_shown() {
             "Theirs",
         ],
     );
-    let status =
-        command::workspace_status(&cli, &published, &workspace, &Stats::default()).unwrap();
+    let status = command::workspace_status(&worker, publisher.operation_target().unwrap()).unwrap();
     assert!(!status.base_is_current);
     let before = head(&cli, &published);
     publisher.request().unwrap();
-    let args = publisher.confirm().unwrap();
-    let refused = command::publish(&cli, &args, &Stats::default()).unwrap_err();
+    let target = publisher.confirm().unwrap();
+    let refused = command::publish(&worker, target).unwrap_err();
     assert_eq!(refused.code, "BASE_REVISION_MISMATCH");
     let refused_message = refused.message.clone();
     publisher.finish(Err(refused));
