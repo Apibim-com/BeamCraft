@@ -283,6 +283,10 @@ The levels bench submits typed creation, update and removal requests. The same l
 builder and revision operations serve CLI commands, including moving the members that follow
 a changed elevation.
 
+Grid forms submit typed revision operations for regular grids and drawn axes. Both front ends
+share frame and default span calculations, axis identity allocation and the model rules that
+protect existing references.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on
