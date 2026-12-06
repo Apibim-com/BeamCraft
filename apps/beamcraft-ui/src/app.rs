@@ -6992,7 +6992,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_weld_ribbon_button_picks_two_parts_and_commits_the_cli_weld_command() {
+    fn the_weld_ribbon_button_picks_two_parts_and_commits_through_the_model_worker() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7012,7 +7012,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         app.source.store = store.clone();
-        app.source.cli = cli.clone();
+        app.source.cli = root.join("missing-cli");
         // The plates the weld connects, made by hand in both stores so the tool's result and
         // the CLI's must agree.
         let run = |store: &std::path::Path, args: &[&str]| {
