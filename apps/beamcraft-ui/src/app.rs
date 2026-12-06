@@ -2543,7 +2543,6 @@ impl App {
             // The automatic default evaluation is read-only background work (issue 526): it
             // holds no lane, so opening a store never makes the tools refuse.
             || self.colour_job.as_ref().is_some_and(|job| !job.auto)
-            || self.annotation.list_job.is_some()
             || self.annotation.commit_job.is_some()
             || self.weld.commit_job.is_some()
             || self.fit.commit_job.is_some()
