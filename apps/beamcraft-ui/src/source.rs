@@ -146,19 +146,15 @@ pub fn load_within(
     Ok(ViewSnapshot::from_bundle(&output.stdout, &limits)?)
 }
 
-/// The pinned view snapshot of the published head and the project grids of the same pinned
-/// inspection (issue 543): the framed `export-view --with-grids true` the window refreshes
-/// with, so a headless screenshot draws and fits the same grids the window shows.
-pub fn load_with_grids(
-    cli: &Path,
-    store: &Path,
-    stats: &Stats,
-) -> Result<(ViewSnapshot, crate::grid::GridScene), Error> {
-    let bytes = export_framed(cli, store, None, command::DEADLINE, stats)?;
-    let frame = split_frame(&bytes)?;
-    let snapshot = ViewSnapshot::from_bundle(frame.bundle, &Limits::default())?;
-    let grids = crate::grid::GridScene::from_reply(frame.grids)
-        .map_err(|e| Error::Cli(format!("export-view grids are unreadable: {}", e.code)))?;
+/// The pinned view snapshot together with its model guides from the same worker read.
+pub fn load_with_grids(store: &Path) -> Result<(ViewSnapshot, crate::grid::GridScene), Error> {
+    let view = read_store_view(store, true)?;
+    let snapshot = ViewSnapshot::from_bundle(&view.bundle, &Limits::default())?;
+    let guides = view
+        .guides
+        .ok_or(Error::Input("the worker returned no viewport guides"))?;
+    let grids =
+        crate::grid::GridScene::from_guides(guides).map_err(|error| Error::Cli(error.message))?;
     Ok((snapshot, grids))
 }
 
@@ -167,16 +163,28 @@ const MAX_REJECTION_MESSAGE: usize = 1024;
 
 /// Loads a verified head for rendering, with the same deadline as the interactive viewport.
 pub fn load_store(store: &Path) -> Result<ViewSnapshot, Error> {
-    let control = view_control()?;
-    let view = beamcraft_commands::worker::store_view(&store.to_string_lossy(), Some(&control))
-        .map_err(|error| {
-            if error.code == beamcraft_model::ErrorCode::NotFound {
-                Error::NoRevision
-            } else {
-                worker_error(error)
-            }
-        })?;
+    let view = read_store_view(store, false)?;
     ViewSnapshot::from_bundle(&view.bundle, &Limits::default()).map_err(Error::View)
+}
+
+fn read_store_view(
+    store: &Path,
+    include_guides: bool,
+) -> Result<beamcraft_commands::worker::StoreView, Error> {
+    let control = view_control()?;
+    beamcraft_commands::worker::store_view_at(
+        &worker_executable()?,
+        &store.to_string_lossy(),
+        include_guides,
+        Some(&control),
+    )
+    .map_err(|error| {
+        if error.code == beamcraft_model::ErrorCode::NotFound {
+            Error::NoRevision
+        } else {
+            worker_error(error)
+        }
+    })
 }
 
 fn view_control() -> Result<beamcraft_host::control::Control, Error> {
@@ -206,30 +214,33 @@ fn read_foreign_view(
     include_bodies: bool,
 ) -> Result<beamcraft_commands::worker::ForeignView, Error> {
     let control = view_control()?;
-    let source = source.to_string_lossy();
-    #[cfg(test)]
-    let result = {
-        // Cargo and nextest run this library's tests from the deps directory.
-        let test_executable = std::env::current_exe().map_err(Error::Io)?;
-        let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
-        let executable = test_executable
-            .ancestors()
-            .skip(1)
-            .map(|directory| directory.join(&name))
-            .find(|path| path.is_file())
-            .ok_or(Error::Input(
-                "the worker binary is missing from the test build",
-            ))?;
-        beamcraft_commands::worker::foreign_view_at(
-            &executable,
-            &source,
-            include_bodies,
-            Some(&control),
-        )
-    };
-    #[cfg(not(test))]
-    let result = beamcraft_commands::worker::foreign_view(&source, include_bodies, Some(&control));
-    result.map_err(worker_error)
+    beamcraft_commands::worker::foreign_view_at(
+        &worker_executable()?,
+        &source.to_string_lossy(),
+        include_bodies,
+        Some(&control),
+    )
+    .map_err(worker_error)
+}
+
+#[cfg(not(test))]
+fn worker_executable() -> Result<PathBuf, Error> {
+    beamcraft_host::worker::sibling_worker().map_err(|error| worker_error(error.into()))
+}
+
+#[cfg(test)]
+fn worker_executable() -> Result<PathBuf, Error> {
+    // Cargo and nextest run this library's tests from the deps directory.
+    let test_executable = std::env::current_exe().map_err(Error::Io)?;
+    let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+    test_executable
+        .ancestors()
+        .skip(1)
+        .map(|directory| directory.join(&name))
+        .find(|path| path.is_file())
+        .ok_or(Error::Input(
+            "the worker binary is missing from the test build",
+        ))
 }
 
 /// What one refresh of a received IFC file read: the scene as far as it differs from what

@@ -6596,11 +6596,7 @@ pub(crate) mod tests {
         app.source.store = workspace.clone();
         app.source.cli = cli.clone();
         app.source.workspace = Some(workspace.clone());
-        let snapshot = Arc::new(
-            crate::source::load_with_grids(&cli, &workspace, &app.stats)
-                .unwrap()
-                .0,
-        );
+        let snapshot = Arc::new(crate::source::load_with_grids(&workspace).unwrap().0);
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
         let uploaded =
             crate::render::Uploaded::new(&app.state.device, &app.state.queue, &scene, &app.stats)

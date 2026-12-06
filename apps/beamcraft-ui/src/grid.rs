@@ -882,6 +882,107 @@ pub struct GridProperties {
 }
 
 impl GridScene {
+    /// Displays guides returned by a verified snapshot request.
+    pub fn from_guides(guides: beamcraft_commands::view::ViewGuides) -> Result<Self, ToolError> {
+        use beamcraft_model::grid::{DrawnGridLine, Grid, GridFamily};
+        let bad = || {
+            ToolError::local(
+                "UNREADABLE_REPLY",
+                "The model returned invalid grid display data.",
+            )
+        };
+        let mut scene = Self {
+            member_axes: guides
+                .member_axes
+                .into_iter()
+                .map(|axis| beamcraft_engine::query::pick::MemberSnapAxis {
+                    element_id: axis.id,
+                    points_mm: axis.points,
+                })
+                .collect(),
+            part_classes: guides
+                .classes
+                .into_iter()
+                .map(|part| (part.id, part.class))
+                .collect(),
+            ..Self::default()
+        };
+        for grid in guides.grids {
+            let first = scene.lines.len();
+            let [u, v] = grid.families;
+            let mut family = |family: beamcraft_commands::view::GridFamilyView| {
+                let mut lines = Vec::new();
+                for line in family.lines {
+                    if line
+                        .world
+                        .into_iter()
+                        .flatten()
+                        .any(|n| !n.is_finite() || n.abs() > 1e7)
+                    {
+                        return Err(bad());
+                    }
+                    let [start_mm, end_mm] = line.local;
+                    scene.lines.push(GridLine {
+                        label: line.label.clone(),
+                        points: line.world,
+                    });
+                    lines.push(DrawnGridLine {
+                        axis_id: line.id,
+                        label: line.label,
+                        start_mm,
+                        end_mm,
+                    });
+                }
+                let editable = family.regular.is_some() || lines.is_empty();
+                let form = match family.regular {
+                    Some(regular) => FamilyForm {
+                        expression: regular.expression,
+                        labels: lines
+                            .iter()
+                            .map(|line| line.label.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        span: [
+                            regular.span[0].abs().to_string(),
+                            regular.span[1].to_string(),
+                        ],
+                    },
+                    None => FamilyForm {
+                        expression: String::new(),
+                        labels: String::new(),
+                        span: [String::new(), String::new()],
+                    },
+                };
+                Ok((form, GridFamily::Drawn(lines), editable))
+            };
+            let (u, query_u, editable_u) = family(u)?;
+            let (v, query_v, editable_v) = family(v)?;
+            let half = grid.rotation / 2.0;
+            scene.query_grids.push(Grid {
+                id: grid.id,
+                name: grid.name.clone(),
+                translation_mm: grid.origin,
+                orientation_zw: [half.sin(), half.cos()],
+                u: query_u,
+                v: query_v,
+            });
+            scene.grids.push(GridProperties {
+                id: grid.id.to_string(),
+                form: GridForm {
+                    name: grid.name,
+                    origin: grid.origin.map(|coordinate| coordinate.to_string()),
+                    rotation: display_rotation(grid.rotation),
+                    u,
+                    v,
+                },
+                editable: editable_u && editable_v,
+                lines: first..scene.lines.len(),
+            });
+        }
+        beamcraft_engine::grid_query::validate(&scene.query_grids).map_err(|_| bad())?;
+        Ok(scene)
+    }
+
     /// Reads a bounded `list-grids`-shaped reply. An absent legacy frame means no grids.
     pub fn from_reply(bytes: &[u8]) -> Result<Self, ToolError> {
         if bytes.is_empty() {

@@ -408,14 +408,9 @@ fn run(args: &[OsString]) -> Run<Json> {
             ));
             fields.push((
                 "grids".to_owned(),
-                Json::Array(
-                    grids
-                        .iter()
-                        .skip(offset)
-                        .take(count)
-                        .map(grid_entry)
-                        .collect::<Run<Vec<_>>>()?,
-                ),
+                grid_views_json(&beamcraft_commands::view::grid_views(
+                    grids.iter().skip(offset).take(count),
+                )?)?,
             ));
             Ok(Json::Object(fields.into_iter().collect()))
         });
@@ -580,116 +575,63 @@ pub(crate) fn author_grid(
 }
 
 pub(crate) fn views_json(grids: &[Grid]) -> Run<Json> {
+    grid_views_json(&beamcraft_commands::view::grid_views(grids)?)
+}
+
+pub(crate) fn grid_views_json(grids: &[beamcraft_commands::view::GridView]) -> Run<Json> {
     Ok(Json::Array(
         grids.iter().map(grid_entry).collect::<Run<Vec<_>>>()?,
     ))
 }
 
-fn grid_entry(g: &Grid) -> Run<Json> {
-    let world = |[x, y]: [f64; 2]| -> Run<Json> {
-        let [z, w] = g.orientation_zw;
-        let norm = z * z + w * w;
-        let s = 2.0 * z * w / norm;
-        let c = (w * w - z * z) / norm;
-        let [tx, ty] = g.translation_mm;
-        Ok(Json::Array(vec![
-            num(c * x - s * y + tx)?,
-            num(s * x + c * y + ty)?,
-            num(0.0)?,
-        ]))
+fn grid_entry(grid: &beamcraft_commands::view::GridView) -> Run<Json> {
+    let xy = |values: [f64; 2]| {
+        values
+            .into_iter()
+            .map(num)
+            .collect::<Run<Vec<_>>>()
+            .map(Json::Array)
     };
-    let family = |f: &GridFamily, u: bool| -> Run<Json> {
-        let (mode, expression, lines) = match f {
-            GridFamily::Regular(f) => {
-                let [a, b] = f.span_mm;
-                (
-                    "regular",
-                    Json::text(&f.expression),
-                    f.axis_ids
-                        .iter()
-                        .zip(&f.labels)
-                        .zip(&f.positions_mm)
-                        .map(|((id, label), p)| {
-                            (
-                                *id,
-                                label.clone(),
-                                if u { [*p, a] } else { [a, *p] },
-                                if u { [*p, b] } else { [b, *p] },
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            }
-            GridFamily::Drawn(lines) => (
-                "drawn",
-                Json::Null,
-                lines
-                    .iter()
-                    .map(|l| (l.axis_id, l.label.clone(), l.start_mm, l.end_mm))
-                    .collect(),
+    let family = |family: &beamcraft_commands::view::GridFamilyView| -> Run<Json> {
+        let (mode, expression, span) = match &family.regular {
+            Some(regular) => (
+                "regular",
+                Json::text(&regular.expression),
+                xy(regular.span)?,
             ),
+            None => ("drawn", Json::Null, Json::Null),
         };
+        let lines = family
+            .lines
+            .iter()
+            .map(|line| {
+                let [start, end] = line.local;
+                let [world_start, world_end] = line.world;
+                Ok(Json::object([
+                    ("axis_id", Json::text(line.id.to_string())),
+                    ("label", Json::text(&line.label)),
+                    ("start_mm", crate::plate_cmd::triple(world_start)?),
+                    ("end_mm", crate::plate_cmd::triple(world_end)?),
+                    ("start_local_mm", xy(start)?),
+                    ("end_local_mm", xy(end)?),
+                ]))
+            })
+            .collect::<Run<Vec<_>>>()?;
         Ok(Json::object([
             ("mode", Json::text(mode)),
             ("expression", expression),
-            (
-                "span_mm",
-                match f {
-                    GridFamily::Regular(f) => Json::Array(
-                        f.span_mm
-                            .iter()
-                            .copied()
-                            .map(num)
-                            .collect::<Run<Vec<_>>>()?,
-                    ),
-                    GridFamily::Drawn(_) => Json::Null,
-                },
-            ),
-            (
-                "lines",
-                Json::Array(
-                    lines
-                        .into_iter()
-                        .map(|(id, label, a, b)| {
-                            Ok(Json::object([
-                                ("axis_id", Json::text(id.to_string())),
-                                ("label", Json::text(label)),
-                                ("start_mm", world(a)?),
-                                ("end_mm", world(b)?),
-                                (
-                                    "start_local_mm",
-                                    Json::Array(a.into_iter().map(num).collect::<Run<Vec<_>>>()?),
-                                ),
-                                (
-                                    "end_local_mm",
-                                    Json::Array(b.into_iter().map(num).collect::<Run<Vec<_>>>()?),
-                                ),
-                            ]))
-                        })
-                        .collect::<Run<Vec<_>>>()?,
-                ),
-            ),
+            ("span_mm", span),
+            ("lines", Json::Array(lines)),
         ]))
     };
+    let [u, v] = &grid.families;
     Ok(Json::object([
-        ("id", Json::text(g.id.to_string())),
-        ("name", Json::text(&g.name)),
-        (
-            "origin_mm",
-            Json::Array(
-                g.translation_mm
-                    .iter()
-                    .copied()
-                    .map(num)
-                    .collect::<Run<Vec<_>>>()?,
-            ),
-        ),
-        (
-            "rotation_rad",
-            num(2.0 * g.orientation_zw[0].atan2(g.orientation_zw[1]))?,
-        ),
-        ("u", family(&g.u, true)?),
-        ("v", family(&g.v, false)?),
+        ("id", Json::text(grid.id.to_string())),
+        ("name", Json::text(&grid.name)),
+        ("origin_mm", xy(grid.origin)?),
+        ("rotation_rad", num(grid.rotation)?),
+        ("u", family(u)?),
+        ("v", family(v)?),
     ]))
 }
 
