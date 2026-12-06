@@ -41,6 +41,7 @@
 
 use beamcraft_engine::synthetic::plate_scene;
 use beamcraft_engine::{Limits, Representation, ViewPin, ViewSnapshot};
+use beamcraft_host::control::Cancellation;
 use beamcraft_model::digest::Sha256;
 use beamcraft_ui::app::{App, Source, load_icon};
 use beamcraft_ui::scene::Scene;
@@ -52,7 +53,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 fn usage() -> Error {
     Error::Input(
@@ -410,13 +410,20 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             colour_sets::catalogue_overlay(snapshot.elements())
         } else {
             colour_sets::evaluate(
-                &cli()?,
+                &source::worker_executable()?,
                 store.as_deref().ok_or_else(usage)?,
                 &set,
-                &AtomicBool::new(false),
-                &stats,
+                Some(snapshot.pin().revision()),
+                &Cancellation::default(),
             )
-            .map_err(Error::Cli)?
+            .map_err(|error| {
+                Error::Rejected(beamcraft_ui::Rejection {
+                    // The screenshot entry point reports an unusable set as invalid input.
+                    code: "INVALID_ARGUMENT".to_owned(),
+                    message: format!("{}: {}", error.code, error.message),
+                    diagnostics: "[]".to_owned(),
+                })
+            })?
         };
         let scene = Scene::from_snapshot_showing(
             &snapshot,

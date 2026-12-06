@@ -17,7 +17,7 @@
 use beamcraft_engine::synthetic::plate_scene;
 use beamcraft_engine::view_clipping::{ClipPlane, Clipping, WorkArea};
 use beamcraft_engine::{Limits, RenderMode, Representation, ViewPin, ViewSnapshot};
-use beamcraft_model::digest::Sha256;
+use beamcraft_model::digest::{ContentDigest, Sha256};
 use beamcraft_ui::camera::{Camera, View};
 use beamcraft_ui::colour_sets::WHITE;
 use beamcraft_ui::cut_plane::ClipGpu;
@@ -1030,11 +1030,26 @@ fn the_default_catalogue_set_colours_the_element_classes_in_the_viewport() {
         .find(beamcraft_ui::colour_sets::CATALOGUE_SET_NAME)
         .unwrap()
         .clone();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let overlay =
-        beamcraft_ui::colour_sets::evaluate(&cli, &root.join("store"), &set, &cancel, &stats)
-            .unwrap();
+    let cancel = beamcraft_host::control::Cancellation::default();
+    let worker = super::support::worker_for(&cli);
+    let overlay = beamcraft_ui::colour_sets::evaluate(
+        &worker,
+        &root.join("store"),
+        &set,
+        Some(snapshot.pin().revision()),
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(overlay.len(), 3, "every element takes its class colour");
+    let stale = beamcraft_ui::colour_sets::evaluate(
+        &worker,
+        &root.join("store"),
+        &set,
+        Some(ContentDigest::from_bytes([0; 32])),
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, "STALE_WORKSPACE");
     let gpu = gpu();
     let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
     // Large enough that the bolt group covers pixels on a software rasteriser too.

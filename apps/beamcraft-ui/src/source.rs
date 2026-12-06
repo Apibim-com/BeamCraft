@@ -219,12 +219,14 @@ fn read_foreign_view(
 }
 
 #[cfg(not(test))]
-pub(crate) fn worker_executable() -> Result<PathBuf, Error> {
+/// Finds the installed model worker next to the application.
+pub fn worker_executable() -> Result<PathBuf, Error> {
     beamcraft_host::worker::sibling_worker().map_err(|error| worker_error(error.into()))
 }
 
 #[cfg(test)]
-pub(crate) fn worker_executable() -> Result<PathBuf, Error> {
+/// Finds the model worker built alongside the application tests.
+pub fn worker_executable() -> Result<PathBuf, Error> {
     // Cargo and nextest run this library's tests from the deps directory.
     let test_executable = std::env::current_exe().map_err(Error::Io)?;
     let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
