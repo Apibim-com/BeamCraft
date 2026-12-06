@@ -20,8 +20,8 @@
 //! - `resize:K`: K window resizes, alternating between two sizes.
 //!
 //! Each phase reports what the process counters ([`crate::stats`]) did, its wall time, the
-//! CPU time eframe measured for its frames and, on Linux, the CPU time of the process and of its
-//! CLI children and the resident set size. The driver only asks the window to act; it never
+//! CPU time eframe measured for its frames and, on Linux, the CPU time of the process and its
+//! children and the resident set size. The driver only asks the window to act; it never
 //! takes a shortcut the window would not take. It is a pure state machine so it can be tested
 //! without a window.
 
