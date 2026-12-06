@@ -25,6 +25,7 @@ pub mod changeset;
 pub mod check;
 pub mod command_evidence;
 pub mod construction;
+mod context;
 pub mod coordination;
 pub mod coordinator;
 pub mod copy;
@@ -68,6 +69,7 @@ pub mod view;
 pub mod weld;
 pub mod worker;
 pub mod workspace;
+pub use context::CommandContext;
 
 /// Schedule template decoding and neutral rows (I05).
 pub mod schedules;

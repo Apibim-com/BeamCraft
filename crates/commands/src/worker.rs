@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 mod annotation;
 mod assembly;
+mod contour;
 mod element;
 mod filters;
 mod history;
@@ -24,6 +25,7 @@ mod ifc_export;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
+pub use contour::{EditContour, edit_contour_at};
 pub use element::{
     ChangedElement, CopyPart, DeleteElement, DeleteSelection, copy_part_at, delete_element_at,
     delete_selection_at,
@@ -33,7 +35,7 @@ pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK13";
+const MAGIC: [u8; 8] = *b"BCWORK14";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -74,6 +76,7 @@ enum Request {
         store: PathBuf,
     },
     EditAssembly(EditAssembly),
+    EditContour(EditContour),
     MatchFilter {
         store: String,
         rule: String,
@@ -118,6 +121,7 @@ enum Reply {
     UpdatedElement(ChangedElement),
     Assemblies(Vec<crate::assembly::AssemblyView>),
     AssemblyChanged(ChangedElement),
+    ContourChanged(ChangedElement),
     FilterMatches(Vec<filters::Match>),
     ForeignView {
         facts: Facts,
@@ -292,6 +296,7 @@ fn exchange(
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
             | Request::EditAssembly(_)
+            | Request::EditContour(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -787,6 +792,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::UpdatePart(request) => update::update(*request),
         Request::ListAssemblies { store } => assembly::list(&store),
         Request::EditAssembly(request) => assembly::edit(&request),
+        Request::EditContour(request) => contour::commit(&request),
         Request::MatchFilter {
             store,
             rule,

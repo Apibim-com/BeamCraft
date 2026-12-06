@@ -16,7 +16,9 @@ use beamcraft_commands::definition::{
     DefineRequest, Defined, DefinitionRecord, define, definition_path,
 };
 use beamcraft_commands::delete::{DeleteRequest, DeletedKind, delete_element};
-use beamcraft_commands::edit::{UpdateRequest, UpdatedPart, translation_between, update_element};
+use beamcraft_commands::edit::{
+    ContourEdit, UpdateRequest, UpdatedPart, edit_contour, translation_between, update_element,
+};
 use beamcraft_commands::history::{Direction, Step, project_step, step, timeline};
 use beamcraft_commands::hole::{AddHoleRequest, add_hole_command};
 use beamcraft_commands::library::{
@@ -1675,119 +1677,50 @@ fn contour_edit_command(
         };
         Ok([x, y])
     };
-    let op_id = match given("--op-id") {
-        Some(text) => OpId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => OpId::from_uuid(fresh()?),
-    };
-    let revision_id = match given("--revision-id") {
-        Some(text) => RevisionId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => RevisionId::from_uuid(fresh()?),
-    };
-    let actor = match given("--actor-id") {
-        Some(text) => Uuid7::parse(text).map_err(Refusal::from)?,
-        None => Uuid7::parse(&fresh()?.to_string()).map_err(Refusal::from)?,
-    };
-    let project = match given("--project-id") {
-        Some(text) => ProjectId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => ProjectId::from_uuid(fresh()?),
-    };
-    let workspace = match given("--workspace-id") {
-        Some(text) => WorkspaceId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
-        None => WorkspaceId::from_uuid(fresh()?),
-    };
-    // The head plate as the caller saw it: the edit names vertices and edges of this contour by
-    // position, and a stale naming is refused by the commit's base-revision rule. A degenerate
-    // or unsupported plate is edited through the same authored inputs (P-Degenerate); the
-    // update reclassifies the result, so a vertex move can also repair the contour.
-    let inspection = inspect(store)?;
-    let authored = if let Some(record) = inspection
-        .plates
-        .iter()
-        .find(|p| p.authored.id == target_id)
-    {
-        &record.authored
-    } else if let Some(record) = inspection
-        .unsupported_plates
-        .iter()
-        .find(|p| p.authored.id == target_id)
-    {
-        &record.authored
-    } else if inspection
-        .members
-        .iter()
-        .any(|m| m.authored.id == target_id)
-    {
-        return Err(Refusal {
-            rule_id: None,
-            code: ErrorCode::UnsupportedProperty,
-            message: "only plates have a contour",
-        });
-    } else {
-        return Err(Refusal {
-            rule_id: None,
-            code: ErrorCode::NotFound,
-            message: "the element is not in the head revision",
-        });
-    };
-    let (points, corners) = match command {
-        "move-plate-vertex" => steel::engine::contour_edit::move_vertex(
-            &authored.contour_points_mm,
-            &authored.corners,
-            index("--vertex")?,
-            xy("--to")?,
-        )?,
-        "move-plate-edge" => steel::engine::contour_edit::move_edge(
-            &authored.contour_points_mm,
-            &authored.corners,
-            index("--edge")?,
-            xy("--delta")?,
-        )?,
-        "insert-plate-vertex" => steel::engine::contour_edit::insert_vertex(
-            &authored.contour_points_mm,
-            &authored.corners,
-            index("--edge")?,
-            xy("--point")?,
-        )?,
-        "delete-plate-vertex" => steel::engine::contour_edit::delete_vertex(
-            &authored.contour_points_mm,
-            &authored.corners,
-            index("--vertex")?,
-        )?,
-        _ => steel::engine::contour_edit::set_corner(
-            &authored.contour_points_mm,
-            &authored.corners,
-            index("--vertex")?,
-            match given("--corner")
-                .ok_or_else(|| invalid("--corner is required"))?
-                .trim()
-            {
-                "sharp" | "none" => None,
-                text => Some(corner_treatment(text)?),
+    let context = crate::command_context::parse(options, &mut fresh)?;
+    let (edit, done) = match command {
+        "move-plate-vertex" => (
+            ContourEdit::MoveVertex {
+                vertex: index("--vertex")?,
+                to: xy("--to")?,
             },
-        )?,
-    };
-    let updated = update_element(
-        store,
-        &UpdateRequest {
-            op_id,
-            revision_id,
-            actor,
-            project,
-            workspace,
-            command: UpdateElement {
-                target_id,
-                patch: ElementPatch {
-                    plate: PlatePatch {
-                        contour_points_mm: Some(points),
-                        corners: Some(corners),
-                        ..PlatePatch::default()
-                    },
-                    ..ElementPatch::default()
+            "plate_vertex_moved",
+        ),
+        "move-plate-edge" => (
+            ContourEdit::MoveEdge {
+                edge: index("--edge")?,
+                delta: xy("--delta")?,
+            },
+            "plate_edge_moved",
+        ),
+        "insert-plate-vertex" => (
+            ContourEdit::InsertVertex {
+                edge: index("--edge")?,
+                at: xy("--point")?,
+            },
+            "plate_vertex_inserted",
+        ),
+        "delete-plate-vertex" => (
+            ContourEdit::DeleteVertex {
+                vertex: index("--vertex")?,
+            },
+            "plate_vertex_deleted",
+        ),
+        _ => (
+            ContourEdit::SetCorner {
+                vertex: index("--vertex")?,
+                treatment: match given("--corner")
+                    .ok_or_else(|| invalid("--corner is required"))?
+                    .trim()
+                {
+                    "sharp" | "none" => None,
+                    text => Some(corner_treatment(text)?),
                 },
             },
-        },
-        &mut NoFault,
-    )?;
+            "plate_corner_set",
+        ),
+    };
+    let updated = edit_contour(store, &context, target_id, &edit, None, &mut NoFault)?;
     let element = match &updated.element {
         UpdatedPart::Evaluated(PartRecord::Plate(edited)) => plate_json(edited)?,
         // The edit left the plate authored-only; its inputs are the result.
@@ -1803,17 +1736,11 @@ fn contour_edit_command(
     let outcome = if updated.replayed {
         "contour_edit_replayed"
     } else {
-        match command {
-            "move-plate-vertex" => "plate_vertex_moved",
-            "move-plate-edge" => "plate_edge_moved",
-            "insert-plate-vertex" => "plate_vertex_inserted",
-            "delete-plate-vertex" => "plate_vertex_deleted",
-            _ => "plate_corner_set",
-        }
+        done
     };
     Ok(Json::object([
         ("outcome", Json::text(outcome)),
-        ("op_id", Json::text(op_id.to_string())),
+        ("op_id", Json::text(context.op_id.to_string())),
         (
             "effect",
             Json::object([

@@ -3,6 +3,7 @@
 
 //! Identical identity-option parsing shared by domain command adapters.
 
+pub(crate) use beamcraft_commands::CommandContext;
 use beamcraft_host::revision::Uuid7;
 use beamcraft_model::id::{OpId, ProjectId, RevisionId, WorkspaceId};
 use session::Refusal;
@@ -15,14 +16,6 @@ pub(crate) const CONTEXT_OPTIONS: [&str; 5] = [
     "--project-id",
     "--workspace-id",
 ];
-
-pub(crate) struct CommandContext {
-    pub(crate) op_id: OpId,
-    pub(crate) revision_id: RevisionId,
-    pub(crate) actor: Uuid7,
-    pub(crate) project: ProjectId,
-    pub(crate) workspace: WorkspaceId,
-}
 
 /// Parse in the established order, generating only absent identities from the caller's source.
 pub(crate) fn parse(
