@@ -66,6 +66,19 @@ impl Drop for Stores {
     }
 }
 
+fn worker_only(root: &Path) -> PathBuf {
+    let ui = Path::new(env!("CARGO_BIN_EXE_beamcraft-ui"));
+    let name = format!("beamcraft-usd-worker{}", std::env::consts::EXE_SUFFIX);
+    let worker = root.join(&name);
+    std::fs::copy(ui.with_file_name(name), &worker).unwrap();
+    assert!(
+        !root
+            .join(format!("beamcraft{}", std::env::consts::EXE_SUFFIX))
+            .exists()
+    );
+    worker
+}
+
 /// Runs the CLI by hand with literal arguments; returns the exit status and the JSON reply.
 fn by_hand(cli: &Path, args: &[&str]) -> (i32, Json) {
     let output = Command::new(cli).args(args).output().unwrap();
@@ -112,19 +125,21 @@ fn bounds(cli: &Path, store: &Path) -> (Json, Json) {
 
 #[test]
 fn a_duplicate_model_name_explains_how_to_recover() {
-    let Some(cli) = cli() else { return };
+    use beamcraft_commands::worker::NewProject;
     let stores = Stores::new();
-    let config = stores.root.join("config");
-    let args = beamcraft_ui::start::project_create_args(
-        Some(&config),
-        stores.root.to_str().unwrap(),
-        "Workshop",
-        Some("0199e7a0-0000-7000-8000-0000000000a1"),
-        None,
-    );
+    let worker = worker_only(&stores.root);
     let run = || {
-        let output = Command::new(&cli).args(&args).output().unwrap();
-        beamcraft_ui::start::parse_project(output.status.code(), &output.stdout, "project_created")
+        beamcraft_ui::start::create_project(
+            &worker,
+            NewProject {
+                parent: stores.root.clone(),
+                name: "Workshop".into(),
+                unique: false,
+                config_dir: Some(stores.root.join("config")),
+                actor: None,
+                environment: None,
+            },
+        )
     };
     let created = run().unwrap();
     assert_eq!(created.name, "Workshop");
@@ -141,27 +156,40 @@ fn a_duplicate_model_name_explains_how_to_recover() {
 
 #[test]
 fn automatic_new_model_names_are_the_ones_the_unique_creation_takes() {
-    let Some(cli) = cli() else { return };
+    use beamcraft_commands::worker::{NewProject, refresh_store_at};
+    use beamcraft_host::control::{Cancellation, Control};
     let stores = Stores::new();
-    let config = stores.root.join("config");
-    let args = beamcraft_ui::start::project_create_args(
-        Some(&config),
-        stores.root.to_str().unwrap(),
-        "New Model",
-        Some("0199e7a0-0000-7000-8000-0000000000a1"),
-        None,
-    );
+    let worker = worker_only(&stores.root);
     for expected in ["New Model", "New Model 1", "New Model 2"] {
         assert_eq!(
             session::project::next_project_name(&stores.root, "New Model").unwrap(),
             expected
         );
-        let out = Command::new(&cli).args(&args).output().unwrap();
-        let created =
-            beamcraft_ui::start::parse_project(out.status.code(), &out.stdout, "project_created")
-                .unwrap();
+        let created = beamcraft_ui::start::create_project(
+            &worker,
+            NewProject {
+                parent: stores.root.clone(),
+                name: "New Model".into(),
+                unique: true,
+                config_dir: Some(stores.root.join("config")),
+                actor: Some(
+                    beamcraft_model::id::Uuid7::parse("0199e7a0-0000-7000-8000-0000000000a1")
+                        .unwrap(),
+                ),
+                environment: Some("blank".into()),
+            },
+        )
+        .unwrap();
         assert_eq!(created.name, expected);
-        assert!(Path::new(&created.path).join("revisions").is_dir());
+        let control = Control::new(None, Cancellation::default()).unwrap();
+        let refresh = refresh_store_at(&worker, &created.path, &control)
+            .unwrap()
+            .unwrap();
+        let catalog = refresh.catalog.unwrap();
+        assert_eq!(catalog.materials.len(), 2);
+        assert_eq!(catalog.levels.len(), 1);
+        assert_eq!(refresh.guides.unwrap().grids.len(), 1);
+        assert!(refresh.snapshot.is_ok());
     }
 }
 

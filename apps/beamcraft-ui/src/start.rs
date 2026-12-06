@@ -11,17 +11,14 @@
 //! Shared (cloud) projects are not available yet; the tab says so.
 //!
 //! The settings, the environments, the recent list and the projects of a folder come from the
-//! `session` crate, called in this process on a worker thread. Creating a project is a command:
-//! the form runs `create-project` in a separate process, and its reply is read here
-//! ([`parse_project`]) with `crate::tools::rejection` so a refusal is shown with the CLI's code
-//! and message.
+//! `session` crate, called on a background thread. Project creation and environment seeding
+//! run through a typed model worker request.
 
-use crate::library::{self, DEFAULT_MODEL_NAME, FormEvent, Host, NewModelForm};
-use crate::stats::Stats;
+use crate::library::{self, FormEvent, Host, NewModelForm};
 use crate::theme::{self, Icon, Kind, Palette};
-use crate::tools::{ToolError, decode, rejection, text};
+use crate::tools::ToolError;
+use beamcraft_commands::worker::NewProject;
 use beamcraft_host::ids::IdSource;
-use beamcraft_json::Json;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::Uuid7;
 use session::Refusal;
@@ -32,7 +29,6 @@ use session::project::{ProjectInfo, ProjectState, list_projects};
 use session::recent::{RecentError, recent_projects, remember_project};
 use session::settings::{self, Settings, SettingsError};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -43,8 +39,6 @@ const PREVIEW_DETAILS_GUESS: f32 = 300.0;
 /// The smallest preview image worth drawing; with less room the image is left out.
 const PREVIEW_MIN_IMAGE: f32 = 40.0;
 
-/// How long one start command may run.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 /// Longest text in a field.
 pub(crate) const MAX_FIELD: usize = 1_024;
 
@@ -134,33 +128,6 @@ impl ProjectView {
     pub fn ready(&self) -> bool {
         self.state == "ready"
     }
-}
-
-fn unreadable() -> ToolError {
-    ToolError::local("UNREADABLE_REPLY", "the CLI reply lacks a field")
-}
-
-fn reply(exit_code: Option<i32>, stdout: &[u8], outcome: &str) -> Result<Json, ToolError> {
-    let reply = match decode(stdout) {
-        Ok(reply) => reply,
-        Err(error) => {
-            return Err(match exit_code {
-                Some(0) => error,
-                _ => ToolError::local("CLI_FAILED", "the CLI failed without a JSON reply"),
-            });
-        }
-    };
-    if let Some(error) = rejection(&reply, exit_code) {
-        return Err(error);
-    }
-    if text(&reply, "outcome").as_deref() != Some(outcome) {
-        return Err(ToolError::local("UNREADABLE_REPLY", "unexpected outcome"));
-    }
-    Ok(reply)
-}
-
-fn optional_uint(json: &Json, key: &str) -> Option<u64> {
-    json.get(key).ok().and_then(|v| v.unsigned().ok())
 }
 
 /// A typed failure of the platform crate as the page shows it: the stable code and its message.
@@ -327,71 +294,25 @@ pub(crate) fn remember(config_dir: Option<&Path>, path: &str) -> Result<ProjectV
     Ok(project_view(&info))
 }
 
-fn project_of(json: &Json) -> Result<ProjectView, ToolError> {
-    let state = match json.get("state").map_err(|_| unreadable())? {
-        Json::String(state) => state.clone(),
-        other => text(other, "unreadable").ok_or_else(unreadable)?,
-    };
-    Ok(ProjectView {
-        name: text(json, "name").ok_or_else(unreadable)?,
-        path: text(json, "path").ok_or_else(unreadable)?,
-        state,
-        created_ms: optional_uint(json, "created_ms"),
-        modified_ms: optional_uint(json, "modified_ms"),
-    })
-}
+/// Creates a model through the installed worker, then reads its library entry.
+pub fn create_project(worker: &Path, request: NewProject) -> Result<ProjectView, ToolError> {
+    use beamcraft_commands::worker::{Failure, create_project_at};
+    use beamcraft_host::control::{Cancellation, Control};
 
-/// Reads the reply of `create-project`: the project.
-pub fn parse_project(
-    exit_code: Option<i32>,
-    stdout: &[u8],
-    outcome: &str,
-) -> Result<ProjectView, ToolError> {
-    let reply = reply(exit_code, stdout, outcome).map_err(|mut error| {
-        if outcome == "project_created" && error.code == "DUPLICATE_ID" {
-            error.message = "A model or folder with this name already exists in this location. Choose a different name or location.".to_owned();
-        }
-        error
+    let control = Control::new(Some(60_000), Cancellation::default()).map_err(Failure::from)?;
+    let path = create_project_at(worker, request, &control).map_err(|error| match error.code {
+        ErrorCode::DuplicateId => ToolError::local(
+            error.code.as_str(),
+            "A model or folder with this name already exists in this location. Choose a different name or location.",
+        ),
+        ErrorCode::OutcomeUnknown => ToolError::local(
+            error.code.as_str(),
+            "The creation outcome is unknown. Check the chosen folder for the model before retrying.",
+        ),
+        _ => error.into(),
     })?;
-    project_of(reply.get("project").map_err(|_| unreadable())?)
-}
-
-fn with_config(mut args: Vec<String>, config_dir: Option<&Path>) -> Vec<String> {
-    if let Some(dir) = config_dir {
-        args.push("--config-dir".into());
-        args.push(dir.to_string_lossy().into_owned());
-    }
-    args
-}
-
-/// The `create-project` arguments of the Create tab.
-pub fn project_create_args(
-    config_dir: Option<&Path>,
-    parent: &str,
-    name: &str,
-    actor_id: Option<&str>,
-    environment: Option<&str>,
-) -> Vec<String> {
-    let mut args = vec![
-        "create-project".to_owned(),
-        "--parent".into(),
-        parent.to_owned(),
-        "--name".into(),
-        name.to_owned(),
-    ];
-    if name == DEFAULT_MODEL_NAME {
-        args.extend(["--unique-name".into(), "true".into()]);
-    }
-    if let Some(environment) = environment {
-        // The new model is seeded with the environment's profiles and the default materials.
-        args.push("--environment".into());
-        args.push(environment.to_owned());
-    }
-    if let Some(actor) = actor_id {
-        args.push("--actor-id".into());
-        args.push(actor.to_owned());
-    }
-    with_config(args, config_dir)
+    let info = session::project::project_info(&path).map_err(refusal)?;
+    Ok(project_view(&info))
 }
 
 /// A Unix time in milliseconds as `YYYY-MM-DD HH:MM` (UTC).
@@ -494,9 +415,7 @@ struct PreviewJob {
 pub struct StartPage {
     previews: std::collections::BTreeMap<String, Result<Preview, String>>,
     preview_job: Option<PreviewJob>,
-    cli: PathBuf,
     config_dir: Option<PathBuf>,
-    stats: Arc<Stats>,
     job: Option<Receiver<Reply>>,
     loaded: bool,
     settings: SettingsView,
@@ -521,14 +440,12 @@ pub struct StartPage {
 }
 
 impl StartPage {
-    /// The start page of the CLI `cli`; `config_dir` replaces the user's configuration directory.
-    pub fn new(cli: PathBuf, config_dir: Option<PathBuf>, stats: Arc<Stats>) -> Self {
+    /// The start page with an optional override for the user's configuration directory.
+    pub fn new(config_dir: Option<PathBuf>) -> Self {
         let mut page = Self {
             previews: std::collections::BTreeMap::new(),
             preview_job: None,
-            cli,
             config_dir,
-            stats,
             job: None,
             loaded: false,
             settings: SettingsView::default(),
@@ -1592,11 +1509,9 @@ impl StartPage {
             .show(ui, |ui| {
                 ui.set_max_width(800.0);
                 let host = Host {
-                    cli: &self.cli,
                     config_dir: self.config_dir.as_deref(),
                     actor: actor.as_deref(),
                     environment: self.environment.as_deref(),
-                    stats: &self.stats,
                 };
                 self.create.ui(ui, &host, busy)
             })
@@ -1815,11 +1730,7 @@ mod tests {
             "the admitted Inter assets must load"
         );
         theme::install(&ctx);
-        let mut page = StartPage::new(
-            PathBuf::from("beamcraft-test-missing-cli"),
-            scratch_config("library"),
-            Arc::new(Stats::default()),
-        );
+        let mut page = StartPage::new(scratch_config("library"));
         page.job = None;
         page.loaded = true;
         page.recent = vec![ProjectView {
@@ -1894,11 +1805,7 @@ mod tests {
 
     /// A page on the library view with one ready model, no worker running.
     fn library_page(tag: &str) -> StartPage {
-        let mut page = StartPage::new(
-            PathBuf::from("missing-test-cli"),
-            scratch_config(tag),
-            Arc::new(Stats::default()),
-        );
+        let mut page = StartPage::new(scratch_config(tag));
         page.job = None;
         page.loaded = true;
         page.folder = "/m".into();
@@ -2269,11 +2176,7 @@ mod tests {
             now_ms()
         ));
         std::fs::create_dir_all(&config).unwrap();
-        let mut page = StartPage::new(
-            PathBuf::from("missing-test-cli"),
-            Some(config.clone()),
-            Arc::new(Stats::default()),
-        );
+        let mut page = StartPage::new(Some(config.clone()));
         // The load started by `new` answers first.
         for _ in 0..250 {
             page.poll();
@@ -2382,38 +2285,6 @@ mod tests {
             ("missing", None)
         );
     }
-    #[test]
-    fn builds_arguments() {
-        let args = project_create_args(Some(Path::new("/c")), "/m", "Nave 1", Some("id"), None);
-        assert_eq!(
-            args,
-            [
-                "create-project",
-                "--parent",
-                "/m",
-                "--name",
-                "Nave 1",
-                "--actor-id",
-                "id",
-                "--config-dir",
-                "/c"
-            ]
-        );
-        let args = project_create_args(None, "/m", "Nave 1", None, Some("blank"));
-        assert_eq!(
-            args,
-            [
-                "create-project",
-                "--parent",
-                "/m",
-                "--name",
-                "Nave 1",
-                "--environment",
-                "blank"
-            ]
-        );
-    }
-
     #[test]
     fn says_when_like_people_do() {
         let now = 1_792_799_652_530;

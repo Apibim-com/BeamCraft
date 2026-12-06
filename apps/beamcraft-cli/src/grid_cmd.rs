@@ -4,6 +4,9 @@
 //! T01 headless grid creation and verified listing.
 use crate::command_context::{self, CONTEXT_OPTIONS};
 use crate::plate_cmd::{check_project_option, footprint_json, id_error, num, revision_json};
+use beamcraft_commands::grid::input::{
+    Labels, default_span, labels, orientation, parse_pair as pair, spacing,
+};
 use beamcraft_commands::grid::{GridContext, create_grid, grids};
 use beamcraft_host::{
     ids::IdSource,
@@ -13,8 +16,8 @@ use beamcraft_host::{
 use beamcraft_json::Json;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::grid::{
-    CreateGrid, Grid, GridFamily, GridLabelOrder, RegularGridFamily, generate_grid_labels,
-    parse_grid_expression, parse_grid_labels,
+    CreateGrid, Grid, GridFamily, GridLabelOrder, RegularGridFamily, parse_grid_expression,
+    parse_grid_labels,
 };
 use beamcraft_model::id::{ConnectionId, ElementId, Uuid7};
 use session::Refusal;
@@ -66,20 +69,6 @@ pub fn execute(args: &[OsString]) -> (Json, u8) {
         })
         .unwrap_or_default();
     crate::report::report_with(result, diagnostics)
-}
-fn pair(text: &str) -> Run<[f64; 2]> {
-    let numbers = text
-        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-        .filter(|v| !v.is_empty())
-        .map(|v| {
-            v.parse::<f64>()
-                .map_err(|_| invalid("invalid coordinate pair"))
-        })
-        .collect::<Run<Vec<_>>>()?;
-    match numbers.as_slice() {
-        [a, b] => Ok([*a, *b]),
-        _ => Err(invalid("expected two coordinates")),
-    }
 }
 fn family(
     options: &BTreeMap<&str, &str>,
@@ -158,49 +147,30 @@ fn family(
         }
         return Ok(GridFamily::Drawn(Vec::new()));
     };
-    let (expression, positions_mm) = parse_grid_expression(expression).map_err(|e| {
-        error(
-            match e {
-                beamcraft_model::grid::GridExpressionError::Limit => ErrorCode::LimitExceeded,
-                beamcraft_model::grid::GridExpressionError::NonFinite => ErrorCode::NonFiniteNumber,
-                _ => ErrorCode::InvalidArgument,
-            },
-            match e {
-                beamcraft_model::grid::GridExpressionError::Spacing => "GRID_SPACING_INVALID",
-                _ => "GRID_EXPRESSION_INVALID",
-            },
-        )
-    })?;
+    let (expression, positions_mm) = spacing(expression)?;
     let count = positions_mm.len();
     if get("labels").is_some() && get("scheme").is_some() {
         return Err(invalid("choose explicit labels or a label scheme"));
     }
-    let labels = match get("labels") {
-        Some(s) => parse_grid_labels(s, count),
-        None => generate_grid_labels(
-            get("scheme").unwrap_or(if u { "numeric" } else { "alpha" }),
-            count,
-            get("label-start"),
-            get("label-step")
+    let label_input = match get("labels") {
+        Some(s) => Labels::Explicit(s),
+        None => Labels::Generated {
+            scheme: get("scheme").unwrap_or(if u { "numeric" } else { "alpha" }),
+            start: get("label-start"),
+            step: get("label-step")
                 .map(|s| {
                     s.parse::<u32>()
                         .map_err(|_| invalid("invalid numeric label step"))
                 })
                 .transpose()?,
-            match get("label-order").unwrap_or("ascending") {
+            order: match get("label-order").unwrap_or("ascending") {
                 "ascending" => GridLabelOrder::Ascending,
                 "descending" => GridLabelOrder::Descending,
                 _ => return Err(invalid("invalid label order")),
             },
-        ),
-    }
-    .map_err(|e| {
-        invalid(match e {
-            beamcraft_model::grid::GridLabelError::Duplicate => "GRID_LABEL_DUPLICATE",
-            beamcraft_model::grid::GridLabelError::Count => "GRID_LABEL_COUNT",
-            _ => "GRID_LABEL_INVALID",
-        })
-    })?;
+        },
+    };
+    let labels = labels(label_input, count)?;
     let axis_ids = match get("axis-ids") {
         Some(s) => s
             .split(|c: char| c == ',' || c.is_ascii_whitespace())
@@ -232,18 +202,6 @@ fn family(
         span_mm,
         positions_mm,
     }))
-}
-fn set_default_span(f: &mut GridFamily, opposite: &GridFamily) {
-    if let GridFamily::Regular(f) = f {
-        let positions = match opposite {
-            GridFamily::Regular(f) => f.positions_mm.as_slice(),
-            GridFamily::Drawn(_) => &[],
-        };
-        f.span_mm = match (positions.first(), positions.last()) {
-            (Some(a), Some(b)) => [*a - 2000.0, *b + 2000.0],
-            _ => [-2000.0, 2000.0],
-        };
-    }
 }
 fn run(args: &[OsString]) -> Run<Json> {
     let args = args
@@ -522,12 +480,8 @@ fn run(args: &[OsString]) -> Run<Json> {
     ]))
 }
 /// The grid a `create-grid` request describes, from its `--new-id`, `--name`, `--origin`,
-/// `--rotation` and `--u-*`/`--v-*` options: the one parser shared by the command and by the
-/// starter grids an environment template seeds into a new project.
-pub(crate) fn author_grid(
-    options: &BTreeMap<&str, &str>,
-    fresh: &mut dyn FnMut() -> Run<Uuid7>,
-) -> Run<Grid> {
+/// `--rotation` and `--u-*`/`--v-*` options.
+fn author_grid(options: &BTreeMap<&str, &str>, fresh: &mut dyn FnMut() -> Run<Uuid7>) -> Run<Grid> {
     let id = match options.get("--new-id") {
         Some(s) => ElementId::parse(s).map_err(id_error)?,
         None => ElementId::from_uuid(crate::command_context::default_id(
@@ -536,22 +490,13 @@ pub(crate) fn author_grid(
             fresh,
         )?),
     };
-    let rotation_rad = options
+    let rotation = options
         .get("--rotation")
         .copied()
         .unwrap_or("0")
         .parse::<f64>()
-        .map_err(|_| invalid("invalid grid rotation"))?
-        .to_radians();
-    if !rotation_rad.is_finite() {
-        return Err(error(
-            ErrorCode::NonFiniteNumber,
-            "grid rotation is not finite",
-        ));
-    }
-    if rotation_rad.abs() > std::f64::consts::TAU {
-        return Err(invalid("grid rotation exceeds 360 degrees"));
-    }
+        .map_err(|_| invalid("invalid grid rotation"))?;
+    let orientation_zw = orientation(rotation)?;
     let mut grid = Grid {
         id,
         name: options
@@ -559,17 +504,21 @@ pub(crate) fn author_grid(
             .ok_or_else(|| invalid("--name is required"))?
             .to_string(),
         translation_mm: pair(options.get("--origin").copied().unwrap_or("0,0"))?,
-        orientation_zw: [(rotation_rad / 2.0).sin(), (rotation_rad / 2.0).cos()],
+        orientation_zw,
         u: GridFamily::Drawn(Vec::new()),
         v: GridFamily::Drawn(Vec::new()),
     };
     grid.u = family(options, true, &grid, fresh)?;
     grid.v = family(options, false, &grid, fresh)?;
-    if !options.contains_key("--u-span") {
-        set_default_span(&mut grid.u, &grid.v)
+    if !options.contains_key("--u-span")
+        && let GridFamily::Regular(u) = &mut grid.u
+    {
+        u.span_mm = default_span(&grid.v);
     }
-    if !options.contains_key("--v-span") {
-        set_default_span(&mut grid.v, &grid.u)
+    if !options.contains_key("--v-span")
+        && let GridFamily::Regular(v) = &mut grid.v
+    {
+        v.span_mm = default_span(&grid.u);
     }
     Ok(grid)
 }

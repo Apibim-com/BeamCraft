@@ -56,11 +56,6 @@ use steel::model::command::MemberKind as ModelMemberKind;
 /// Where a `--perf-run` report goes: the JSON object and whether every phase succeeded.
 pub type PerfReport = Sender<(String, bool)>;
 
-fn model_worker() -> Result<PathBuf, ToolError> {
-    source::worker_executable()
-        .map_err(|error| ToolError::local("BACKEND_UNAVAILABLE", error.to_string()))
-}
-
 /// Where the window reads its model from.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -2638,7 +2633,8 @@ impl App {
             .name("beamcraft-status".into())
             .spawn(move || {
                 let _ = tx.send(
-                    model_worker().and_then(|worker| command::workspace_status(&worker, target)),
+                    command::model_worker()
+                        .and_then(|worker| command::workspace_status(&worker, target)),
                 );
             });
         if spawned.is_ok() {
@@ -2680,8 +2676,9 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("beamcraft-publish".into())
             .spawn(move || {
-                let _ =
-                    tx.send(model_worker().and_then(|worker| command::publish(&worker, target)));
+                let _ = tx.send(
+                    command::model_worker().and_then(|worker| command::publish(&worker, target)),
+                );
             });
         if spawned.is_err() {
             self.publish_job = None;

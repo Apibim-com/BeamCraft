@@ -6,8 +6,8 @@
 //! `NewModelForm` is the new-model form: the name, the location, the template and the
 //! `create-project` command. It owns its fields, its worker and its note, so any window can host
 //! it; the host draws the frame and the header around it. The next free name in the location is
-//! read with `session::project::next_project_name` on a worker thread; creating a project runs
-//! `create-project` in a separate process, read with `crate::start::parse_project`.
+//! read with `session::project::next_project_name` on a worker thread. Project creation and
+//! environment seeding run in the model worker.
 //!
 //! `ModelPicker` is the menu's Open page: the recent models and "Browse…". The recent list is
 //! read, and a chosen model remembered as opened, with the `session` crate on a worker thread.
@@ -18,17 +18,15 @@
 //! `project_facts` reads what the store's head says about the open model's project, for the
 //! menu's read-only Project page; the host runs it on a worker thread.
 
-use crate::command;
 use crate::start::{
-    DEADLINE, MAX_FIELD, ProjectView, format_when, load_recent, now_ms, parse_project,
-    project_create_args, refusal, remember,
+    MAX_FIELD, ProjectView, create_project, format_when, load_recent, now_ms, refusal, remember,
 };
-use crate::stats::Stats;
 use crate::theme::{self, Icon, Kind, Palette};
 use crate::tools::ToolError;
+use beamcraft_commands::worker::NewProject;
+use beamcraft_model::id::Uuid7;
 use session::project::{ProjectState, next_project_name, project_info};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -62,16 +60,12 @@ pub(crate) fn browse_folder(title: &str, start: &str) -> Result<Option<String>, 
 
 /// What the form needs from its host window.
 pub(crate) struct Host<'a> {
-    /// The CLI that runs `create-project`.
-    pub(crate) cli: &'a Path,
     /// The configuration directory replacing the user's, if any.
     pub(crate) config_dir: Option<&'a Path>,
     /// The author identity recorded as the creator.
     pub(crate) actor: Option<&'a str>,
     /// The environment the new model is seeded from.
     pub(crate) environment: Option<&'a str>,
-    /// The window's process statistics.
-    pub(crate) stats: &'a Arc<Stats>,
 }
 
 /// What the user did with the form.
@@ -184,24 +178,41 @@ impl NewModelForm {
             return;
         }
 
-        let args = project_create_args(
-            host.config_dir,
-            self.parent.trim(),
-            if self.name == self.suggested {
-                DEFAULT_MODEL_NAME
-            } else {
-                self.name.trim()
-            },
-            host.actor,
-            host.environment,
-        );
-        let cli = host.cli.to_path_buf();
-        let stats = Arc::clone(host.stats);
+        let name = if self.name == self.suggested {
+            DEFAULT_MODEL_NAME
+        } else {
+            self.name.trim()
+        };
+        let actor = host
+            .actor
+            .map(|text| {
+                Uuid7::parse(text).map_err(|error| {
+                    ToolError::local(
+                        error.code().as_str(),
+                        "identity is not a full canonical UUIDv7",
+                    )
+                })
+            })
+            .transpose();
+        let actor = match actor {
+            Ok(actor) => actor,
+            Err(error) => {
+                self.note = Some(Err(error.to_string()));
+                return;
+            }
+        };
+        let request = NewProject {
+            parent: PathBuf::from(parent),
+            name: name.to_owned(),
+            unique: name == DEFAULT_MODEL_NAME,
+            config_dir: host.config_dir.map(Path::to_path_buf),
+            actor,
+            environment: host.environment.map(str::to_owned),
+        };
         self.run_worker(FormKind::Creating, move || {
-            FormReply::Created(
-                command::run(&cli, &args, DEADLINE, &stats)
-                    .and_then(|out| parse_project(out.code, &out.stdout, "project_created")),
-            )
+            let project =
+                crate::command::model_worker().and_then(|worker| create_project(&worker, request));
+            FormReply::Created(project)
         });
     }
 
@@ -799,13 +810,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn host_parts() -> (PathBuf, Arc<Stats>) {
-        (
-            PathBuf::from("missing-test-cli"),
-            Arc::new(Stats::default()),
-        )
-    }
-
     #[test]
     fn new_model_entry_suggests_a_name_and_keeps_user_edits_during_the_reply() {
         let mut form = NewModelForm::new();
@@ -836,13 +840,10 @@ mod tests {
 
     #[test]
     fn a_missing_location_is_refused_without_a_command() {
-        let (cli, stats) = host_parts();
         let host = Host {
-            cli: &cli,
             config_dir: None,
             actor: None,
             environment: None,
-            stats: &stats,
         };
         let mut form = NewModelForm::new();
         form.parent = std::env::temp_dir()
@@ -857,31 +858,33 @@ mod tests {
 
     #[test]
     fn create_marks_the_form_as_creating() {
-        let (cli, stats) = host_parts();
-        let host = Host {
-            cli: &cli,
-            config_dir: None,
-            actor: None,
-            environment: None,
-            stats: &stats,
-        };
         let parent =
             std::env::temp_dir().join(format!("beamcraft-library-creating-{}", std::process::id()));
         std::fs::create_dir_all(&parent).unwrap();
+        let config = parent.join("config");
+        let host = Host {
+            config_dir: Some(&config),
+            actor: None,
+            environment: None,
+        };
         let mut form = NewModelForm::new();
         form.parent = parent.to_string_lossy().into_owned();
         assert!(!form.creating());
         form.create(&host);
-        // The missing CLI fails at once, but the job is installed before any reply is read.
         assert!(form.creating());
-        for _ in 0..250 {
-            if form.poll().is_some() || !form.busy() {
-                break;
+        let created = (0..250).find_map(|_| {
+            let result = form.poll();
+            if result.is_none() && form.busy() {
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            result
+        });
         assert!(!form.creating());
-        assert!(matches!(form.note, Some(Err(_))), "{:?}", form.note);
+        let Some(FormEvent::Created(project)) = created else {
+            panic!("the form did not create a project: {:?}", form.note);
+        };
+        assert!(project.ready());
+        assert!(Path::new(&project.path).join("revisions").is_dir());
         let _ = std::fs::remove_dir_all(&parent);
     }
 
@@ -1017,13 +1020,10 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(crate::app::inter(&ctx));
         theme::install(&ctx);
-        let (cli, stats) = host_parts();
         let host = Host {
-            cli: &cli,
             config_dir: None,
             actor: None,
             environment: None,
-            stats: &stats,
         };
         let mut form = NewModelForm::new();
         let output = ctx.run_ui(
@@ -1068,13 +1068,10 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(crate::app::inter(&ctx));
         theme::install(&ctx);
-        let (cli, stats) = host_parts();
         let host = Host {
-            cli: &cli,
             config_dir: None,
             actor: None,
             environment: None,
-            stats: &stats,
         };
         let mut form = NewModelForm::new();
         form.note = Some(Err("The folder \"/gone\" does not exist.".into()));
@@ -1132,13 +1129,10 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(crate::app::inter(&ctx));
         theme::install(&ctx);
-        let (cli, stats) = host_parts();
         let host = Host {
-            cli: &cli,
             config_dir: None,
             actor: None,
             environment: None,
-            stats: &stats,
         };
         let mut form = NewModelForm::new();
         let mut frame = |events: Vec<egui::Event>| {

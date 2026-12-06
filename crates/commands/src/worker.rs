@@ -13,9 +13,9 @@ use beamcraft_model::ErrorCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const MAGIC: [u8; 8] = *b"BCWORK04";
+const MAGIC: [u8; 8] = *b"BCWORK05";
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
@@ -30,6 +30,7 @@ enum Request {
     },
     WorkspaceStatus(crate::workspace::Target),
     WorkspacePublish(crate::workspace::Target),
+    CreateProject(NewProject),
     ForeignView {
         source: String,
         include_bodies: bool,
@@ -46,6 +47,7 @@ enum Reply {
     EmptyStore,
     WorkspaceStatus(WorkspaceStatus),
     WorkspacePublished(WorkspacePublished),
+    CreatedProject(PathBuf),
     ForeignView {
         facts: Facts,
         bodies: Vec<(usize, ForeignBody)>,
@@ -206,7 +208,10 @@ fn exchange(
     request: Request,
     control: Option<&Control>,
 ) -> Result<(Reply, Vec<u8>), Failure> {
-    let writes = matches!(request, Request::WorkspacePublish(_));
+    let writes = matches!(
+        request,
+        Request::WorkspacePublish(_) | Request::CreateProject(_)
+    );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
     if bytes.len() > MAX_REQUEST {
@@ -340,6 +345,84 @@ fn build_workspace_publication(
         }),
         Vec::new(),
     ))
+}
+
+/// Inputs of a named project creation from the model library.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewProject {
+    /// Existing directory where the new project will be created.
+    pub parent: PathBuf,
+    /// Initial model and folder name.
+    pub name: String,
+    /// Reserve a numbered name when the requested one is in use.
+    pub unique: bool,
+    /// Configuration directory, when explicitly selected.
+    pub config_dir: Option<PathBuf>,
+    /// The author from the window, when supplied.
+    #[serde(serialize_with = "write_actor", deserialize_with = "read_actor")]
+    pub actor: Option<beamcraft_model::id::Uuid7>,
+    /// Project environment, or the active environment from settings.
+    pub environment: Option<String>,
+}
+
+fn write_actor<S: serde::Serializer>(
+    actor: &Option<beamcraft_model::id::Uuid7>,
+    writer: S,
+) -> Result<S::Ok, S::Error> {
+    actor.as_ref().map(ToString::to_string).serialize(writer)
+}
+
+fn read_actor<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<beamcraft_model::id::Uuid7>, D::Error> {
+    Option::<String>::deserialize(reader)?
+        .map(|text| beamcraft_model::id::Uuid7::parse(&text).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+/// Creates and seeds a project in the model worker and returns its directory.
+pub fn create_project_at(
+    executable: &Path,
+    request: NewProject,
+    control: &Control,
+) -> Result<PathBuf, Failure> {
+    match exchange(executable, Request::CreateProject(request), Some(control))? {
+        (Reply::CreatedProject(path), bundle) if path.is_absolute() && bundle.is_empty() => {
+            Ok(path)
+        }
+        _ => Err(unknown_outcome()),
+    }
+}
+
+fn create_project(request: &NewProject) -> Result<(Reply, Vec<u8>), session::Refusal> {
+    use crate::project::ProjectContext;
+    use crate::project::creation::{Location, Setup, fresh_id};
+    use beamcraft_model::id::{OpId, ProjectId, RevisionId, WorkspaceId};
+
+    steel::layer::install();
+    let setup = Setup::resolve(
+        request.config_dir.as_deref(),
+        request.actor,
+        request.environment.as_deref(),
+        false,
+    )?;
+    let context = ProjectContext {
+        op_id: OpId::from_uuid(fresh_id()?),
+        revision_id: RevisionId::from_uuid(fresh_id()?),
+        actor: setup.actor,
+        project: ProjectId::from_uuid(fresh_id()?),
+        workspace: WorkspaceId::from_uuid(fresh_id()?),
+    };
+    let project = setup.create(
+        Location::Named {
+            parent: &request.parent,
+            name: &request.name,
+            unique: request.unique,
+        },
+        None,
+        &context,
+    )?;
+    Ok((Reply::CreatedProject(project.info.path), Vec::new()))
 }
 
 /// Facts of the verified head that supplied a store snapshot.
@@ -549,6 +632,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::RefreshStore { store } => build_store_refresh(&store),
         Request::WorkspaceStatus(target) => build_workspace_status(&target),
         Request::WorkspacePublish(target) => build_workspace_publication(&target),
+        Request::CreateProject(request) => create_project(&request),
         Request::ForeignView {
             source,
             include_bodies,
