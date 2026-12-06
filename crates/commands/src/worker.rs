@@ -22,6 +22,7 @@ mod element;
 mod filters;
 mod history;
 mod ifc_export;
+mod level;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
@@ -33,9 +34,10 @@ pub use element::{
 pub use filters::matching_elements_at;
 pub use history::{HistoryChange, HistoryScope, HistoryStep, step_history_at};
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
+pub use level::{EditLevel, LevelEdit, edit_level_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK14";
+const MAGIC: [u8; 8] = *b"BCWORK15";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
@@ -77,6 +79,7 @@ enum Request {
     },
     EditAssembly(EditAssembly),
     EditContour(EditContour),
+    EditLevel(EditLevel),
     MatchFilter {
         store: String,
         rule: String,
@@ -122,6 +125,9 @@ enum Reply {
     Assemblies(Vec<crate::assembly::AssemblyView>),
     AssemblyChanged(ChangedElement),
     ContourChanged(ChangedElement),
+    LevelEdited {
+        moved: usize,
+    },
     FilterMatches(Vec<filters::Match>),
     ForeignView {
         facts: Facts,
@@ -297,6 +303,7 @@ fn exchange(
             | Request::UpdatePart(_)
             | Request::EditAssembly(_)
             | Request::EditContour(_)
+            | Request::EditLevel(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -793,6 +800,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::ListAssemblies { store } => assembly::list(&store),
         Request::EditAssembly(request) => assembly::edit(&request),
         Request::EditContour(request) => contour::commit(&request),
+        Request::EditLevel(request) => level::commit(request),
         Request::MatchFilter {
             store,
             rule,

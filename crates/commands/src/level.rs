@@ -32,7 +32,7 @@ use beamcraft_layer_engine::{Control, OpenRequest, Prim, Reader};
 use beamcraft_model::command::{CommandError, CreateLevel, UpdateLevel};
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::{ElementId, ProjectId, WorkspaceId};
-use beamcraft_model::level::CreateLevels;
+use beamcraft_model::level::{CreateLevels, level_elevations};
 use session::Refusal;
 use session::pipeline::{
     Base, RevisionSummary, base_of, control, digest_of, host_uuid, integrity, load_base, open_base,
@@ -333,6 +333,20 @@ pub fn create_level(
         changed_layers,
         levels: levels(store)?,
         moved: Vec::new(),
+    })
+}
+
+/// Builds the level series and assigns an identity to each admitted elevation.
+pub fn level_series(
+    elevations: &str,
+    names: &str,
+    mut fresh: impl FnMut() -> Result<ElementId, Refusal>,
+) -> Result<CreateLevels, Refusal> {
+    let count = level_elevations(elevations)?.len();
+    Ok(CreateLevels {
+        new_ids: (0..count).map(|_| fresh()).collect::<Result<_, _>>()?,
+        elevations: elevations.to_owned(),
+        names: names.to_owned(),
     })
 }
 
