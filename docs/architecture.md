@@ -250,6 +250,10 @@ cancellable worker request. The verified reading includes placement, dimensions,
 level choices and linked-part ownership. The CLI and worker share the rules that project
 definition names, level choices, linked-part ownership and the mass display value.
 
+Native plate, beam and column forms submit typed placement input. The worker resolves coordinate
+expressions, work planes and named profiles before calling the same creation operations as the
+CLI. The model verifier supplies the resulting revision and any refusal.
+
 The window's own state is not a CLI command. Settings, recent projects, project folders, the
 next free project name and the list of environments come from `session`, called in the window's
 process on a worker thread; the cursor aids (picking, snapping) call the engine on the snapshot on

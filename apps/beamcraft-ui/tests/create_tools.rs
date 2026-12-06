@@ -2,11 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 // Contributor-original synthetic plates and members, MPL-2.0.
 
-//! V05.1 end to end: the create tools' parameter mapping and reply parsing, driven against the
-//! real `beamcraft` binary, give exactly what running the CLI by hand gives (same volume, same
-//! mesh digest, same world bounds); a cancelled preview publishes nothing; a refusal reaches the
-//! panel with the engine's code and message. Without the CLI binary next to this package's binary
-//! missing prerequisites fail acceptance (`cargo test --workspace` builds it).
+//! Native creation through the model worker, compared with hand-typed CLI commands. The checks
+//! cover volume, mesh digest, world bounds, cancelled previews and stable refusal codes.
 
 #![allow(
     clippy::unwrap_used,
@@ -197,6 +194,7 @@ fn automatic_new_model_names_are_the_ones_the_unique_creation_takes() {
 fn a_plate_from_the_tool_equals_the_plate_made_by_hand() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
+    let worker = worker_only(&stores.root);
     let (ui, hand) = (stores.ui(), stores.hand());
 
     let mut tools = Tools::default();
@@ -224,7 +222,7 @@ fn a_plate_from_the_tool_equals_the_plate_made_by_hand() {
     assert!(tools.can_commit(&ui));
     let staged = tools.begin_commit(&ui).unwrap();
     assert_eq!(staged, prepared);
-    let created = command::commit(&cli, &staged, &Stats::default()).unwrap();
+    let created = command::commit(&worker, staged).unwrap();
     tools.finish();
 
     let hand_store = hand.to_str().unwrap();
@@ -293,6 +291,7 @@ fn a_plate_from_the_tool_equals_the_plate_made_by_hand() {
 fn a_member_from_the_tool_equals_the_member_made_by_hand() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
+    let worker = worker_only(&stores.root);
     let (ui, hand) = (stores.ui(), stores.hand());
     for store in [&ui, &hand] {
         let store = store.to_str().unwrap();
@@ -361,7 +360,7 @@ fn a_member_from_the_tool_equals_the_member_made_by_hand() {
     tools.member.name = "C1".into();
     tools.preview(&ui).unwrap();
     let staged = tools.begin_commit(&ui).unwrap();
-    let created = command::commit(&cli, &staged, &Stats::default()).unwrap();
+    let created = command::commit(&worker, staged).unwrap();
     tools.finish();
 
     let reply = ok(
@@ -443,7 +442,7 @@ fn an_engine_refusal_reaches_the_panel_and_publishes_nothing() {
     };
     tools.preview(&ui).unwrap();
     let staged = tools.begin_commit(&ui).unwrap();
-    let error = command::commit(&cli, &staged, &Stats::default()).unwrap_err();
+    let error = command::commit(&support::worker_for(&cli), staged).unwrap_err();
     tools.finish();
     // The same refusal the CLI prints by hand, code and message.
     let (code, reply) = by_hand(
@@ -475,13 +474,13 @@ fn an_engine_refusal_reaches_the_panel_and_publishes_nothing() {
     member.member.profile = Some("a".repeat(64));
     member.preview(&ui).unwrap();
     let staged = member.begin_commit(&ui).unwrap();
-    let error = command::commit(&cli, &staged, &Stats::default()).unwrap_err();
+    let error = command::commit(&support::worker_for(&cli), staged).unwrap_err();
     assert_eq!(error.code, "NOT_FOUND", "{error}");
     assert!(!error.message.is_empty());
 }
 
 #[test]
-fn a_missing_cli_is_an_error_not_a_hang() {
+fn missing_model_worker_reports_unavailable_without_writing() {
     let stores = Stores::new();
     let mut tools = Tools::default();
     tools.plate = PlateForm {
@@ -492,13 +491,8 @@ fn a_missing_cli_is_an_error_not_a_hang() {
         ..PlateForm::default()
     };
     let staged = tools.preview(&stores.ui()).unwrap().clone();
-    let error = command::commit(
-        &stores.root.join("no-such-beamcraft"),
-        &staged,
-        &Stats::default(),
-    )
-    .unwrap_err();
-    assert_eq!(error.code, "CLI_UNAVAILABLE");
+    let error = command::commit(&stores.root.join("no-such-worker"), staged).unwrap_err();
+    assert_eq!(error.code, "BACKEND_UNAVAILABLE");
 }
 
 #[test]
@@ -650,7 +644,7 @@ fn a_work_plane_plate_from_the_ui_matches_explicit_cli_plane_input() {
     );
     tools.plane = Some(WorkPlane::parallel("xz", 200.).unwrap());
     let staged = tools.begin_commit(&ui).unwrap();
-    command::commit(&cli, &staged, &Stats::default()).unwrap();
+    command::commit(&support::worker_for(&cli), staged).unwrap();
     tools.finish();
     ok(
         &cli,
@@ -720,7 +714,7 @@ fn picked_concave_plate_in_a_work_plane_matches_the_cli_and_refusal_keeps_the_dr
     assert_eq!(draft.points(), points);
     tools.preview(&stores.ui()).unwrap();
     let prepared = tools.begin_commit(&stores.ui()).unwrap();
-    let created = command::commit(&cli, &prepared, &Stats::default()).unwrap();
+    let created = command::commit(&support::worker_for(&cli), prepared).unwrap();
     tools.finish();
     assert_eq!(created.volume_mm3, Some(70_000_000.0));
     let direct = ok(
@@ -755,7 +749,7 @@ fn picked_concave_plate_in_a_work_plane_matches_the_cli_and_refusal_keeps_the_dr
     }
     tools.plate.contour = crossed.contour(Some(plane)).unwrap();
     let args = tools.preview(&stores.ui()).unwrap().clone();
-    let degenerate = command::commit(&cli, &args, &Stats::default()).unwrap();
+    let degenerate = command::commit(&support::worker_for(&cli), args).unwrap();
     assert_eq!(degenerate.mesh_digest, None);
     assert_eq!(degenerate.volume_mm3, None);
     assert_eq!(crossed.points().len(), 4);
@@ -770,7 +764,7 @@ fn picked_concave_plate_in_a_work_plane_matches_the_cli_and_refusal_keeps_the_dr
     }
     tools.plate.contour = doubled.contour(Some(plane)).unwrap();
     let args = tools.preview(&stores.ui()).unwrap().clone();
-    assert!(command::commit(&cli, &args, &Stats::default()).is_err());
+    assert!(command::commit(&support::worker_for(&cli), args).is_err());
     assert_eq!(
         before,
         ok(

@@ -457,8 +457,7 @@ pub struct Edit {
 }
 
 impl Edit {
-    /// The argument list, one JSON string per line (not a shell command line; see
-    /// [`crate::tools::Prepared::argument_list`]).
+    /// The argument list, one JSON string per line (not a shell command line).
     pub fn argument_list(&self) -> String {
         self.args
             .iter()
