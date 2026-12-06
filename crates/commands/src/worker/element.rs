@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-use super::{Failure, Reply, Request, exchange, unknown_outcome};
+use super::{Failure, Reply, Request, exchange, request_limit, unknown_outcome};
+use crate::assembly::{Removal, assemblies, plan_removal};
 use crate::project::creation::fresh_id;
-use beamcraft_host::{control::Control, revision::NoFault};
+use beamcraft_engine::limits::MAX_ELEMENTS;
+use beamcraft_host::{
+    control::Control,
+    revision::{NoFault, RevisionStore},
+};
+use beamcraft_model::ErrorCode;
 use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use session::{Refusal, pipeline::host_uuid};
@@ -35,6 +41,18 @@ pub struct DeleteElement {
     pub actor: Option<String>,
 }
 
+/// Removes selected elements, adjusting affected assembly memberships first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeleteSelection {
+    /// Model store.
+    pub store: PathBuf,
+    /// Target identities in selection order.
+    #[serde(with = "crate::view::identity::list")]
+    pub ids: Vec<ElementId>,
+    /// Acting profile when supplied by the client.
+    pub actor: Option<String>,
+}
+
 /// The result of a model write against a known element.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ChangedElement {
@@ -62,27 +80,69 @@ pub fn delete_element_at(
     }
 }
 
+/// Deletes a selection through the verified assembly and element operations.
+/// Each accepted step retains its own revision, including when a later step is refused.
+pub fn delete_selection_at(
+    executable: &Path,
+    request: DeleteSelection,
+    control: &Control,
+) -> Result<ChangedElement, Failure> {
+    if request.ids.len() > MAX_ELEMENTS {
+        return Err(request_limit());
+    }
+    match exchange(executable, Request::DeleteSelection(request), Some(control))? {
+        (Reply::SelectionDeleted(last), bundle) if bundle.is_empty() => Ok(last),
+        _ => Err(unknown_outcome()),
+    }
+}
+
 pub(super) fn delete(input: &DeleteElement) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
     let store = crate::view::open_store(&input.store)?;
-    let context = mutation_context(input.actor.as_deref())?;
+    let change = commit_delete(&store, input.id, input.actor.as_deref())?;
+    Ok((Reply::DeletedElement(change), Vec::new()))
+}
+
+fn commit_delete(
+    store: &RevisionStore,
+    id: ElementId,
+    actor: Option<&str>,
+) -> Result<ChangedElement, Refusal> {
+    let context = mutation_context(actor)?;
     let request = crate::delete::DeleteRequest {
         op_id: context.op_id,
         revision_id: context.revision_id,
         actor: context.actor,
         project: context.project,
         workspace: context.workspace,
-        command: beamcraft_model::command::DeleteElement {
-            target_id: input.id,
-        },
+        command: beamcraft_model::command::DeleteElement { target_id: id },
     };
-    let change = crate::delete::delete_element(&store, &request, &mut NoFault)?;
-    Ok((
-        Reply::DeletedElement(ChangedElement {
-            id: input.id,
-            revision: (&change.revision).into(),
-            replayed: change.replayed,
-        }),
-        Vec::new(),
-    ))
+    let change = crate::delete::delete_element(store, &request, &mut NoFault)?;
+    Ok(ChangedElement {
+        id,
+        revision: (&change.revision).into(),
+        replayed: change.replayed,
+    })
+}
+
+pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8>), Refusal> {
+    if input.ids.len() > MAX_ELEMENTS {
+        return Err(Refusal::new(
+            ErrorCode::LimitExceeded,
+            "the selection exceeds the model element limit",
+        ));
+    }
+    steel::layer::install();
+    let store = crate::view::open_store(&input.store)?;
+    let plan = plan_removal(&assemblies(&store)?, &input.ids);
+    let actor = input.actor.as_deref();
+    let mut last = None;
+    for step in plan {
+        last = Some(match step {
+            Removal::Assembly(edit) => super::assembly::commit(&store, &edit, actor)?,
+            Removal::Element(id) => commit_delete(&store, id, actor)?,
+        });
+    }
+    let last = last.ok_or_else(|| Refusal::invalid("nothing is selected"))?;
+    Ok((Reply::SelectionDeleted(last), Vec::new()))
 }

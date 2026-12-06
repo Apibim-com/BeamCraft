@@ -218,31 +218,7 @@ pub fn commit_many(
     let mut last = Err(ToolError::local("INVALID_ARGUMENT", "nothing is selected"));
     for args in commands {
         let output = run(cli, args, DEADLINE, stats)?;
-        if matches!(
-            args.first().map(String::as_str),
-            Some("explode-assembly" | "set-main-part")
-        ) {
-            let reply = crate::tools::decode(&output.stdout)?;
-            if let Some(err) = crate::tools::rejection(&reply, output.code) {
-                return Err(err);
-            }
-            if let Ok(revision) = reply.get("revision")
-                && let (Some(manifest_digest), Some(sequence)) = (
-                    crate::tools::text(revision, "manifest_digest"),
-                    revision.get("sequence").and_then(|s| s.unsigned()).ok(),
-                )
-            {
-                last = Ok(Edited {
-                    kind,
-                    element_id: None,
-                    manifest_digest,
-                    sequence,
-                    replayed: false,
-                });
-            }
-        } else {
-            last = Ok(parse_edited(kind, output.code, &output.stdout)?);
-        }
+        last = Ok(parse_edited(kind, output.code, &output.stdout)?);
     }
     last
 }
@@ -369,13 +345,7 @@ pub fn select(
 pub fn commit_property(worker: &Path, edit: PropertyEdit) -> Result<Edited, ToolError> {
     let control = control_for(Cancellation::default())?;
     let update = beamcraft_commands::worker::update_part_at(worker, edit.request, &control)?;
-    Ok(Edited {
-        kind: EditKind::Move,
-        element_id: Some(update.id.to_string()),
-        manifest_digest: update.revision.manifest,
-        sequence: update.revision.sequence,
-        replayed: update.replayed,
-    })
+    Ok(Edited::from_change(EditKind::Move, update))
 }
 
 pub(crate) fn model_worker() -> Result<std::path::PathBuf, ToolError> {

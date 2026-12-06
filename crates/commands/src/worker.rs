@@ -16,21 +16,27 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 mod annotation;
+mod assembly;
 mod element;
 mod filters;
 mod ifc_export;
 mod update;
 pub use annotation::{annotations_at, create_annotation_at};
-pub use element::{ChangedElement, DeleteElement, delete_element_at};
+pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
+pub use element::{
+    ChangedElement, DeleteElement, DeleteSelection, delete_element_at, delete_selection_at,
+};
 pub use filters::matching_elements_at;
 pub use ifc_export::{ExportedIfc, IfcExport, export_ifc_at};
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 
-const MAGIC: [u8; 8] = *b"BCWORK11";
+const MAGIC: [u8; 8] = *b"BCWORK12";
 const MAX_REQUEST: usize = 32 * 1024;
 // Rule text uses its persistence codec inside the typed envelope. Escaping it can double
 // its byte length. Ordinary operations keep the smaller request budget.
 const MAX_FILTER_REQUEST: usize = MAX_REQUEST + 2 * crate::filters::MAX_RULE_BYTES;
+// Each selected identity is a UUID string plus JSON delimiters.
+const MAX_SELECTION_REQUEST: usize = MAX_REQUEST + 40 * beamcraft_engine::limits::MAX_ELEMENTS;
 const MAX_REPLY_METADATA: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -56,8 +62,13 @@ enum Request {
     },
     CreateAnnotation(crate::annotation::CreatePlacement),
     DeleteElement(DeleteElement),
+    DeleteSelection(DeleteSelection),
     ExportIfc(IfcExport),
     UpdatePart(Box<UpdatePart>),
+    ListAssemblies {
+        store: PathBuf,
+    },
+    EditAssembly(EditAssembly),
     MatchFilter {
         store: String,
         rule: String,
@@ -71,10 +82,10 @@ enum Request {
 
 impl Request {
     fn byte_limit(&self) -> usize {
-        if matches!(self, Self::MatchFilter { .. }) {
-            MAX_FILTER_REQUEST
-        } else {
-            MAX_REQUEST
+        match self {
+            Self::MatchFilter { .. } => MAX_FILTER_REQUEST,
+            Self::DeleteSelection(_) => MAX_SELECTION_REQUEST,
+            _ => MAX_REQUEST,
         }
     }
 }
@@ -95,8 +106,11 @@ enum Reply {
     Annotations(crate::annotation::View),
     CreatedAnnotation,
     DeletedElement(ChangedElement),
+    SelectionDeleted(ChangedElement),
     ExportedIfc(ExportedIfc),
     UpdatedElement(ChangedElement),
+    Assemblies(Vec<crate::assembly::AssemblyView>),
+    AssemblyChanged(ChangedElement),
     FilterMatches(Vec<filters::Match>),
     ForeignView {
         facts: Facts,
@@ -265,8 +279,10 @@ fn exchange(
             | Request::CreatePart(_)
             | Request::CreateAnnotation(_)
             | Request::DeleteElement(_)
+            | Request::DeleteSelection(_)
             | Request::ExportIfc(_)
             | Request::UpdatePart(_)
+            | Request::EditAssembly(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -731,9 +747,9 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut bytes = Vec::new();
     input
-        .take((MAX_FILTER_REQUEST + 1) as u64)
+        .take((MAX_SELECTION_REQUEST + 1) as u64)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_FILTER_REQUEST {
+    if bytes.len() > MAX_SELECTION_REQUEST {
         return Err(invalid());
     }
     let request = bytes.strip_prefix(&MAGIC).ok_or_else(invalid)?;
@@ -755,8 +771,11 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::ListAnnotations { store } => annotation::read(&store),
         Request::CreateAnnotation(request) => annotation::create(request),
         Request::DeleteElement(request) => element::delete(&request),
+        Request::DeleteSelection(request) => element::delete_selection(&request),
         Request::ExportIfc(request) => ifc_export::export(&request),
         Request::UpdatePart(request) => update::update(*request),
+        Request::ListAssemblies { store } => assembly::list(&store),
+        Request::EditAssembly(request) => assembly::edit(&request),
         Request::MatchFilter {
             store,
             rule,
