@@ -25,7 +25,9 @@ use crate::plate::{check_footprint, prior_op_with, property, replay_summary, tex
 use crate::publication::{PublishRequest, changed_layers, publish_revision};
 use beamcraft_engine::assembly::{Membership, PartKind};
 use beamcraft_engine::footprint::Footprint;
-use beamcraft_host::revision::{CommitHook, CommitOutcome, RevisionError, RevisionStore, Uuid7};
+use beamcraft_host::revision::{
+    CommitHook, CommitOutcome, Revision, RevisionError, RevisionStore, Uuid7,
+};
 use beamcraft_layer_engine::authored::{
     Change, Element, Placement as LayerPlacement, Prepare, Shape, schema_identity, validate_layers,
 };
@@ -366,22 +368,26 @@ pub(crate) fn is_assembly(
 
 /// The assemblies of the verified head (empty for a store without a revision).
 pub fn assemblies(store: &RevisionStore) -> Result<Vec<AssemblyView>, Refusal> {
-    let control = control();
     let revision = match store.open() {
         Ok(revision) => revision,
         Err(RevisionError::NoRevision) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    if !session::draft::is_open() {
+        return assemblies_revision(&revision);
+    }
     let content = revision.manifest().content();
     let damaged = |_| integrity("head manifest identity is not a UUIDv7");
     let project = ProjectId::parse(content.project().as_str()).map_err(damaged)?;
     let workspace = WorkspaceId::parse(content.workspace().as_str()).map_err(damaged)?;
-    let base = if session::draft::is_open() {
-        load_base(store, &project, &workspace)?.1
-    } else {
-        base_of(&revision)?
-    };
-    Ok(views(&model_of(&open_base(&base)?, &control)?))
+    let (_, base) = load_base(store, &project, &workspace)?;
+    Ok(views(&model_of(&open_base(&base)?, &control())?))
+}
+
+/// Reads the assembly hierarchy of an already opened verified revision.
+pub fn assemblies_revision(revision: &Revision) -> Result<Vec<AssemblyView>, Refusal> {
+    let base = base_of(revision)?;
+    Ok(views(&model_of(&open_base(&base)?, &control())?))
 }
 
 /// The planned command of [`apply`]: the layer change, the footprint, and how to recognise its

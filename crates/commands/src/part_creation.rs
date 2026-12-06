@@ -67,7 +67,7 @@ impl From<WorkPlane> for Plane {
 }
 
 impl Plane {
-    fn admitted(self) -> Result<WorkPlane, Refusal> {
+    pub(crate) fn admitted(self) -> Result<WorkPlane, Refusal> {
         Ok(WorkPlane::new(self.origin_mm, self.x, self.y)?)
     }
 }
