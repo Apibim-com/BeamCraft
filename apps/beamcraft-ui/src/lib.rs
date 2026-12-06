@@ -86,7 +86,7 @@ pub enum Error {
     View(beamcraft_engine::ViewError),
     /// The CLI process failed or answered without a readable rejection.
     Cli(String),
-    /// The CLI answered with a rejection: its stable code, message and diagnostics, kept as
+    /// A model operation returned a rejection: its stable code, message and diagnostics, kept as
     /// they were so a caller of the window (`screenshot-view`) can relay them unchanged
     /// (issue 555 finding 6).
     Rejected(Rejection),
@@ -108,7 +108,7 @@ impl std::fmt::Display for Error {
             Self::Input(what) => write!(f, "invalid input: {what}"),
             Self::View(e) => write!(f, "view snapshot refused: {}", e.code().as_str()),
             Self::Cli(message) => write!(f, "beamcraft CLI: {message}"),
-            Self::Rejected(r) => write!(f, "beamcraft CLI: {}: {}", r.code, r.message),
+            Self::Rejected(r) => write!(f, "{}: {}", r.code, r.message),
             Self::NoRevision => f.write_str("the store has no revision yet"),
             Self::NoAdapter => f.write_str("no native graphics adapter"),
             Self::Graphics(message) => write!(f, "graphics: {message}"),

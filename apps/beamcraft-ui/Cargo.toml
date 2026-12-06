@@ -36,6 +36,7 @@ path = "tests/cancel.rs"
 # window icon from the executable's resource (`build.rs`); this crate always sets its own icon
 # (`app::load_icon`).
 [dependencies]
+beamcraft-commands = { path = "../../crates/commands", version = "0.0.1" }
 beamcraft-model.workspace = true
 steel = { path = "../../crates/steel", version = "0.0.1" }
 beamcraft-json.workspace = true

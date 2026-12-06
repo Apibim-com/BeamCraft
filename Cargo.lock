@@ -162,6 +162,8 @@ dependencies = [
  "beamcraft-json",
  "beamcraft-layer-engine",
  "beamcraft-model",
+ "serde",
+ "serde_json",
  "session",
  "steel",
 ]
@@ -243,6 +245,7 @@ dependencies = [
 name = "beamcraft-ui"
 version = "0.0.1"
 dependencies = [
+ "beamcraft-commands",
  "beamcraft-engine",
  "beamcraft-host",
  "beamcraft-json",
@@ -258,6 +261,13 @@ dependencies = [
  "steel",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "beamcraft-usd-worker"
+version = "0.0.1"
+dependencies = [
+ "beamcraft-commands",
 ]
 
 [[package]]
