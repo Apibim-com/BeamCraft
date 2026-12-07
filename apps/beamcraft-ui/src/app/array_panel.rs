@@ -50,6 +50,10 @@ pub(crate) struct Panel {
     pub(crate) axis: [String; 3],
     /// Polar step angle in display degrees.
     pub(crate) angle_deg: String,
+    /// Operation identity of the array the window is trying to commit. It survives an
+    /// uncertain outcome, so resubmitting the form resolves the committed operation instead of
+    /// writing a second array; any resolved outcome or Cancel clears it.
+    pub(crate) pending_op: Option<String>,
     pub(super) commit_job: Option<Receiver<Result<String, ToolError>>>,
     /// Last outcome or refusal message.
     pub(crate) note: Option<Result<String, String>>,
@@ -66,6 +70,7 @@ impl Panel {
             point: ["0".into(), "0".into(), "0".into()],
             axis: ["0".into(), "0".into(), "1".into()],
             angle_deg: "45".into(),
+            pending_op: None,
             commit_job: None,
             note: None,
         }
@@ -154,6 +159,7 @@ impl Panel {
             count: count as usize,
             name: (!name.is_empty()).then(|| name.to_owned()),
             step,
+            op: None,
         })
     }
 }
@@ -166,16 +172,29 @@ impl App {
             return;
         }
         let id = self.editor.selected().map_or("", |info| info.id.as_str());
-        let request = match self
-            .array
-            .prepare(&self.source.store, self.source.actor.as_deref(), id)
-        {
-            Ok(request) => request,
-            Err(message) => {
-                self.array.note = Some(Err(message));
-                return;
-            }
+        let mut request =
+            match self
+                .array
+                .prepare(&self.source.store, self.source.actor.as_deref(), id)
+            {
+                Ok(request) => request,
+                Err(message) => {
+                    self.array.note = Some(Err(message));
+                    return;
+                }
+            };
+        let op = match self.array.pending_op.clone() {
+            Some(op) => op,
+            None => match beamcraft_commands::project::creation::fresh_id() {
+                Ok(id) => id.to_string(),
+                Err(error) => {
+                    self.array.note = Some(Err(error.message.to_owned()));
+                    return;
+                }
+            },
         };
+        self.array.pending_op = Some(op.clone());
+        request.op = Some(op);
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-array-cmd".into())
@@ -215,12 +234,17 @@ impl App {
         self.array.commit_job = None;
         match result {
             Ok(msg) => {
+                self.array.pending_op = None;
                 self.array.note = Some(Ok(msg));
                 self.reload();
             }
             Err(error) => {
                 if error.code == "OUTCOME_UNKNOWN" {
+                    // The operation identity stays pending: resubmitting the same array
+                    // resolves the committed operation instead of writing a second one.
                     self.reload();
+                } else {
+                    self.array.pending_op = None;
                 }
                 self.array.note = Some(Err(error.to_string()));
             }
@@ -236,6 +260,7 @@ impl App {
             self.start_array_commit();
         }
         if done.cancel {
+            self.array.pending_op = None;
             self.set_bench(super::workbench::Bench::Select);
         }
     }
