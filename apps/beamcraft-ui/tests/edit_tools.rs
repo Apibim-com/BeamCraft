@@ -688,6 +688,7 @@ fn arrays_match_the_cli_and_refuse_oversized_counts_with_only_the_worker_install
         name: None,
         step,
         count,
+        op: None,
     };
     let linear = ArrayStep::Linear {
         direction: [0.0, 1.0, 0.0],
@@ -773,6 +774,102 @@ fn arrays_match_the_cli_and_refuse_oversized_counts_with_only_the_worker_install
     assert_eq!(error.code, ErrorCode::LimitExceeded);
     assert_eq!(text(&refused, &["code"]), error.code.as_str());
     assert_eq!(head(&cli, &native), revision);
+}
+
+/// A committed array whose reply the caller lost resolves by its operation identity instead of
+/// writing a second array. The double is a stand-in worker that forwards the piped request to
+/// the real worker, lets it commit and exit, and then drops the successful reply (the
+/// `cancel.rs` stand-in pattern; Unix-only like that test).
+#[cfg(unix)]
+#[test]
+fn a_lost_reply_after_a_committed_array_resolves_by_operation_identity() {
+    use beamcraft_commands::worker::{ArrayParts, array_parts_at};
+    use beamcraft_host::control::Control;
+    use beamcraft_model::{ErrorCode, id::ElementId};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use steel::model::command::ArrayStep;
+
+    const FIRST_OP: &str = "019a7bf0-0000-7000-8000-00000000e001";
+    const SECOND_OP: &str = "019a7bf0-0000-7000-8000-00000000e002";
+
+    let Some(cli) = cli() else { return };
+    let stores = Stores::new();
+    let native = stores.ui();
+    ok(
+        &cli,
+        &[
+            "create-plate",
+            "--store",
+            s(&native),
+            "--width",
+            "1000",
+            "--length",
+            "500",
+            "--thickness",
+            "10",
+            "--name",
+            "B",
+            "--new-id",
+            B,
+        ],
+    );
+    let real = support::worker_for(&cli);
+    let worker = stores.root.join(real.file_name().unwrap());
+    std::fs::copy(&real, &worker).unwrap();
+    assert!(!stores.root.join(cli.file_name().unwrap()).exists());
+    // The stand-in double: forwards the piped request to the real worker (which commits and
+    // exits successfully), then answers the caller with nothing at all.
+    let piped = stores.root.join("lost-request");
+    let double = stores.root.join("lost-reply-worker");
+    fs::write(
+        &double,
+        format!(
+            "#!/bin/sh\ncat > '{}'\n'{}' < '{}' > /dev/null 2>&1\nrm -f '{}'\n",
+            piped.display(),
+            real.display(),
+            piped.display(),
+            piped.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&double, fs::Permissions::from_mode(0o755)).unwrap();
+    let control = Control::new(None, Cancellation::default()).unwrap();
+    let source = ElementId::parse(B).unwrap();
+    let step = ArrayStep::Linear {
+        direction: [0.0, 1.0, 0.0],
+        spacing_mm: 750.0,
+    };
+    let request = |op: Option<&str>| ArrayParts {
+        store: native.clone(),
+        actor: None,
+        source,
+        name: None,
+        step,
+        count: 2,
+        op: op.map(str::to_owned),
+    };
+
+    // The first submit commits through the real worker, but its reply is dropped.
+    let first = array_parts_at(&double, request(Some(FIRST_OP)), &control).unwrap_err();
+    assert_eq!(first.code, ErrorCode::OutcomeUnknown);
+    assert_eq!(state(&cli, &native).len(), 3);
+    let committed = head(&cli, &native);
+
+    // Resubmitting the same logical operation resolves it without a second write.
+    assert_eq!(
+        array_parts_at(&worker, request(Some(FIRST_OP)), &control).unwrap(),
+        2
+    );
+    assert_eq!(state(&cli, &native).len(), 3);
+    assert_eq!(head(&cli, &native), committed);
+
+    // An intentionally new array with the same parameters still creates its copies.
+    assert_eq!(
+        array_parts_at(&worker, request(Some(SECOND_OP)), &control).unwrap(),
+        2
+    );
+    assert_eq!(state(&cli, &native).len(), 5);
 }
 
 #[test]
