@@ -99,12 +99,10 @@ struct CornerEditor {
 pub(super) struct CornerForm {
     /// The kind the form edits.
     mode: Option<CornerStyle>,
-    /// The cut distance along the previous edge, as typed.
-    previous_edge: String,
+    /// The radius or cut distance along the previous edge, as typed.
+    first_dimension: String,
     /// The cut distance along the next edge, as typed.
     next_edge: String,
-    /// The arc radius, as typed.
-    radius: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,16 +135,37 @@ impl CornerForm {
                 format!("{value:?}")
             }
         };
-        let (previous_edge, next_edge, radius) = match mode.dimension_count() {
-            1 => (String::new(), String::new(), display(a)),
-            2 => (display(a), display(b), String::new()),
-            _ => (String::new(), String::new(), String::new()),
+        let (first_dimension, next_edge) = match mode.dimension_count() {
+            1 => (display(a), String::new()),
+            2 => (display(a), display(b)),
+            _ => (String::new(), String::new()),
         };
         Self {
             mode: common.map(|_| mode),
-            previous_edge,
+            first_dimension,
             next_edge,
-            radius,
+        }
+    }
+
+    /// Reuses the first dimension across shapes and prefills an empty next edge from it.
+    fn set_shape(&mut self, mode: Option<CornerStyle>) {
+        if self.mode != mode
+            && mode.is_some_and(|style| style.dimension_count() == 2)
+            && self.next_edge.trim().is_empty()
+        {
+            self.next_edge.clone_from(&self.first_dimension);
+        }
+        self.mode = mode;
+    }
+
+    /// Keeps the dimensions that the saved shape does not use while the same corner stays open.
+    fn retain_hidden_dimensions(&mut self, previous: &Self) {
+        let count = self.mode.map_or(0, CornerStyle::dimension_count);
+        if count == 0 {
+            self.first_dimension.clone_from(&previous.first_dimension);
+        }
+        if count < 2 {
+            self.next_edge.clone_from(&previous.next_edge);
         }
     }
 
@@ -177,9 +196,9 @@ impl CornerForm {
         };
         let dimensions = match mode.dimension_count() {
             0 => [0.0; 2],
-            1 => [number("Radius", &self.radius)?, 0.0],
+            1 => [number("Radius", &self.first_dimension)?, 0.0],
             _ => {
-                let previous = number("Previous edge", &self.previous_edge)?;
+                let previous = number("Previous edge", &self.first_dimension)?;
                 let next = if mode == CornerStyle::Chamfer && self.next_edge.trim().is_empty() {
                     previous
                 } else {
@@ -200,12 +219,14 @@ impl CornerForm {
                     choices.push((None, "Mixed"));
                 }
                 choices.extend(CornerStyle::ALL.map(|style| (Some(style), corner_label(style))));
-                crate::kit::prop_choice(ui, "corner-shape", "Shape", &mut self.mode, &choices);
+                let mut mode = self.mode;
+                crate::kit::prop_choice(ui, "corner-shape", "Shape", &mut mode, &choices);
+                self.set_shape(mode);
                 let Some(mode) = self.mode else { return };
                 match mode.dimension_count() {
-                    1 => field(ui, "Radius, mm", &mut self.radius),
+                    1 => field(ui, "Radius, mm", &mut self.first_dimension),
                     2 => {
-                        field(ui, "Previous edge, mm", &mut self.previous_edge);
+                        field(ui, "Previous edge, mm", &mut self.first_dimension);
                         let next = egui::TextEdit::singleline(&mut self.next_edge)
                             .char_limit(crate::tools::MAX_TEXT);
                         let next = if mode == CornerStyle::Chamfer {
@@ -600,7 +621,11 @@ impl App {
     /// Rebuilds the draft from the fresh contour after a local edit.
     pub(super) fn refresh_contour_corner(&mut self) {
         if std::mem::take(&mut self.contour.corner_refreshing) {
-            self.reset_corner_properties();
+            self.contour.corner = self.corner_target().map(|(previous, contour)| {
+                let mut corner = corner_editor(&previous.element, contour, previous.vertex);
+                corner.form.retain_hidden_dimensions(&previous.form);
+                corner
+            });
         }
     }
 
@@ -1299,7 +1324,7 @@ mod tests {
         panel.drop_without_applying_deltas();
         let form = &mut app.contour.corner.as_mut().unwrap().form;
         form.mode = Some(CornerStyle::Chamfer);
-        form.previous_edge = "3".into();
+        form.first_dimension = "3".into();
         assert!(matches!(
             app.corner_property_edit(),
             Some(ContourEdit::SetCorner {
@@ -1378,7 +1403,7 @@ mod tests {
         );
         let mut chamfer = corner_editor("plate-a", &contour, 1);
         assert_eq!(chamfer.form.mode, Some(CornerStyle::Chamfer));
-        assert_eq!(chamfer.form.previous_edge, "90.0");
+        assert_eq!(chamfer.form.first_dimension, "90.0");
         assert_eq!(chamfer.form.next_edge, "90.0");
         assert_eq!(chamfer.form.treatment().unwrap(), contour.corner_of(1));
         let ctx = egui::Context::default();
@@ -1402,12 +1427,51 @@ mod tests {
     }
 
     #[test]
+    fn changing_shape_reuses_dimensions_and_keeps_the_second_edge_after_apply() {
+        let mut form = CornerForm::new(Some(Some(CornerTreatment::Chamfer {
+            d1_mm: 90.0,
+            d2_mm: 55.0,
+        })));
+        form.set_shape(Some(CornerStyle::Round));
+        assert_eq!(
+            form.treatment().unwrap(),
+            Some(CornerTreatment::Round { radius_mm: 90.0 })
+        );
+        form.first_dimension = "120".into();
+        let mut refreshed = CornerForm::new(Some(form.treatment().unwrap()));
+        refreshed.retain_hidden_dimensions(&form);
+        refreshed.set_shape(Some(CornerStyle::ArcPoint));
+        refreshed.set_shape(Some(CornerStyle::Chamfer));
+        assert_eq!(
+            refreshed.treatment().unwrap(),
+            Some(CornerTreatment::Chamfer {
+                d1_mm: 120.0,
+                d2_mm: 55.0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_radius_prefills_both_edges_when_the_corner_has_no_second_dimension() {
+        let mut form = CornerForm::new(Some(Some(CornerTreatment::Round { radius_mm: 90.0 })));
+        form.set_shape(Some(CornerStyle::Chamfer));
+        assert_eq!(form.first_dimension, "90.0");
+        assert_eq!(form.next_edge, "90.0");
+        assert_eq!(
+            form.treatment().unwrap(),
+            Some(CornerTreatment::Chamfer {
+                d1_mm: 90.0,
+                d2_mm: 90.0,
+            })
+        );
+    }
+
+    #[test]
     fn apply_maps_the_fields_to_the_treatment_or_refuses() {
         let chamfer = CornerForm {
             mode: Some(CornerStyle::Chamfer),
-            previous_edge: "80".into(),
+            first_dimension: "80".into(),
             next_edge: String::new(),
-            radius: String::new(),
         };
         assert_eq!(
             chamfer.treatment().unwrap(),
@@ -1419,9 +1483,8 @@ mod tests {
         );
         let round = CornerForm {
             mode: Some(CornerStyle::Round),
-            previous_edge: String::new(),
+            first_dimension: "25.5".into(),
             next_edge: String::new(),
-            radius: "25.5".into(),
         };
         assert_eq!(
             round.treatment().unwrap(),
@@ -1429,19 +1492,18 @@ mod tests {
         );
         let sharp = CornerForm {
             mode: Some(CornerStyle::Sharp),
-            previous_edge: String::new(),
+            first_dimension: String::new(),
             next_edge: String::new(),
-            radius: String::new(),
         };
         assert_eq!(sharp.treatment().unwrap(), None);
         let incomplete = CornerForm {
-            previous_edge: String::new(),
+            first_dimension: String::new(),
             next_edge: "90".into(),
             ..chamfer.clone()
         };
         assert_eq!(incomplete.treatment(), Err(CornerInputError::Incomplete));
         let bad_number = CornerForm {
-            previous_edge: "wide".into(),
+            first_dimension: "wide".into(),
             ..chamfer.clone()
         };
         assert_eq!(
