@@ -303,12 +303,7 @@ impl App {
                     if theme::icon_button(ui, Icon::Folder, "Browse for a USD reference", !busy)
                         .clicked()
                     {
-                        let start = self.source.store.parent().filter(|d| d.is_dir());
-                        if let Ok(Some(chosen)) =
-                            crate::dialog::pick_file("Select a USD reference file", start)
-                        {
-                            self.reference.source_path = chosen.to_string_lossy().into_owned();
-                        }
+                        self.browse(ui.ctx(), super::Browse::Reference);
                     }
                 });
             });

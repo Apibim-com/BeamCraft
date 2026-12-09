@@ -236,21 +236,9 @@ impl App {
     pub(crate) fn menu_export_ui(&mut self, ui: &mut egui::Ui, outer_busy: bool) {
         let store = self.source.store.clone();
         let read_only = self.source.read_only();
-        if self.menu_export.ui(ui, &store, outer_busy, read_only)
-            && let Some(start) = self
-                .source
-                .ifc_source
-                .clone()
-                .or_else(|| self.source.store.parent().map(Path::to_path_buf))
-        {
+        if self.menu_export.ui(ui, &store, outer_busy, read_only) {
             // «Open IFC…» (issue 614): the visible entry of the pair next to «Export IFC».
-            // The dialog is modal like the start page's folder dialog; a cancelled dialog
-            // changes nothing.
-            match crate::dialog::pick_file("Open an IFC file", Some(&start)) {
-                Ok(Some(file)) => self.open_source_request = Some(file),
-                Ok(None) => {}
-                Err(e) => self.menu_note = Some(Err(e.to_string())),
-            }
+            self.browse(ui.ctx(), super::Browse::OpenIfc);
         }
     }
 }

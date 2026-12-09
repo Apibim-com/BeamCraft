@@ -1750,11 +1750,14 @@ impl App {
         false
     }
 
-    /// Whether a menu page runs a job that opens a model: a `create-project` on New, or a
-    /// remember on Open. The menu waits for it; the name suggestion and the recent-list read are
-    /// background reads and do not count.
+    /// Whether the menu must stay on the current page while choosing, creating or opening a
+    /// model. The name suggestion and recent-list reads do not hold the page open.
     pub(crate) fn menu_busy(&self) -> bool {
-        self.menu_new.creating() || self.menu_models.opening()
+        self.menu_new.creating()
+            || self.menu_new.browsing()
+            || self.menu_models.opening()
+            || self.menu_models.browsing()
+            || self.picker.pending()
     }
 
     /// Whether the menu's Open entry works in this window: a model opened from the library may
@@ -2049,18 +2052,13 @@ impl App {
                     )
                     .clicked()
                     {
-                        if let Some(file) = self.source.ifc_source.as_ref() {
+                        if self.source.ifc_source.is_some() {
                             // A source window has no model library behind it: Open asks for
                             // another received IFC file with the same picker the start page
                             // shows, and the choice replaces this window read-only — the
                             // same switch the export panel's «Open IFC…» runs (issue 617).
                             // A cancelled dialog changes nothing.
-                            let start = file.parent().filter(|dir| dir.is_dir());
-                            match crate::dialog::pick_file("Open an IFC file", start) {
-                                Ok(Some(chosen)) => self.open_source_request = Some(chosen),
-                                Ok(None) => {}
-                                Err(e) => self.menu_note = Some(Err(e.to_string())),
-                            }
+                            self.browse(ui.ctx(), super::Browse::OpenIfc);
                         } else {
                             self.menu_section = open;
                             self.menu_models.refresh(self.source.config_dir.as_deref());

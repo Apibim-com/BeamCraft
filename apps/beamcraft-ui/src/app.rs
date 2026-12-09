@@ -42,6 +42,7 @@ enum PropertyOutcome {
 
 use crate::camera::{Camera, View};
 use crate::command::Selected;
+use crate::dialog::{FileChoice, Picker};
 use crate::edit::{Edit, EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
 use crate::perf::{Observed, PerfRun, Phase as PerfPhase, RefreshTiming, Request};
 use crate::props::{Properties, RevisionStamp, State};
@@ -130,6 +131,14 @@ pub(crate) struct TwoPoint {
     pub(crate) from: Option<[f64; 3]>,
     endpoint: Option<(String, crate::edit::AxisEnd)>,
     points: Option<point_selection::SelectedPoints>,
+}
+
+#[derive(Clone, Copy)]
+enum Browse {
+    OpenIfc,
+    Reference,
+    ExportViewPresets,
+    ImportViewPresets,
 }
 
 /// The window state.
@@ -294,6 +303,7 @@ pub struct App {
     /// The menu's Export page: the IFC form, kept while the window lives so a typed path
     /// survives leaving the page.
     menu_export: export_panel::Form,
+    picker: Picker<Browse>,
     /// A model the window should switch to, set by the menu's New and Open; Shell reads it
     /// after the frame.
     pub(crate) open_request: Option<PathBuf>,
@@ -1296,6 +1306,7 @@ impl App {
             menu_note: None,
             menu_new: crate::library::NewModelForm::new(),
             menu_models: crate::library::ModelPicker::new(),
+            picker: Picker::default(),
             menu_export: export_panel::Form::new(),
             open_request: None,
             open_source_request: None,
@@ -2621,6 +2632,7 @@ impl App {
     /// publish and edit actions never run at the same time.
     fn other_command_running(&self) -> bool {
         self.other_command_running_pre_colour()
+            || self.picker.pending()
             // The automatic default evaluation is read-only background work (issue 526): it
             // holds no lane, so opening a store never makes the tools refuse.
             || self.colour_job.as_ref().is_some_and(|job| !job.auto)
@@ -4544,10 +4556,67 @@ impl App {
             self.drop_grid_edit();
         }
     }
+
+    fn browse(&mut self, ctx: &egui::Context, action: Browse) {
+        let (choice, title, start) = match action {
+            Browse::OpenIfc => (
+                FileChoice::File,
+                "Open an IFC file",
+                self.source
+                    .ifc_source
+                    .as_deref()
+                    .unwrap_or(&self.source.store)
+                    .parent(),
+            ),
+            Browse::Reference => (
+                FileChoice::File,
+                "Select a USD reference file",
+                self.source.store.parent(),
+            ),
+            Browse::ExportViewPresets => (FileChoice::Folder, "Export view presets to…", None),
+            Browse::ImportViewPresets => (FileChoice::File, "Import view presets", None),
+        };
+        if let Err(error) = self.picker.start(ctx, action, choice, title, start) {
+            self.browse_error(action, error);
+        }
+    }
+
+    fn browse_error(&mut self, action: Browse, error: crate::dialog::DialogError) {
+        match action {
+            Browse::OpenIfc => self.menu_note = Some(Err(error.to_string())),
+            Browse::Reference => self.reference.note = Some(Err(error.to_string())),
+            Browse::ExportViewPresets | Browse::ImportViewPresets => {
+                self.view_note(Err(error.to_string()))
+            }
+        }
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((action, result)) = self.picker.poll() else {
+            return;
+        };
+        match result {
+            Ok(Some(path)) => match action {
+                Browse::OpenIfc => self.open_source_request = Some(path),
+                Browse::Reference => {
+                    self.reference.source_path = path.to_string_lossy().into_owned()
+                }
+                Browse::ExportViewPresets => self.export_user_presets_to(&path),
+                Browse::ImportViewPresets => self.import_user_presets_from(&path),
+            },
+            Ok(None) => {}
+            Err(error) => self.browse_error(action, error),
+        }
+    }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.poll_picker();
+        let picking = self.picker.pending();
+        if picking {
+            ui.disable();
+        }
         if let Some(appearance) = &mut self.appearance {
             appearance.poll(ui.ctx());
         }
@@ -4558,7 +4627,7 @@ impl eframe::App for App {
         if dt > 0.0 {
             self.fps = self.fps * 0.9 + 0.1 / dt;
         }
-        let wants_text = ui.ctx().egui_wants_keyboard_input();
+        let wants_text = picking || ui.ctx().egui_wants_keyboard_input();
         let (fit, reload, zoom_in, zoom_out) = ui.input(|i| {
             (
                 !wants_text && i.key_pressed(egui::Key::F),
@@ -4598,13 +4667,17 @@ impl eframe::App for App {
         self.poll_reload();
         self.poll_part_properties();
         self.poll_colour();
-        self.selection_shortcuts(ui.ctx());
-        self.render_mode_shortcuts(ui.ctx());
-        self.view_shortcuts(ui.ctx());
+        if !picking {
+            self.selection_shortcuts(ui.ctx());
+            self.render_mode_shortcuts(ui.ctx());
+            self.view_shortcuts(ui.ctx());
+        }
         self.poll_view_job();
         self.poll_filter_overlays();
         self.perf_step(ui.ctx(), frame.info().cpu_usage);
-        self.construction_keyboard(ui.ctx());
+        if !picking {
+            self.construction_keyboard(ui.ctx());
+        }
         if self.menu_open {
             // The menu page handles Esc itself (`menu_back`), level by level.
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
