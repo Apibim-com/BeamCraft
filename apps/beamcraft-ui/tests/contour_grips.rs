@@ -558,6 +558,74 @@ fn an_edge_line_drag_matches_the_hand_typed_move() {
 }
 
 #[test]
+fn dragging_an_edge_through_the_opposite_edge_saves_the_flipped_plate() {
+    let cli = cli().expect("built beamcraft CLI");
+    let stores = Stores::new();
+    for store in [&stores.ui(), &stores.hand()] {
+        ok(
+            &cli,
+            &[
+                "create-plate",
+                "--store",
+                s(store),
+                "--contour",
+                "0,0;1000,0;1000,600;0,600",
+                "--thickness",
+                "12",
+                "--corners",
+                "1=chamfer:90,40@2,-1",
+                "--new-id",
+                ID,
+            ],
+        );
+    }
+    let before = head(&cli, &stores.ui());
+    let collapse = ContourEdit::MoveEdge {
+        edge: 3,
+        delta: [1000.0, 0.0],
+    };
+    assert!(commit_as_window(&cli, &stores.ui(), &collapse).is_err());
+    assert_eq!(head(&cli, &stores.ui()), before);
+
+    let flip = ContourEdit::MoveEdge {
+        edge: 3,
+        delta: [1600.0, 0.0],
+    };
+    commit_as_window(&cli, &stores.ui(), &flip).expect("the edge crosses and saves");
+    ok(
+        &cli,
+        &[
+            "move-plate-edge",
+            "--store",
+            s(&stores.hand()),
+            "--id",
+            ID,
+            "--edge",
+            "3",
+            "--delta",
+            "1600,0",
+        ],
+    );
+    let flipped = plate_state(&cli, &stores.ui());
+    assert_eq!(flipped, plate_state(&cli, &stores.hand()));
+    assert_eq!(
+        flipped.0,
+        [
+            [1600.0, 0.0, 0.0],
+            [1600.0, 600.0, 0.0],
+            [1000.0, 600.0, 0.0],
+            [1000.0, 0.0, 0.0],
+        ]
+    );
+    let details = command::element_details(&support::worker_for(&cli), &stores.ui(), ID)
+        .expect("the flipped plate can be reopened");
+    assert_eq!(
+        details.contour.unwrap().corner_of(3).unwrap().components(),
+        (CornerStyle::Chamfer, [40.0, 90.0], [2.0, -1.0])
+    );
+}
+
+#[test]
 fn a_three_vertex_delete_refuses_and_publishes_nothing() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
