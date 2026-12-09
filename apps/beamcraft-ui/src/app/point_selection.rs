@@ -302,6 +302,38 @@ impl App {
         self.point_selection.selected.is_some()
     }
 
+    pub(super) fn delete_point_selection(&mut self) -> bool {
+        if self.has_selected_points() {
+            let target = self.selected_corner_targets().and_then(|(_, targets)| {
+                let [target] = targets.as_slice() else {
+                    return None;
+                };
+                if target.indices.len() != 1 {
+                    return None;
+                }
+                Some((target.part.id.clone(), *target.indices.first()?))
+            });
+            if let Some((id, vertex)) = target {
+                self.start_contour_commit_for(&id, ContourEdit::DeleteVertex { vertex });
+            } else {
+                self.props_note = None;
+                self.edit_note = Some(Err(
+                    "Select one vertex on a current plate to delete it.".into()
+                ));
+            }
+            return true;
+        }
+        if self.delete_contour_corner() {
+            return true;
+        }
+        if self.editor.axis_point().is_some() {
+            self.props_note = None;
+            self.edit_note = Some(Err("A member endpoint cannot be deleted.".into()));
+            return true;
+        }
+        false
+    }
+
     fn point_selection_available(&self) -> bool {
         self.bench == Bench::Select
             && !self.source.read_only()
@@ -794,6 +826,52 @@ mod tests {
             contour.corner_of(3),
             Some(CornerTreatment::Round { radius_mm: 25.0 })
         );
+
+        let wait_for_selection = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (app.point_selection_details().is_none() || app.select_job.is_some())
+                && std::time::Instant::now() < deadline
+            {
+                app.poll_reload();
+                app.poll_select();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait_for_selection(&mut app);
+        app.point_selection.corner_form = Some(CornerForm::new(Some(None)));
+        app.apply_selected_corner_properties();
+        wait(&mut app);
+        let cleared = inspect();
+        let sharp = cleared.contour.unwrap();
+        assert_eq!(sharp.points, contour.points);
+        assert_eq!(sharp.corners.len(), 1);
+        assert_eq!(sharp.corner_of(3), contour.corner_of(3));
+
+        wait_for_selection(&mut app);
+        app.set_bench(Bench::Delete);
+        assert_eq!(
+            app.bench,
+            Bench::Select,
+            "several selected points cannot delete the part"
+        );
+        app.point_selection.selected = Some(SelectedPoints {
+            revision: cleared.revision,
+            by_part: BTreeMap::from([(id.clone(), BTreeSet::from([3]))]),
+        });
+        app.set_bench(Bench::Delete);
+        assert_eq!(app.bench, Bench::Select);
+        assert!(app.contour.running() && app.edit_job.is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.contour.running() && std::time::Instant::now() < deadline {
+            app.poll_contour();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.has_selected_points());
+        let edited = inspect().contour.unwrap();
+        let mut expected = contour.points;
+        expected.remove(3);
+        assert_eq!(edited.points, expected);
+        assert!(edited.corners.is_empty());
     }
 
     #[test]

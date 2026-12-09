@@ -607,16 +607,16 @@ impl ModelPicker {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if theme::icon_text_button(ui, Icon::Folder, "Browse…", !busy, 140.0).clicked() {
-                if let Err(e) = self.picker.start(
+            if theme::icon_text_button(ui, Icon::Folder, "Browse…", !busy, 140.0).clicked()
+                && let Err(e) = self.picker.start(
                     ui.ctx(),
                     (),
                     FileChoice::Folder,
                     "Open a BeamCraft model folder",
                     current.parent(),
-                ) {
-                    self.note = Some(e.to_string());
-                }
+                )
+            {
+                self.note = Some(e.to_string());
             }
             if theme::button(ui, Kind::Secondary, "Cancel", !busy).clicked() && event.is_none() {
                 event = Some(PickEvent::Cancelled);

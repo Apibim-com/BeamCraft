@@ -130,6 +130,89 @@ fn an_orthographic_camera_renders_lit_geometry_on_a_background() {
     assert!(lit > 0);
 }
 
+#[test]
+fn zoomed_orthographic_view_keeps_intersecting_faces_in_depth_order() {
+    use beamcraft_ui::scene::VERTEX_BYTES;
+
+    let pin = ViewPin::new(Sha256::digest(b"column and base plate").unwrap(), 1);
+    let snapshot =
+        ViewSnapshot::build(pin, plate_scene(1, false).unwrap(), &Limits::default()).unwrap();
+    let mut scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+    let template = scene.meshes.pop().unwrap();
+    // Scale the centered synthetic box into a plate and a column, both starting at z = 0.
+    for (name, size, tint) in [
+        ("plate", [300.0, 300.0, 10.0], [1.0, 0.0, 0.0, 1.0]),
+        ("column", [100.0, 100.0, 2500.0], [0.0, 1.0, 0.0, 1.0]),
+    ] {
+        let mut mesh = template.clone();
+        mesh.digest = Sha256::digest(name.as_bytes()).unwrap();
+        for vertex in mesh.vertices.as_chunks_mut::<VERTEX_BYTES>().0 {
+            for (coordinate, (span, original)) in vertex
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(size.into_iter().zip([65.0, 70.0, 6.0]))
+            {
+                *coordinate =
+                    (f32::from_le_bytes(*coordinate) * (span / original) as f32).to_le_bytes();
+            }
+        }
+        mesh.instances = instance_bytes(
+            [0.0, 0.0, size[2] / 2.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0; 3],
+            [0.0; 3],
+            tint,
+            None,
+        )
+        .unwrap()
+        .to_vec();
+        scene.meshes.push(mesh);
+    }
+
+    let gpu = gpu();
+    let stats = Stats::default();
+    let size = 512;
+    let renderer =
+        Renderer::with_samples(&gpu.adapter, &gpu.device, size, size, Some(1), &stats).unwrap();
+    let uploaded = Uploaded::new(&gpu.device, &gpu.queue, &scene, &stats).unwrap();
+    for yaw in [0.35, 0.63, 0.91] {
+        // Fit a large scene, then zoom into the connection. Orthographic zoom keeps the
+        // eye far away so the model bounds still lie within the depth range.
+        let mut camera = Camera::new([0.0, 0.0, 40.0], 12_300.0, 1.0).unwrap();
+        camera
+            .navigate([yaw + 0.8, 0.6 - 0.85], [0.0; 2], 3.6)
+            .unwrap();
+        let view = camera.view(1.0).unwrap();
+        let index = renderer.draw(
+            &gpu.device,
+            &gpu.queue,
+            &uploaded,
+            view,
+            &stats,
+            RenderMode::Shaded,
+            &ClipGpu::none(),
+        );
+        wait(&gpu.device, index).unwrap();
+        let (pixels, row) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
+        for across in [-30.0, -15.0, 0.0, 15.0, 30.0] {
+            for (height, channel) in [(4.0, 0), (16.0, 1)] {
+                for point in [[50.0, across, height], [across, 50.0, height]] {
+                    let [x, y, _] = view.project(point);
+                    let x = ((x + 1.0) * size as f32 / 2.0) as usize;
+                    let y = ((1.0 - y) * size as f32 / 2.0) as usize;
+                    let at = y * row as usize + x * 4;
+                    let pixel = &pixels[at..at + 4];
+                    assert!(
+                        pixel[channel] > 70 && pixel[1 - channel] == 0,
+                        "yaw {yaw}, column point {point:?}, pixel {pixel:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Draws `uploaded` framed on `scene` and returns the lit pixel count.
 fn lit_pixels(gpu: &Gpu, scene: &Scene, uploaded: &Uploaded) -> usize {
     let (target, extent) = scene.framing();

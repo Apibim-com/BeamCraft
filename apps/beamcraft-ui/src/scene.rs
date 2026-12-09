@@ -221,6 +221,8 @@ pub struct Scene {
     pub meshes: Vec<DrawMesh>,
     /// Each intersection's two scene-relative endpoints followed by its two unit normals.
     pub intersections: Vec<[[f32; 3]; 4]>,
+    /// World-space joints for snapping, with the current view's visibility and representation.
+    pub(crate) joint_segments: Vec<beamcraft_engine::query::intersection::DisplaySegment>,
     /// Elements drawn.
     pub elements: usize,
     /// Triangles drawn per frame over all instances.
@@ -518,26 +520,28 @@ impl Scene {
             }
         }
         meshes.sort_by_key(|m| m.digest);
-        let intersections = beamcraft_engine::query::intersection::view_intersection_edges(
+        let joint_segments = beamcraft_engine::query::intersection::view_intersection_edges(
             snapshot,
             representation,
             visible,
-        )
-        .into_iter()
-        .map(|segment| {
-            let [a, b] = segment
-                .points
-                .map(|point| sub(point, origin_mm).map(|x| x as f32));
-            let [na, nb] = segment.normals.map(|normal| normal.map(|x| x as f32));
-            [a, b, na, nb]
-        })
-        .collect();
+        );
+        let intersections = joint_segments
+            .iter()
+            .map(|segment| {
+                let [a, b] = segment
+                    .points
+                    .map(|point| sub(point, origin_mm).map(|x| x as f32));
+                let [na, nb] = segment.normals.map(|normal| normal.map(|x| x as f32));
+                [a, b, na, nb]
+            })
+            .collect();
         Ok(Self {
             origin_mm,
             min,
             max,
             meshes,
             intersections,
+            joint_segments,
             elements: snapshot.len(),
             triangles,
         })

@@ -6,9 +6,19 @@
 use super::{App, View, choice_combo, field, ground_point, workbench::Bench};
 use crate::tools::{ToolError, ToolKind};
 use beamcraft_engine::query::pick::{
-    SnapContext, SnapCursor, SnapKind, SnapQuery, snap_with_context,
+    SnapContext, SnapCursor, SnapKind, SnapQuery, snap_intersection, snap_with_context,
 };
 use beamcraft_engine::work_plane::WorkPlane;
+
+#[derive(Clone, Copy)]
+pub(super) enum SnapGesture {
+    PlacePoint,
+    PlaceContour,
+    DragPoint {
+        from: Option<[f64; 3]>,
+        exclude: Option<beamcraft_engine::ElementId>,
+    },
+}
 
 fn point_at_plane_depth(
     plane: WorkPlane,
@@ -116,6 +126,7 @@ pub(super) fn paint_snap_marker(
         SnapKind::Midpoint => "Midpoint",
         SnapKind::Center => "Axis center",
         SnapKind::GridIntersection => "Grid intersection",
+        SnapKind::Intersection => "Part intersection",
         SnapKind::Edge | SnapKind::Axis | SnapKind::GridLine => "On line",
         SnapKind::Perpendicular => "Perpendicular",
         SnapKind::ConstructionPoint => "Construction point",
@@ -186,6 +197,9 @@ impl App {
     /// plate's last corner, a beam's start, the origin of a copy or move, or the first point
     /// of a bolt group.
     pub(super) fn last_picked_point(&self) -> Option<[f64; 3]> {
+        if self.ctrl_reference.is_some() {
+            return self.ctrl_reference;
+        }
         if self.plate_mode {
             return self.plate_draft.points().last().copied();
         }
@@ -229,7 +243,7 @@ impl App {
     }
 
     /// Plane of a face-on view. Orthographic orbit views still pick in 3D.
-    fn flat_pick_plane(&self) -> Option<WorkPlane> {
+    pub(super) fn flat_pick_plane(&self) -> Option<WorkPlane> {
         let camera = &self.views.active_pane()?.camera;
         if !camera.is_orthographic() {
             return None;
@@ -382,8 +396,13 @@ impl App {
             .camera
             .view(pane.target.aspect())
             .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?;
+        let gesture = if planar {
+            SnapGesture::PlaceContour
+        } else {
+            SnapGesture::PlacePoint
+        };
         let (target, kind) =
-            self.snap_target(ray, point, plane, &view, pane.body.height(), planar)?;
+            self.snap_target(ray, point, plane, &view, pane.body.height(), gesture)?;
         if planar
             && self.distance_input.is_empty()
             && kind == Some(SnapKind::Vertex)
@@ -403,7 +422,7 @@ impl App {
         plane: Option<WorkPlane>,
         view: &View,
         viewport_height: f32,
-        close_contour: bool,
+        gesture: SnapGesture,
     ) -> Result<([f64; 3], Option<SnapKind>), ToolError> {
         let viewport_height = viewport_height.max(1.0);
         let scene_origin = self
@@ -478,7 +497,7 @@ impl App {
                     * 0.5,
             )
         };
-        if close_contour
+        if matches!(gesture, SnapGesture::PlaceContour)
             && self.distance_input.is_empty()
             && self.plate_draft.points().len() >= 3
             && let Some(first) = self.plate_draft.points().first()
@@ -515,6 +534,70 @@ impl App {
                 SnapCursor::new(ray.origin, ray.direction, aperture)
             }
             .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?;
+            let joint = if kinds.contains(&SnapKind::Intersection) {
+                // A flat view uses its drawing plane for the result, even when the visible joint
+                // lies in front of or behind that plane. Explicit work planes still constrain 3D snaps.
+                let flat = self.flat_pick_plane();
+                let joint_plane = if flat == plane && orthographic {
+                    None
+                } else {
+                    plane
+                };
+                let joint = snap_intersection(
+                    &loaded.uploaded.joint_segments,
+                    cursor,
+                    joint_plane,
+                    |segment, point| {
+                        segment.normals.iter().all(|normal| {
+                            normal
+                                .iter()
+                                .zip(ray.direction)
+                                .map(|(a, b)| a * b)
+                                .sum::<f64>()
+                                <= 1e-5
+                        }) && shown.is_none_or(|view| view.contains(point))
+                            && cut_planes.as_ref().is_none_or(|planes| {
+                                planes.iter().all(|plane| plane.distance(point) >= 0.0)
+                            })
+                            && screen_distance(point).is_some_and(|d| d <= 10.0)
+                    },
+                );
+                if let Some(point) = joint
+                    && let Some(distance) = screen_distance(point)
+                {
+                    let point = if let Some(flat) = flat.filter(|_| joint_plane.is_none()) {
+                        point_at_plane_depth(flat, point, 0.0)?
+                    } else {
+                        point
+                    };
+                    Some((point, distance))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (from, excluded) = match gesture {
+                SnapGesture::PlacePoint | SnapGesture::PlaceContour => {
+                    (self.last_picked_point(), None)
+                }
+                SnapGesture::DragPoint { from, exclude } => (from, exclude),
+            };
+            let dragging = matches!(gesture, SnapGesture::DragPoint { .. });
+            let drawing_on_view = (matches!(gesture, SnapGesture::PlaceContour) || self.plate_mode)
+                && plane == self.flat_pick_plane();
+            let line_projection = plane.filter(|plane| {
+                orthographic
+                    && (dragging || drawing_on_view || self.tools.plane.is_none())
+                    && plane
+                        .normal()
+                        .into_iter()
+                        .zip(view.back)
+                        .map(|(normal, back)| normal * f64::from(back))
+                        .sum::<f64>()
+                        .abs()
+                        > 1.0 - 1e-7
+            });
             let context = SnapContext {
                 grids,
                 member_axes: &self.grid_scene.member_axes,
@@ -522,10 +605,11 @@ impl App {
                 // displays them; the engine and the CLI resolve them already.
                 construction: &[],
                 plane,
+                line_projection,
                 cursor: Some(cursor),
                 sources: self.selection.snap_sources(),
                 nearest: self.selection.snap_nearest,
-                from: self.last_picked_point(),
+                from,
             };
             // Exact targets get first refusal; a nearby line must not steal an intersection
             // or midpoint just because its perpendicular distance is smaller.
@@ -534,12 +618,18 @@ impl App {
                     .iter()
                     .copied()
                     .filter(|kind| {
+                        if *kind == SnapKind::Intersection {
+                            return false;
+                        }
                         let point_kind =
                             !matches!(kind, SnapKind::Axis | SnapKind::Edge | SnapKind::GridLine);
                         point_kind == discrete
                     })
                     .collect::<Vec<_>>();
                 if kinds.is_empty() {
+                    if discrete && let Some((point, _)) = joint {
+                        return Ok((point, Some(SnapKind::Intersection)));
+                    }
                     continue;
                 }
                 let result = snap_with_context(
@@ -553,9 +643,10 @@ impl App {
                     &context,
                 )
                 .map_err(|error| ToolError::local("INVALID_ARGUMENT", error.to_string()))?;
-                if let Some((hit, _)) = result
+                if let Some((hit, distance)) = result
                     .candidates
                     .iter()
+                    .filter(|hit| excluded != Some(hit.element_id))
                     // The active view snaps only to what it shows (V12), and what the window
                     // cut hides never offers itself either (issue 569 item 17).
                     .filter(|hit| {
@@ -586,9 +677,20 @@ impl App {
                             .filter(|d| *d <= 10.0)
                             .map(|d| (hit, d))
                     })
-                    .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                    .min_by(|(a, da), (b, db)| {
+                        let preferred = |kind| dragging && kind == SnapKind::Perpendicular;
+                        preferred(b.kind)
+                            .cmp(&preferred(a.kind))
+                            .then_with(|| da.total_cmp(db))
+                    })
+                    && (!discrete
+                        || hit.kind == SnapKind::Perpendicular
+                        || joint.is_none_or(|(_, joint_distance)| distance < joint_distance))
                 {
                     return Ok((hit.point_world_mm, Some(hit.kind)));
+                }
+                if discrete && let Some((point, _)) = joint {
+                    return Ok((point, Some(SnapKind::Intersection)));
                 }
             }
         }
@@ -675,10 +777,23 @@ impl App {
             self.typed_creation_step(reference, Some(aim))
         }
         .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.message))?;
-        let same = resolved
-            .iter()
-            .zip(point)
-            .all(|(a, b)| (a - b).abs() <= 1e-6);
+        let same = if let Some(plane) = flat {
+            let local = |point| {
+                plane
+                    .to_local(point)
+                    .map(|[x, y, _]| [x, y])
+                    .map_err(|error| ToolError::local("INVALID_ARGUMENT", error.message))
+            };
+            local(resolved)?
+                .into_iter()
+                .zip(local(point)?)
+                .all(|(a, b)| (a - b).abs() <= 1e-6)
+        } else {
+            resolved
+                .into_iter()
+                .zip(point)
+                .all(|(a, b)| (a - b).abs() <= 1e-6)
+        };
         Ok((resolved, if same { kind } else { None }))
     }
 
@@ -1058,12 +1173,6 @@ impl App {
             }
         }
         if let Some(hover) = self.plate_hover
-            && let Some(pos) = project(hover)
-            && let Some(kind) = self.snap_hover
-        {
-            paint_snap_marker(&painter, pos, kind, crate::theme::Palette::current(ui).link);
-        }
-        if let Some(hover) = self.plate_hover
             && let Some(last) = self.plate_draft.points().last()
             && let (Some(a), Some(b)) = (project(*last), project(hover))
         {
@@ -1080,6 +1189,12 @@ impl App {
                     egui::Stroke::new(1.0, stroke.color.gamma_multiply(0.5)),
                 );
             }
+        }
+        if let Some(hover) = self.plate_hover
+            && let Some(pos) = project(hover)
+            && let Some(kind) = self.snap_hover
+        {
+            paint_snap_marker(&painter, pos, kind, stroke.color);
         }
     }
 
@@ -1471,6 +1586,103 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::guide_edge_on;
+
+    #[test]
+    fn elevation_move_snaps_perpendicular_and_at_any_point_on_the_plate_edge() {
+        use beamcraft_engine::query::pick::SnapKind;
+        use beamcraft_engine::work_plane::WorkPlane;
+
+        let mut app = crate::app::tests::headless().expect("a graphics adapter is required");
+        let store = app
+            .source
+            .config_dir
+            .as_ref()
+            .unwrap()
+            .join("elevation-snaps");
+        std::fs::create_dir(&store).unwrap();
+        let cli = crate::app::tests::workspace_cli();
+        let output = std::process::Command::new(&cli)
+            .args([
+                "create-plate",
+                "--width",
+                "100",
+                "--length",
+                "100",
+                "--thickness",
+                "10",
+                "--translation",
+                "0,120,0",
+                "--store",
+            ])
+            .arg(&store)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let reload = crate::source::refresh_store(&store, &crate::source::Known::default(), None);
+        crate::app::tests::deliver(&mut app, reload);
+        let plane = WorkPlane::parallel("xz", 0.0).unwrap();
+        let origin = app.view_origin();
+        let pane = app.views.active_pane_mut().unwrap();
+        pane.camera = crate::camera::Camera::aligned_to(plane, origin, 240.0, 600.0).unwrap();
+        pane.body = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(600.0));
+        app.ctrl_reference = Some([37.0, 20.0, 100.0]);
+        for kind in SnapKind::ALL {
+            app.selection
+                .set_snap(kind, kind == SnapKind::Perpendicular);
+        }
+
+        let ray_at = |x| crate::edit::Ray {
+            origin: [x, -500.0, 11.5],
+            direction: [0.0, 1.0, 0.0],
+        };
+        app.selection.snap_nearest = false;
+        assert_eq!(
+            app.creation_hit(ray_at(38.0), false).unwrap(),
+            ([37.0, 20.0, 10.0], Some(SnapKind::Perpendicular)),
+        );
+
+        app.selection.set_snap(SnapKind::Perpendicular, false);
+        app.selection.set_snap(SnapKind::Edge, true);
+        app.selection.snap_nearest = true;
+        let (point, kind) = app.creation_hit(ray_at(61.25), false).unwrap();
+        assert_eq!(kind, Some(SnapKind::Edge));
+        assert!((point[0] - 61.25).abs() < 1e-6, "{point:?}");
+        assert_eq!([point[1], point[2]], [20.0, 10.0]);
+
+        app.selection.snap_nearest = false;
+        assert_eq!(app.creation_hit(ray_at(61.25), false).unwrap().1, None);
+
+        app.ctrl_reference = None;
+        app.plate_mode = true;
+        app.tools.plate.by_size = false;
+        app.tools.plane = Some(WorkPlane::parallel("xz", 70.0).unwrap());
+        app.plate_draft.push([0.0, 0.0, 50.0]).unwrap();
+        app.plate_draft.push([100.0, 0.0, 50.0]).unwrap();
+        app.selection.snap_nearest = true;
+        let (target, marker) = app.creation_hit(ray_at(61.25), true).unwrap();
+        assert_eq!(marker, Some(SnapKind::Edge));
+        assert!((target[0] - 61.25).abs() < 1e-6);
+        assert_eq!([target[1], target[2]], [0.0, 10.0]);
+        let pane = app.views.active_pane().unwrap();
+        let view = pane.camera.view(pane.target.aspect()).unwrap();
+        let rect = pane.body;
+        app.plate_hover = Some(target);
+        app.snap_hover = marker;
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.paint_plate_draft(ui, rect, &view);
+        });
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "On line")
+        }));
+        output.drop_without_applying_deltas();
+        app.place_plate(ray_at(61.25));
+        assert_eq!(app.plate_draft.points().last(), Some(&target));
+    }
 
     #[test]
     fn flat_picks_stay_at_ground_level_or_in_the_saved_plan_or_section() {

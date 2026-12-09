@@ -108,16 +108,18 @@ struct GpuMesh {
 /// outline do, while the facets of a tessellated cylinder (a bolt, a round hole's wall) and
 /// the diagonals that split a flat face do not, as a wireframe in Tekla shows a part.
 const FEATURE_ANGLE_COS: f32 = 0.906; // cos 25 degrees
+const FEATURE_VERTEX_BYTES: usize = 52;
 
 /// The feature edges of a non-indexed triangle list (`VERTEX_BYTES` per vertex: position, then
-/// normal, as `f32`s), as line-list vertex bytes in the same layout. An edge is drawn when one
+/// normal, as `f32`s), as line-list vertices with the wireframe normal, two incident face
+/// normals and a concavity flag. An edge is drawn when one
 /// triangle owns it (an open border), more than two share it, or its two triangles meet at
 /// more than the feature angle. Coincident corners are welded to a micrometre first, since the
 /// tessellation repeats a corner per triangle. Malformed input yields no edges.
 pub(crate) fn feature_edges(vertices: &[u8]) -> Vec<u8> {
     type Key = [i64; 3];
-    /// An edge's two ends as first met, and the normals of the triangles that share it.
-    type Sides = ([f32; 3], [f32; 3], Vec<[f32; 3]>);
+    /// An edge's ends and each incident triangle's normal and opposite vertex.
+    type Sides = ([f32; 3], [f32; 3], Vec<([f32; 3], [f32; 3])>);
     let float = |bytes: &[u8]| {
         <[u8; 4]>::try_from(bytes)
             .ok()
@@ -151,7 +153,7 @@ pub(crate) fn feature_edges(vertices: &[u8]) -> Vec<u8> {
             continue;
         }
         let n = n.map(|x| x / length);
-        for (p, q) in [(a, b), (b, c), (c, a)] {
+        for (p, q, opposite) in [(a, b, c), (b, c, a), (c, a, b)] {
             let (kp, kq) = (key(p), key(q));
             if kp == kq {
                 continue;
@@ -165,30 +167,48 @@ pub(crate) fn feature_edges(vertices: &[u8]) -> Vec<u8> {
                 .entry((lo, hi))
                 .or_insert_with(|| (from, to, Vec::new()))
                 .2
-                .push(n);
+                .push((n, opposite));
         }
     }
     let mut out = Vec::new();
-    for (from, to, normals) in edges.into_values() {
-        let feature = match normals.as_slice() {
-            [n, m] => n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < FEATURE_ANGLE_COS,
+    for (from, to, faces) in edges.into_values() {
+        let feature = match faces.as_slice() {
+            [(n, _), (m, _)] => n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < FEATURE_ANGLE_COS,
             _ => true,
         };
         if !feature {
             continue;
         }
         // The lines are lit like the faces they bound: the mean of their normals.
-        let sum = normals
-            .iter()
-            .fold([0.0f32; 3], |s, n| [s[0] + n[0], s[1] + n[1], s[2] + n[2]]);
+        let sum = faces.iter().fold([0.0f32; 3], |s, (n, _)| {
+            [s[0] + n[0], s[1] + n[1], s[2] + n[2]]
+        });
         let length = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
         let normal = if length > 1e-6 {
             sum.map(|x| x / length)
         } else {
-            normals.first().copied().unwrap_or([0.0, 0.0, 1.0])
+            faces.first().map_or([0.0, 0.0, 1.0], |(n, _)| *n)
+        };
+        let (a, b, concave) = match faces.as_slice() {
+            [(a, _), (b, opposite)] => {
+                let side = a
+                    .iter()
+                    .zip(opposite.iter().zip(from))
+                    .map(|(n, (to, from))| n * (to - from))
+                    .sum::<f32>();
+                (*a, *b, f32::from(u8::from(side > 0.0)))
+            }
+            [(a, _)] => (*a, *a, 0.0),
+            _ => ([0.0; 3], [0.0; 3], 0.0),
         };
         for p in [from, to] {
-            for x in p.into_iter().chain(normal) {
+            for x in p
+                .into_iter()
+                .chain(normal)
+                .chain(a)
+                .chain(b)
+                .chain([concave])
+            {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
@@ -200,6 +220,7 @@ pub(crate) fn feature_edges(vertices: &[u8]) -> Vec<u8> {
 pub struct Uploaded {
     meshes: Vec<GpuMesh>,
     intersections: Option<(wgpu::Buffer, u32)>,
+    pub(crate) joint_segments: Vec<beamcraft_engine::query::intersection::DisplaySegment>,
     /// Exact vertex and instance bytes this upload sent (excludes the fixed 112-byte camera
     /// uniform); vertex buffers reused from the previous scene are not sent again.
     pub bytes: u64,
@@ -301,7 +322,10 @@ impl Uploaded {
                 None => {
                     bytes = bytes.saturating_add(mesh.vertices.len() as u64);
                     let lines = feature_edges(&mesh.vertices);
-                    let count = u32::try_from(lines.len() / VERTEX_BYTES)
+                    if lines.len() as u64 > limit {
+                        return Err(Error::Input("feature edge buffer size"));
+                    }
+                    let count = u32::try_from(lines.len() / FEATURE_VERTEX_BYTES)
                         .map_err(|_| Error::Input("adapter buffer limit"))?;
                     let edges = (!lines.is_empty()).then(|| buffer(device, queue, &lines));
                     (buffer(device, queue, &mesh.vertices), edges, count)
@@ -335,6 +359,7 @@ impl Uploaded {
         Ok(Self {
             meshes,
             intersections,
+            joint_segments: scene.joint_segments.clone(),
             bytes,
             upload_ms: 0.0,
         })
@@ -607,9 +632,9 @@ fn pipeline(
             shader_location: 6,
         },
     ];
-    let vertex_layout = || {
+    let vertex_layout = |stride| {
         Some(wgpu::VertexBufferLayout {
-            array_stride: 24,
+            array_stride: stride,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         })
@@ -627,7 +652,14 @@ fn pipeline(
                 module: &shader,
                 entry_point: Some("instanced"),
                 compilation_options: Default::default(),
-                buffers: &[vertex_layout(), instance_layout.clone()],
+                buffers: &[
+                    vertex_layout(if topology == wgpu::PrimitiveTopology::LineList {
+                        FEATURE_VERTEX_BYTES as u64
+                    } else {
+                        VERTEX_BYTES as u64
+                    }),
+                    instance_layout.clone(),
+                ],
             },
             primitive: wgpu::PrimitiveState {
                 // The fill pipelines cull in the shader instead: with a cut applied the back
@@ -694,7 +726,14 @@ fn pipeline(
                 "body_edge_colour",
                 wgpu::PrimitiveTopology::LineList,
             ),
-            &[vertex_layout(), instance_layout.clone()],
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: FEATURE_VERTEX_BYTES as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x3, 8 => Float32x3, 9 => Float32],
+                }),
+                instance_layout.clone(),
+            ],
             None,
         ),
         guides: depth_overlay_pipeline(
@@ -1023,6 +1062,7 @@ impl Renderer {
         stats.viewport_draws.add(1);
         stats.submits.add(1);
         camera.mode[1] = 1.0 / self.height as f32;
+        camera.mode[3] = 1.0 / self.width as f32;
         camera.mode[2] = f32::from(u8::from(mode == RenderMode::Transparent));
         queue.write_buffer(&self.camera, 0, &camera.bytes());
         queue.write_buffer(&self.clip, 0, &clip.bytes());
@@ -1134,6 +1174,7 @@ impl Renderer {
         stats.viewport_draws.add(1);
         stats.submits.add(1);
         camera.mode[1] = 1.0 / self.height as f32;
+        camera.mode[3] = 1.0 / self.width as f32;
         queue.write_buffer(&self.camera, 0, &camera.bytes());
         queue.write_buffer(&self.clip, 0, &clip.bytes());
         let one = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1249,7 +1290,7 @@ mod tests {
     }
 
     fn edge_count(points: &[[f32; 3]]) -> usize {
-        super::feature_edges(&triangles(points)).len() / crate::scene::VERTEX_BYTES / 2
+        super::feature_edges(&triangles(points)).len() / super::FEATURE_VERTEX_BYTES / 2
     }
 
     #[test]
@@ -1414,6 +1455,92 @@ mod tests {
                 .iter()
                 .any(|x| (45..84).contains(x))
         );
+    }
+
+    #[test]
+    fn an_opaque_plate_hides_a_seam_even_when_it_is_close_behind_the_surface() {
+        use beamcraft_engine::{Representation, ViewPin, ViewSnapshot};
+
+        let gpu = required_adapter(pollster::block_on(Gpu::headless()));
+        let stats = Stats::default();
+        let renderer =
+            Renderer::with_samples(&gpu.adapter, &gpu.device, 128, 128, Some(1), &stats).unwrap();
+        let pin = ViewPin::new(
+            beamcraft_model::digest::Sha256::digest(b"seam occlusion").unwrap(),
+            1,
+        );
+        let snapshot = ViewSnapshot::build(
+            pin,
+            beamcraft_engine::synthetic::plate_scene(1, false).unwrap(),
+            &beamcraft_engine::Limits::default(),
+        )
+        .unwrap();
+        let mut scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
+        // Reuse the synthetic plate as a smaller body just under the large plate's surface.
+        // Its upper rim faces the eye, but lies 1 mm behind the large plate. A fixed one-pixel
+        // pull toward the eye would expose it at this zoom (one pixel is about 1.4 mm).
+        let mut buried = scene.meshes.first().unwrap().clone();
+        buried.digest = beamcraft_model::digest::Sha256::digest(b"buried rim").unwrap();
+        for vertex in buried.vertices.as_chunks_mut::<VERTEX_BYTES>().0 {
+            for (coordinate, (scale, offset)) in
+                vertex
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip([(0.5, 0.0), (0.5, 0.0), (1.0, -1.0)])
+            {
+                *coordinate = (f32::from_le_bytes(*coordinate) * scale + offset).to_le_bytes();
+            }
+        }
+        scene.meshes.push(buried);
+        let plane = beamcraft_engine::work_plane::WorkPlane::new(
+            scene.origin_mm,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        )
+        .unwrap();
+        let camera = crate::camera::Camera::aligned_to(plane, scene.origin_mm, 180.0, 180.0)
+            .unwrap()
+            .view(1.0)
+            .unwrap();
+        // The 6 mm plate masks the lower seam. Its face must still show a seam at the top.
+        // The two normals face the eye, so only the depth test can hide the lower seam.
+        for (z, visible) in [(-3.0, false), (3.0, true)] {
+            scene.intersections = vec![[
+                [-20.0, 0.0, z],
+                [20.0, 0.0, z],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.6, 0.8],
+            ]];
+            let uploaded = Uploaded::new(&gpu.device, &gpu.queue, &scene, &stats).unwrap();
+            let submission = renderer.draw(
+                &gpu.device,
+                &gpu.queue,
+                &uploaded,
+                camera,
+                &stats,
+                RenderMode::Shaded,
+                &crate::cut_plane::ClipGpu::none(),
+            );
+            wait(&gpu.device, submission).unwrap();
+            let (pixels, _) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
+            assert!(
+                pixels.as_chunks::<{ 128 * 4 }>().0[46..82]
+                    .iter()
+                    .all(|row| {
+                        row.as_chunks::<4>().0[46..82]
+                            .iter()
+                            .all(|&pixel| pixel != [34, 43, 50, 255])
+                    }),
+                "a buried body edge showed through the plate"
+            );
+            let seam = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&pixel| pixel == [20, 31, 38, 255]);
+            assert_eq!(seam, visible, "seam at scene height {z} mm");
+        }
     }
 
     #[test]

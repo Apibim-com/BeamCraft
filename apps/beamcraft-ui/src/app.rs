@@ -2256,6 +2256,9 @@ impl App {
         if self.other_command_running() {
             return;
         }
+        if self.grid_edit.is_none() && self.delete_point_selection() {
+            return;
+        }
         if let Some(edit) = &self.grid_edit {
             self.editor.select_id(edit.id.clone());
         }
@@ -2454,7 +2457,19 @@ impl App {
         if !ctx.egui_wants_keyboard_input()
             && !self.menu_open
             && self.publisher.phase() != Phase::Confirming
-            && ctx.input(|input| input.key_pressed(egui::Key::Delete))
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Delete,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            })
         {
             self.delete_selection();
         }
@@ -2747,6 +2762,9 @@ impl App {
                 self.refresh_status();
             }
             Err(e) => {
+                if e.code == "INVALID_ARGUMENT" && self.has_selected_corner_properties() {
+                    self.reset_selected_corner_properties();
+                }
                 if matches!(
                     e.code.as_str(),
                     "OUTCOME_UNKNOWN" | "BASE_REVISION_MISMATCH"

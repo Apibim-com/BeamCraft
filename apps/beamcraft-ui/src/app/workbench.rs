@@ -433,6 +433,9 @@ impl App {
             ));
             return;
         }
+        if bench == Bench::Delete && self.grid_edit.is_none() && self.delete_point_selection() {
+            return;
+        }
         self.grid_line.click = None;
         self.tools.cancel();
         if bench != Bench::Select {
