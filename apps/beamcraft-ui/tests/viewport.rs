@@ -304,18 +304,16 @@ fn the_five_render_modes_draw_five_different_pictures_of_one_scene() {
     assert_eq!(empty_lit, 0);
     let id = &snapshot.elements()[0].id;
     let selected = SelectedDraw::of(&snapshot, id, scene.origin_mm).unwrap();
-    let index = renderer
-        .draw_one(
-            &gpu.device,
-            &gpu.queue,
-            &uploaded,
-            view,
-            &stats,
-            &selected.digest,
-            &selected.instance,
-            &ClipGpu::none(),
-        )
-        .expect("the selected element's mesh is on the device");
+    let index = renderer.draw_one(
+        &gpu.device,
+        &gpu.queue,
+        &uploaded,
+        view,
+        &stats,
+        &selected.digest,
+        &selected.instance,
+        &ClipGpu::none(),
+    );
     wait(&gpu.device, index).unwrap();
     let (pixels, row) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
     let selected_lit = (0..128usize)
