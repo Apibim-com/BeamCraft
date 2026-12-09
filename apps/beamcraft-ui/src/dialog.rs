@@ -5,7 +5,7 @@
 //!
 //! Windows and macOS show their own dialog through `rfd`. Linux asks the configured desktop
 //! portal to choose a file or folder. Where the portal is unavailable, `zenity` and `kdialog`
-//! can supply the dialog. [`Picker`] waits for the result on a background thread.
+//! can supply the dialog. A background thread waits for the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
