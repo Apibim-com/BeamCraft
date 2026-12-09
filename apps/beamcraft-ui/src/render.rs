@@ -1534,11 +1534,7 @@ mod tests {
                     }),
                 "a buried body edge showed through the plate"
             );
-            let seam = pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|&pixel| pixel == [20, 31, 38, 255]);
+            let seam = pixels.as_chunks::<4>().0.contains(&[20, 31, 38, 255]);
             assert_eq!(seam, visible, "seam at scene height {z} mm");
         }
     }
