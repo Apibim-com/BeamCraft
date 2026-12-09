@@ -119,6 +119,8 @@ allow = ["MPL-2.0"]
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
+# The patched eframe passes its wgpu Device and Queue to BeamCraft's renderer.
+deny = [{ crate = "wgpu", deny-multiple-versions = true }]
 
 [sources]
 unknown-registry = "deny"
