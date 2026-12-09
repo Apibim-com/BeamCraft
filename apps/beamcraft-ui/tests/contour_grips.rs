@@ -127,6 +127,8 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
             "150,149.99999999999943,0",
             "--thickness",
             "10",
+            "--corners",
+            "0=round:25;1=round:25;2=round:25;3=round:25",
         ],
     );
     let profile = ok(
@@ -188,7 +190,51 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
 
     let snapshot = beamcraft_ui::source::load_store_at(&support::worker_for(&cli), &store).unwrap();
     let scene = beamcraft_ui::scene::Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
-    assert!(!scene.intersections.is_empty(), "{kind}");
+    assert!(
+        !scene.intersections.is_empty(),
+        "no joint segments for {kind} starting at {start}"
+    );
+    if kind == "column" {
+        use beamcraft_engine::query::pick::{
+            SnapContext, SnapCursor, SnapKind, SnapQuery, SnapSources, snap_intersection,
+            snap_with_context,
+        };
+
+        let segments = beamcraft_engine::query::intersection::view_intersection_edges(
+            &snapshot,
+            Representation::Full,
+            |_| true,
+        );
+        let cursor = SnapCursor::orthographic([50.0, -500.0, 10.0], [0.0, 1.0, 0.0], 1.0).unwrap();
+        let point = snap_intersection(&segments, cursor, None, |_, _| true).unwrap();
+        assert_eq!(point[0], 50.0);
+        assert_eq!(point[2], 10.0);
+        assert!(point[1] < 0.0, "the front of the joint wins: {point:?}");
+
+        let edge_point = [0.0, -150.0, 10.0];
+        let result = snap_with_context(
+            &snapshot,
+            &SnapQuery {
+                point_mm: edge_point,
+                radius_mm: 0.01,
+                kinds: vec![SnapKind::Perpendicular],
+                max_hits: 1,
+            },
+            &SnapContext {
+                from: Some([0.0, -250.0, 10.0]),
+                sources: SnapSources {
+                    reference: false,
+                    ..Default::default()
+                },
+                nearest: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let hit = result.candidates.first().expect("physical perpendicular");
+        assert_eq!(hit.point_world_mm, edge_point);
+        assert!(hit.feature_id.is_some());
+    }
     assert!(
         beamcraft_engine::query::intersection::view_intersection_edges(
             &snapshot,
@@ -212,7 +258,7 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
     camera
         .navigate([0.0; 2], [0.0; 2], (extent / 450.0).ln().max(0.0))
         .unwrap();
-    let pixels_with_seam = |view, clip: &ClipGpu| {
+    let render = |view, clip: &ClipGpu| {
         let submission = renderer.draw(
             &gpu.device,
             &gpu.queue,
@@ -223,8 +269,11 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
             clip,
         );
         wait(&gpu.device, submission).unwrap();
-        let (pixels, _) = renderer.readback(&gpu.device, &gpu.queue).unwrap();
-        pixels
+        renderer.readback(&gpu.device, &gpu.queue).unwrap()
+    };
+    let pixels_with_seam = |view, clip: &ClipGpu| {
+        render(view, clip)
+            .0
             .as_chunks::<4>()
             .0
             .iter()
@@ -245,6 +294,52 @@ fn assert_plate_intersection_overlay(kind: &str, start: &str, end: &str) {
             "panned view at {start}"
         );
         assert_eq!(pixels_with_seam(view, &cut), 0);
+
+        for zoom_out in [0.0, 1.0, 2.0] {
+            let mut camera = camera;
+            camera.navigate([0.0; 2], [0.0; 2], -zoom_out).unwrap();
+            let view = camera.view(aspect).unwrap();
+            let (pixels, row_bytes) = render(view, &ClipGpu::none());
+            let sample = |point: [f32; 3], ink| {
+                let [x, y, _] = view.project([point[0] - ox, point[1] - oy, point[2] - oz]);
+                let x = ((1.0 + x) * 411.0).floor() as usize;
+                let y = ((1.0 - y) * 273.0).floor() as usize;
+                (y.saturating_sub(1)..=y + 1).any(|row| {
+                    (x.saturating_sub(1)..=x + 1).any(|col| {
+                        pixels
+                            .as_chunks::<4>()
+                            .0
+                            .get(row * (row_bytes as usize / 4) + col)
+                            == Some(&ink)
+                    })
+                })
+            };
+            for d in [-24.0, -12.0, 0.0, 12.0, 24.0] {
+                for point in [
+                    [d, view.back[1].signum() * 50.0, 10.0],
+                    [view.back[0].signum() * 50.0, d, 10.0],
+                ] {
+                    assert!(
+                        sample(point, [20, 31, 38, 255]),
+                        "missing seam at {point:?} and zoom {zoom_out}, column starting at {start}"
+                    );
+                }
+            }
+            if zoom_out <= 1.0 {
+                // Here the projected upper and lower rims are several pixels apart.
+                for d in [-90.0, 90.0] {
+                    for point in [
+                        [d, -view.back[1].signum() * 150.0, 0.0],
+                        [-view.back[0].signum() * 150.0, d, 0.0],
+                    ] {
+                        assert!(
+                            !sample(point, [34, 43, 50, 255]),
+                            "rear rim at {point:?} and zoom {zoom_out}"
+                        );
+                    }
+                }
+            }
+        }
     }
     for orbit in [[0.0, 0.0], [1.1, -0.25], [-0.8, 0.3]] {
         let mut camera = camera;
@@ -558,6 +653,74 @@ fn an_edge_line_drag_matches_the_hand_typed_move() {
 }
 
 #[test]
+fn dragging_an_edge_through_the_opposite_edge_saves_the_flipped_plate() {
+    let cli = cli().expect("built beamcraft CLI");
+    let stores = Stores::new();
+    for store in [&stores.ui(), &stores.hand()] {
+        ok(
+            &cli,
+            &[
+                "create-plate",
+                "--store",
+                s(store),
+                "--contour",
+                "0,0;1000,0;1000,600;0,600",
+                "--thickness",
+                "12",
+                "--corners",
+                "1=chamfer:90,40@2,-1",
+                "--new-id",
+                ID,
+            ],
+        );
+    }
+    let before = head(&cli, &stores.ui());
+    let collapse = ContourEdit::MoveEdge {
+        edge: 3,
+        delta: [1000.0, 0.0],
+    };
+    assert!(commit_as_window(&cli, &stores.ui(), &collapse).is_err());
+    assert_eq!(head(&cli, &stores.ui()), before);
+
+    let flip = ContourEdit::MoveEdge {
+        edge: 3,
+        delta: [1600.0, 0.0],
+    };
+    commit_as_window(&cli, &stores.ui(), &flip).expect("the edge crosses and saves");
+    ok(
+        &cli,
+        &[
+            "move-plate-edge",
+            "--store",
+            s(&stores.hand()),
+            "--id",
+            ID,
+            "--edge",
+            "3",
+            "--delta",
+            "1600,0",
+        ],
+    );
+    let flipped = plate_state(&cli, &stores.ui());
+    assert_eq!(flipped, plate_state(&cli, &stores.hand()));
+    assert_eq!(
+        flipped.0,
+        [
+            [1600.0, 0.0, 0.0],
+            [1600.0, 600.0, 0.0],
+            [1000.0, 600.0, 0.0],
+            [1000.0, 0.0, 0.0],
+        ]
+    );
+    let details = command::element_details(&support::worker_for(&cli), &stores.ui(), ID)
+        .expect("the flipped plate can be reopened");
+    assert_eq!(
+        details.contour.unwrap().corner_of(3).unwrap().components(),
+        (CornerStyle::Chamfer, [40.0, 90.0], [2.0, -1.0])
+    );
+}
+
+#[test]
 fn a_three_vertex_delete_refuses_and_publishes_nothing() {
     let Some(cli) = cli() else { return };
     let stores = Stores::new();
@@ -835,4 +998,57 @@ fn a_non_positive_treatment_refuses_and_publishes_nothing() {
         before,
         "a refused form publishes no revision"
     );
+}
+
+#[test]
+fn a_straight_cut_on_an_inside_corner_leaves_the_plate_and_revision_intact() {
+    let cli = cli().expect("built beamcraft CLI");
+    let stores = Stores::new();
+    let store = stores.ui();
+    let root = s(&store);
+    ok(
+        &cli,
+        &[
+            "create-plate",
+            "--store",
+            root,
+            "--new-id",
+            ID,
+            "--thickness",
+            "10",
+            "--contour",
+            "0,0;300,0;300,100;100,100;100,300;0,300",
+        ],
+    );
+    let original = plate_state(&cli, &store);
+    let revision = head(&cli, &store);
+    let error = commit_as_window(
+        &cli,
+        &store,
+        &ContourEdit::SetCorner {
+            vertex: 3,
+            treatment: Some(CornerTreatment::Chamfer {
+                d1_mm: 20.0,
+                d2_mm: 20.0,
+            }),
+        },
+    )
+    .unwrap_err();
+    assert!(error.message.contains("inside corner"), "{error:?}");
+    let (code, reply) = by_hand(
+        &cli,
+        &[
+            "update-element",
+            "--store",
+            root,
+            "--id",
+            ID,
+            "--corners",
+            "0=chamfer:20;3=chamfer:20",
+        ],
+    );
+    assert_ne!(code, 0, "{reply:?}");
+    assert!(format!("{reply:?}").contains("inside corner"), "{reply:?}");
+    assert_eq!(head(&cli, &store), revision);
+    assert_eq!(plate_state(&cli, &store), original);
 }

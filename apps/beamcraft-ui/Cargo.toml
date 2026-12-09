@@ -62,9 +62,12 @@ png = "=0.18.1"
 # Keep it on epaint's exact version, or the check can accept a file epaint then rejects.
 skrifa = "=0.44.0"
 
-# Native folder dialog on Windows and macOS (the system's own dialog through windows-sys or objc2).
-# Linux has no dependency-free system dialog: the window asks the desktop's own dialog program
-# instead (zenity or kdialog), see `crate::dialog`.
+# Ask the Linux desktop's configured FileChooser through the local session bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "file_chooser"] }
+percent-encoding = "=2.3.2"
+
+# Native file and folder dialogs through windows-sys or objc2.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd = { version = "=0.18.0", default-features = false }
 

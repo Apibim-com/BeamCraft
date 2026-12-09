@@ -14,6 +14,7 @@
 //! `session` crate, called on a background thread. Project creation and environment seeding
 //! run through a typed model worker request.
 
+use crate::dialog::{FileChoice, Picker};
 use crate::library::{self, FormEvent, Host, NewModelForm};
 use crate::theme::{self, Icon, Kind, Palette};
 use crate::tools::ToolError;
@@ -358,6 +359,12 @@ enum Reply {
     Recent(Result<Vec<ProjectView>, ToolError>),
 }
 
+enum Browse {
+    ListModels,
+    OpenModel,
+    OpenIfc,
+}
+
 enum SettingChange {
     Account { name: String, email: String },
     Environment(String),
@@ -417,6 +424,7 @@ pub struct StartPage {
     preview_job: Option<PreviewJob>,
     config_dir: Option<PathBuf>,
     job: Option<Receiver<Reply>>,
+    picker: Picker<Browse>,
     loaded: bool,
     settings: SettingsView,
     environments: Vec<EnvironmentView>,
@@ -447,6 +455,7 @@ impl StartPage {
             preview_job: None,
             config_dir,
             job: None,
+            picker: Picker::default(),
             loaded: false,
             settings: SettingsView::default(),
             environments: Vec::new(),
@@ -539,19 +548,44 @@ impl StartPage {
         self.run_worker(move || Reply::Opened(remember(config.as_deref(), &path)));
     }
 
-    /// Shows the system's folder dialog, starting at the folder typed so far; the chosen folder,
-    /// or `None` when it was cancelled or could not be shown (the reason is the page's note).
-    fn browse(&mut self, title: &str) -> Option<String> {
+    /// Opens the system picker starting at the folder typed so far.
+    fn browse(&mut self, ctx: &egui::Context, action: Browse) {
         let start = match self.tab {
             Tab::All => self.folder.trim(),
             _ => self.create.parent().trim(),
         };
-        match library::browse_folder(title, start) {
-            Ok(dir) => dir,
-            Err(e) => {
-                self.note = Some(Err(e));
-                None
+        let (choice, title) = match action {
+            Browse::ListModels => (FileChoice::Folder, "Folder with models"),
+            Browse::OpenModel => (FileChoice::Folder, "Open a BeamCraft model folder"),
+            Browse::OpenIfc => (FileChoice::File, "Open an IFC file"),
+        };
+        if let Err(error) = self
+            .picker
+            .start(ctx, action, choice, title, Some(Path::new(start)))
+        {
+            self.note = Some(Err(error.to_string()));
+        }
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((action, result)) = self.picker.poll() else {
+            return;
+        };
+        if matches!(action, Browse::OpenIfc) {
+            match result {
+                Ok(file) => self.open_ifc = file,
+                Err(error) => self.note = Some(Err(error.to_string())),
             }
+            return;
+        }
+        match library::folder_text(result) {
+            Ok(Some(dir)) if matches!(action, Browse::ListModels) => {
+                self.folder = dir;
+                self.list_folder();
+            }
+            Ok(Some(dir)) => self.open_project(dir),
+            Ok(None) => {}
+            Err(error) => self.note = Some(Err(error)),
         }
     }
 
@@ -659,9 +693,10 @@ impl StartPage {
     /// Draws the page and returns the store to open, once one was chosen or created.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
         self.poll();
+        self.poll_picker();
         self.poll_preview(ui.ctx());
         let busy = self.busy();
-        if busy {
+        if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
         if self.logo.is_none() && !self.logo_tried {
@@ -693,7 +728,7 @@ impl StartPage {
     }
 
     pub(crate) fn busy(&self) -> bool {
-        self.job.is_some() || self.create.busy()
+        self.job.is_some() || self.create.busy() || self.picker.pending()
     }
 
     fn poll_preview(&mut self, ctx: &egui::Context) {
@@ -984,9 +1019,8 @@ impl StartPage {
                         }
                         if theme::icon_text_button(ui, Icon::Folder, "Open model...", !busy, 140.0)
                             .clicked()
-                            && let Some(path) = self.browse("Open a BeamCraft model folder")
                         {
-                            self.open_project(path);
+                            self.browse(ui.ctx(), Browse::OpenModel);
                         }
                         // The file picker beside the store picker (issue 614): a received IFC
                         // file opens read-only, the way `beamcraft-ui --source FILE` does.
@@ -999,17 +1033,7 @@ impl StartPage {
                         )
                         .clicked()
                         {
-                            let start = match self.tab {
-                                Tab::All => self.folder.trim(),
-                                _ => self.create.parent().trim(),
-                            };
-                            let start =
-                                (!start.is_empty()).then(|| std::path::PathBuf::from(start));
-                            match crate::dialog::pick_file("Open an IFC file", start.as_deref()) {
-                                Ok(Some(file)) => self.open_ifc = Some(file),
-                                Ok(None) => {}
-                                Err(e) => self.note = Some(Err(e.to_string())),
-                            }
+                            self.browse(ui.ctx(), Browse::OpenIfc);
                         }
                     });
                 });
@@ -1073,10 +1097,8 @@ impl StartPage {
                                 .char_limit(MAX_FIELD),
                         );
                         if theme::button(ui, Kind::Secondary, "Browse…", !busy).clicked()
-                            && let Some(dir) = self.browse("Folder with models")
                         {
-                            self.folder = dir;
-                            self.list_folder();
+                            self.browse(ui.ctx(), Browse::ListModels);
                         }
                         if theme::button(ui, Kind::Secondary, "Refresh", !busy).clicked() {
                             self.list_folder();

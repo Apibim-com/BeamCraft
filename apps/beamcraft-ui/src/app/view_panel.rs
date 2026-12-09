@@ -327,7 +327,7 @@ impl App {
         ))
     }
 
-    fn view_note(&mut self, result: Result<String, String>) {
+    pub(super) fn view_note(&mut self, result: Result<String, String>) {
         self.views.note = Some(result);
     }
 
@@ -2337,48 +2337,31 @@ impl App {
         }
     }
 
-    /// Writes the user's view presets into a new file in a folder the user picks.
-    pub(crate) fn export_user_presets(&mut self) {
-        if self.views.presets.is_empty() {
-            return self.view_note(Err("You have no view presets to export.".into()));
-        }
-        match crate::dialog::pick_folder("Export view presets to…", None) {
-            Ok(Some(dir)) => {
-                match crate::views::export_presets(&dir, &self.views.presets, "view-presets") {
-                    Ok(path) => self.view_note(Ok(format!(
-                        "Exported {} view preset(s) to {}.",
-                        self.views.presets.len(),
-                        path.display()
-                    ))),
-                    Err(e) => self.view_note(Err(e)),
-                }
-            }
-            Ok(None) => {}
+    /// Writes the user's view presets into a new file in the chosen folder.
+    pub(super) fn export_user_presets_to(&mut self, dir: &std::path::Path) {
+        match crate::views::export_presets(dir, &self.views.presets, "view-presets") {
+            Ok(path) => self.view_note(Ok(format!(
+                "Exported {} view preset(s) to {}.",
+                self.views.presets.len(),
+                path.display()
+            ))),
             Err(e) => self.view_note(Err(e.to_string())),
         }
     }
 
-    /// Adds the view presets of a file the user picks to their own, replacing ones of the same
+    /// Adds the view presets of the chosen file to the user's, replacing ones of the same
     /// name, and saves the book.
-    pub(crate) fn import_user_presets(&mut self) {
-        match crate::dialog::pick_file("Import view presets", None) {
-            Ok(Some(path)) => {
-                let before = self.views.presets.clone();
-                let result = crate::views::import_presets(&path, &mut self.views.presets)
-                    .and_then(|count| self.persist_presets().map(|()| count));
-                match result {
-                    Ok(count) => {
-                        self.view_note(Ok(format!("Imported {count} view preset(s).")));
-                    }
-                    Err(e) => {
-                        // A refused import leaves the book as it was, in memory and on disk.
-                        self.views.presets = before;
-                        self.view_note(Err(e));
-                    }
-                }
+    pub(super) fn import_user_presets_from(&mut self, path: &std::path::Path) {
+        let before = self.views.presets.clone();
+        let result = crate::views::import_presets(path, &mut self.views.presets)
+            .and_then(|count| self.persist_presets().map(|()| count));
+        match result {
+            Ok(count) => self.view_note(Ok(format!("Imported {count} view preset(s)."))),
+            Err(e) => {
+                // A refused import leaves the book as it was, in memory and on disk.
+                self.views.presets = before;
+                self.view_note(Err(e));
             }
-            Ok(None) => {}
-            Err(e) => self.view_note(Err(e.to_string())),
         }
     }
 
@@ -3870,10 +3853,14 @@ impl App {
             self.views.preset_rename = Some(old);
         }
         if export_presets_all {
-            self.export_user_presets();
+            if self.views.presets.is_empty() {
+                self.view_note(Err("You have no view presets to export.".into()));
+            } else {
+                self.browse(ui.ctx(), super::Browse::ExportViewPresets);
+            }
         }
         if import_presets_file {
-            self.import_user_presets();
+            self.browse(ui.ctx(), super::Browse::ImportViewPresets);
         }
         if let Some(name) = save_preset {
             if let Some(old) = self.views.preset_rename.take() {

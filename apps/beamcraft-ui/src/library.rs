@@ -18,6 +18,7 @@
 //! `project_facts` reads what the store's head says about the open model's project, for the
 //! menu's read-only Project page; the host runs it on a worker thread.
 
+use crate::dialog::{FileChoice, Picker};
 use crate::start::{
     MAX_FIELD, ProjectView, create_project, format_when, load_recent, now_ms, refusal, remember,
 };
@@ -45,17 +46,16 @@ pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, limit: usize) -> egui:
     )
 }
 
-/// Shows the system's folder dialog titled `title`, starting at `start`: the chosen folder,
-/// `None` when it was cancelled, or the reason it could not be shown or used.
-pub(crate) fn browse_folder(title: &str, start: &str) -> Result<Option<String>, String> {
-    match crate::dialog::pick_folder(title, Some(Path::new(start))) {
-        Ok(Some(dir)) => match dir.to_str() {
-            Some(text) => Ok(Some(text.to_owned())),
-            None => Err("the chosen folder's path is not UTF-8 text".into()),
-        },
-        Ok(None) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+/// Converts a system folder selection to the text used by the model library.
+pub(crate) fn folder_text(result: crate::dialog::Selection) -> Result<Option<String>, String> {
+    result
+        .map_err(|error| error.to_string())?
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "the chosen folder's path is not UTF-8 text".into())
+        })
+        .transpose()
 }
 
 /// What the form needs from its host window.
@@ -102,6 +102,7 @@ pub(crate) struct NewModelForm {
     parent: String,
     note: Option<Result<String, String>>,
     job: Option<(FormKind, Receiver<FormReply>)>,
+    picker: Picker<()>,
     /// The sending end of a job a test installed with `hold_job` or `hold_create`.
     #[cfg(test)]
     sender: Option<std::sync::mpsc::Sender<FormReply>>,
@@ -116,6 +117,7 @@ impl NewModelForm {
             parent: String::new(),
             note: None,
             job: None,
+            picker: Picker::default(),
             #[cfg(test)]
             sender: None,
         }
@@ -133,9 +135,14 @@ impl NewModelForm {
         &self.parent
     }
 
-    /// Whether a suggestion or a create command is running.
+    /// Whether a suggestion, create command, or folder picker is running.
     pub(crate) fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.browsing()
+    }
+
+    /// Whether the system folder dialog is open.
+    pub(crate) fn browsing(&self) -> bool {
+        self.picker.pending()
     }
 
     /// Whether a create command is running; a name suggestion does not count.
@@ -152,7 +159,7 @@ impl NewModelForm {
     /// Asks for the next free model name in the location, unless the name was edited, no
     /// location is set or a job is running.
     pub(crate) fn suggest(&mut self) {
-        if self.job.is_some() || self.name != self.suggested || self.parent.trim().is_empty() {
+        if self.busy() || self.name != self.suggested || self.parent.trim().is_empty() {
             return;
         }
         let parent = self.parent.trim().to_owned();
@@ -219,6 +226,17 @@ impl NewModelForm {
     /// Reads the reply of the running job, if it has arrived: a created project is the event,
     /// a suggestion or a failure only changes the form.
     pub(crate) fn poll(&mut self) -> Option<FormEvent> {
+        if let Some(((), result)) = self.picker.poll() {
+            match folder_text(result) {
+                Ok(Some(dir)) => {
+                    self.parent = dir;
+                    self.note = None;
+                    self.suggest();
+                }
+                Ok(None) => {}
+                Err(error) => self.note = Some(Err(error)),
+            }
+        }
         let (_, rx) = self.job.as_ref()?;
         let reply = match rx.try_recv() {
             Ok(reply) => reply,
@@ -262,7 +280,7 @@ impl NewModelForm {
         outer_busy: bool,
     ) -> Option<FormEvent> {
         let mut event = self.poll();
-        if self.busy() {
+        if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
         let busy = self.busy() || outer_busy;
@@ -287,18 +305,18 @@ impl NewModelForm {
                     .char_limit(MAX_FIELD),
             );
             let changed = response.changed();
-            if response.lost_focus() && !outer_busy {
-                self.suggest();
-            }
             if theme::button(ui, Kind::Secondary, "Browse…", !busy).clicked() {
-                match browse_folder("Where to create the model", self.parent.trim()) {
-                    Ok(Some(dir)) => {
-                        self.parent = dir;
-                        self.suggest();
-                    }
-                    Ok(None) => {}
-                    Err(e) => self.note = Some(Err(e)),
+                if let Err(e) = self.picker.start(
+                    ui.ctx(),
+                    (),
+                    FileChoice::Folder,
+                    "Where to create the model",
+                    Some(Path::new(self.parent.trim())),
+                ) {
+                    self.note = Some(Err(e.to_string()));
                 }
+            } else if response.lost_focus() && !outer_busy {
+                self.suggest();
             }
             changed
         };
@@ -448,6 +466,7 @@ pub(crate) struct ModelPicker {
     recent: Option<Result<Vec<ProjectView>, String>>,
     note: Option<String>,
     job: Option<(PickKind, Receiver<PickReply>)>,
+    picker: Picker<()>,
     /// The sending end of a job a test installed with `hold_open`.
     #[cfg(test)]
     sender: Option<std::sync::mpsc::Sender<PickReply>>,
@@ -460,14 +479,20 @@ impl ModelPicker {
             recent: None,
             note: None,
             job: None,
+            picker: Picker::default(),
             #[cfg(test)]
             sender: None,
         }
     }
 
-    /// Whether the recent list is being read or a model is being remembered.
+    /// Whether a recent-list, open, or folder picker job is running.
     pub(crate) fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.browsing()
+    }
+
+    /// Whether the system folder dialog is open.
+    pub(crate) fn browsing(&self) -> bool {
+        self.picker.pending()
     }
 
     /// Whether a chosen model is being remembered; reading the recent list does not count.
@@ -479,7 +504,7 @@ impl ModelPicker {
     /// so a pending remember is never replaced. Reading the list may rewrite the settings file:
     /// it drops models whose folder has gone.
     pub(crate) fn refresh(&mut self, config_dir: Option<&Path>) {
-        if self.job.is_some() {
+        if self.busy() {
             return;
         }
         let config = config_dir.map(Path::to_path_buf);
@@ -490,7 +515,7 @@ impl ModelPicker {
 
     /// Remembers the model at `path` as opened now; its reply is the event.
     fn open(&mut self, config_dir: Option<&Path>, path: String) {
-        if self.job.is_some() {
+        if self.busy() {
             return;
         }
         let config = config_dir.map(Path::to_path_buf);
@@ -536,7 +561,14 @@ impl ModelPicker {
         outer_busy: bool,
     ) -> Option<PickEvent> {
         let mut event = self.poll();
-        if self.busy() {
+        if let Some(((), result)) = self.picker.poll() {
+            match folder_text(result) {
+                Ok(Some(dir)) => self.open(config_dir, dir),
+                Ok(None) => {}
+                Err(error) => self.note = Some(error),
+            }
+        }
+        if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
         let busy = self.busy() || outer_busy;
@@ -575,17 +607,16 @@ impl ModelPicker {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if theme::icon_text_button(ui, Icon::Folder, "Browse…", !busy, 140.0).clicked() {
-                let start = current
-                    .parent()
-                    .and_then(Path::to_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                match browse_folder("Open a BeamCraft model folder", &start) {
-                    Ok(Some(dir)) => self.open(config_dir, dir),
-                    Ok(None) => {}
-                    Err(e) => self.note = Some(e),
-                }
+            if theme::icon_text_button(ui, Icon::Folder, "Browse…", !busy, 140.0).clicked()
+                && let Err(e) = self.picker.start(
+                    ui.ctx(),
+                    (),
+                    FileChoice::Folder,
+                    "Open a BeamCraft model folder",
+                    current.parent(),
+                )
+            {
+                self.note = Some(e.to_string());
             }
             if theme::button(ui, Kind::Secondary, "Cancel", !busy).clicked() && event.is_none() {
                 event = Some(PickEvent::Cancelled);

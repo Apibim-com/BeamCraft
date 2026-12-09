@@ -42,6 +42,7 @@ enum PropertyOutcome {
 
 use crate::camera::{Camera, View};
 use crate::command::Selected;
+use crate::dialog::{FileChoice, Picker};
 use crate::edit::{Edit, EditKind, Edited, Editor, Epoch, Target, ground_point, ray_through};
 use crate::perf::{Observed, PerfRun, Phase as PerfPhase, RefreshTiming, Request};
 use crate::props::{Properties, RevisionStamp, State};
@@ -130,6 +131,14 @@ pub(crate) struct TwoPoint {
     pub(crate) from: Option<[f64; 3]>,
     endpoint: Option<(String, crate::edit::AxisEnd)>,
     points: Option<point_selection::SelectedPoints>,
+}
+
+#[derive(Clone, Copy)]
+enum Browse {
+    OpenIfc,
+    Reference,
+    ExportViewPresets,
+    ImportViewPresets,
 }
 
 /// The window state.
@@ -294,6 +303,7 @@ pub struct App {
     /// The menu's Export page: the IFC form, kept while the window lives so a typed path
     /// survives leaving the page.
     menu_export: export_panel::Form,
+    picker: Picker<Browse>,
     /// A model the window should switch to, set by the menu's New and Open; Shell reads it
     /// after the frame.
     pub(crate) open_request: Option<PathBuf>,
@@ -1296,6 +1306,7 @@ impl App {
             menu_note: None,
             menu_new: crate::library::NewModelForm::new(),
             menu_models: crate::library::ModelPicker::new(),
+            picker: Picker::default(),
             menu_export: export_panel::Form::new(),
             open_request: None,
             open_source_request: None,
@@ -2245,6 +2256,9 @@ impl App {
         if self.other_command_running() {
             return;
         }
+        if self.grid_edit.is_none() && self.delete_point_selection() {
+            return;
+        }
         if let Some(edit) = &self.grid_edit {
             self.editor.select_id(edit.id.clone());
         }
@@ -2443,7 +2457,19 @@ impl App {
         if !ctx.egui_wants_keyboard_input()
             && !self.menu_open
             && self.publisher.phase() != Phase::Confirming
-            && ctx.input(|input| input.key_pressed(egui::Key::Delete))
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Delete,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            })
         {
             self.delete_selection();
         }
@@ -2621,6 +2647,7 @@ impl App {
     /// publish and edit actions never run at the same time.
     fn other_command_running(&self) -> bool {
         self.other_command_running_pre_colour()
+            || self.picker.pending()
             // The automatic default evaluation is read-only background work (issue 526): it
             // holds no lane, so opening a store never makes the tools refuse.
             || self.colour_job.as_ref().is_some_and(|job| !job.auto)
@@ -2735,6 +2762,9 @@ impl App {
                 self.refresh_status();
             }
             Err(e) => {
+                if e.code == "INVALID_ARGUMENT" && self.has_selected_corner_properties() {
+                    self.reset_selected_corner_properties();
+                }
                 if matches!(
                     e.code.as_str(),
                     "OUTCOME_UNKNOWN" | "BASE_REVISION_MISMATCH"
@@ -4544,10 +4574,67 @@ impl App {
             self.drop_grid_edit();
         }
     }
+
+    fn browse(&mut self, ctx: &egui::Context, action: Browse) {
+        let (choice, title, start) = match action {
+            Browse::OpenIfc => (
+                FileChoice::File,
+                "Open an IFC file",
+                self.source
+                    .ifc_source
+                    .as_deref()
+                    .unwrap_or(&self.source.store)
+                    .parent(),
+            ),
+            Browse::Reference => (
+                FileChoice::File,
+                "Select a USD reference file",
+                self.source.store.parent(),
+            ),
+            Browse::ExportViewPresets => (FileChoice::Folder, "Export view presets to…", None),
+            Browse::ImportViewPresets => (FileChoice::File, "Import view presets", None),
+        };
+        if let Err(error) = self.picker.start(ctx, action, choice, title, start) {
+            self.browse_error(action, error);
+        }
+    }
+
+    fn browse_error(&mut self, action: Browse, error: crate::dialog::DialogError) {
+        match action {
+            Browse::OpenIfc => self.menu_note = Some(Err(error.to_string())),
+            Browse::Reference => self.reference.note = Some(Err(error.to_string())),
+            Browse::ExportViewPresets | Browse::ImportViewPresets => {
+                self.view_note(Err(error.to_string()))
+            }
+        }
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((action, result)) = self.picker.poll() else {
+            return;
+        };
+        match result {
+            Ok(Some(path)) => match action {
+                Browse::OpenIfc => self.open_source_request = Some(path),
+                Browse::Reference => {
+                    self.reference.source_path = path.to_string_lossy().into_owned()
+                }
+                Browse::ExportViewPresets => self.export_user_presets_to(&path),
+                Browse::ImportViewPresets => self.import_user_presets_from(&path),
+            },
+            Ok(None) => {}
+            Err(error) => self.browse_error(action, error),
+        }
+    }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.poll_picker();
+        let picking = self.picker.pending();
+        if picking {
+            ui.disable();
+        }
         if let Some(appearance) = &mut self.appearance {
             appearance.poll(ui.ctx());
         }
@@ -4558,7 +4645,7 @@ impl eframe::App for App {
         if dt > 0.0 {
             self.fps = self.fps * 0.9 + 0.1 / dt;
         }
-        let wants_text = ui.ctx().egui_wants_keyboard_input();
+        let wants_text = picking || ui.ctx().egui_wants_keyboard_input();
         let (fit, reload, zoom_in, zoom_out) = ui.input(|i| {
             (
                 !wants_text && i.key_pressed(egui::Key::F),
@@ -4598,13 +4685,17 @@ impl eframe::App for App {
         self.poll_reload();
         self.poll_part_properties();
         self.poll_colour();
-        self.selection_shortcuts(ui.ctx());
-        self.render_mode_shortcuts(ui.ctx());
-        self.view_shortcuts(ui.ctx());
+        if !picking {
+            self.selection_shortcuts(ui.ctx());
+            self.render_mode_shortcuts(ui.ctx());
+            self.view_shortcuts(ui.ctx());
+        }
         self.poll_view_job();
         self.poll_filter_overlays();
         self.perf_step(ui.ctx(), frame.info().cpu_usage);
-        self.construction_keyboard(ui.ctx());
+        if !picking {
+            self.construction_keyboard(ui.ctx());
+        }
         if self.menu_open {
             // The menu page handles Esc itself (`menu_back`), level by level.
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
@@ -5666,7 +5757,7 @@ pub(crate) mod tests {
                 assert!(labels.iter().any(|label| label == "Find a command"));
                 assert!(!labels.iter().any(|label| label.contains("Ctrl K")
                     || matches!(label.as_str(), "Theme" | "System" | "Light" | "Dark")));
-                assert_eq!(bounds.len(), 34, "20 entity + 14 snap switches: {bounds:?}");
+                assert_eq!(bounds.len(), 35, "20 entity + 15 snap switches: {bounds:?}");
                 assert!(
                     bounds.iter().all(|(rect, clip)| rect.left() >= 0.0
                         && rect.right() <= width
@@ -9674,7 +9765,7 @@ pub(crate) mod tests {
             ]
         };
         let (rects, snap, scopes) = draw(&mut app, vec![]);
-        assert_eq!(rects.len(), 34);
+        assert_eq!(rects.len(), 35);
         assert_eq!(scopes.len(), 2);
         draw(&mut app, click(scopes[1]));
         assert!(app.selection.assembly_select_mode());
@@ -9692,25 +9783,28 @@ pub(crate) mod tests {
         assert!(!app.selection.snapping_enabled);
         draw(&mut app, click(rects[20].center()));
         assert!(!app.selection.snap_on(SnapKind::GridIntersection));
-        draw(&mut app, click(rects[21].center())); // one endpoint type, three source families
+        assert!(app.selection.snap_on(SnapKind::Intersection));
+        draw(&mut app, click(rects[21].center()));
+        assert!(!app.selection.snap_on(SnapKind::Intersection));
+        draw(&mut app, click(rects[22].center())); // one endpoint type, three source families
         for kind in [SnapKind::Vertex, SnapKind::AxisEnd, SnapKind::GridEnd] {
             assert!(!app.selection.snap_on(kind));
         }
-        draw(&mut app, click(rects[21].center()));
+        draw(&mut app, click(rects[22].center()));
         // Toolbar source gates and point kinds retain independent state.
-        draw(&mut app, click(rects[24].center())); // nearest/hourglass
+        draw(&mut app, click(rects[25].center())); // nearest/hourglass
         assert!(!app.selection.snap_nearest);
         assert!(app.selection.snap_grids);
         assert!(!app.selection.snap_kinds().contains(&SnapKind::GridLine));
-        draw(&mut app, click(rects[29].center())); // grid source
+        draw(&mut app, click(rects[30].center())); // grid source
         assert!(!app.selection.snap_grids);
         assert!(!app.selection.snap_nearest);
         // The construction source (T02) waits, disabled: the window does not show
         // construction objects yet, and only what is seen may be snapped to.
-        draw(&mut app, click(rects[30].center()));
+        draw(&mut app, click(rects[31].center()));
         assert!(app.selection.snap_construction);
-        draw(&mut app, click(rects[32].center())); // reference master
-        draw(&mut app, click(rects[33].center())); // physical master
+        draw(&mut app, click(rects[33].center())); // reference master
+        draw(&mut app, click(rects[34].center())); // physical master
         assert!(!app.selection.snap_reference && !app.selection.snap_geometry);
         draw(&mut app, click(snap.unwrap())); // global snap back on
         // Only the waiting construction kinds remain, and no construction object reaches the
@@ -13074,7 +13168,7 @@ mod navigation_tests {
     /// The strips frame the way `workspace_has_dense_entity_and_snap_strips` drives them: the
     /// panels composed directly, since the headless window shows no model chrome of its own.
     /// Returns the square switch buttons the status strips drew, in paint order: the 20
-    /// entity filters first, then the 14 snap switches.
+    /// entity filters first, then the 15 snap switches.
     fn strip_buttons_at_size(
         app: &mut App,
         ctx: &egui::Context,

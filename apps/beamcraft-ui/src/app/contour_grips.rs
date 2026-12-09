@@ -18,13 +18,15 @@
 //! corner editor are dormant outside the Select bench and while a creation tool or a view pick
 //! owns the pointer, so no other picker loses its clicks.
 
+use super::creation_panel::{SnapGesture, paint_snap_marker};
 use super::{App, field, workbench};
 use crate::command;
 use crate::edit::{PlateContour, Ray, ndc_of, ray_through};
 use crate::theme::{BRAND, BRAND_LIGHT, TEAL};
-use beamcraft_commands::edit::ContourEdit;
+use beamcraft_commands::edit::{ContourEdit, corner_with_saved_offsets};
 use beamcraft_commands::worker::{EditContour, edit_contour_at};
 use beamcraft_engine::{ElementId, solid::rotate_vector};
+use beamcraft_engine::{query::pick::SnapKind, work_plane::WorkPlane};
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::limits::COORDINATE_CAP_MM;
 #[cfg(test)]
@@ -39,11 +41,44 @@ use steel::model::command::{CornerStyle, CornerTreatment};
 struct Drag {
     /// The grip the drag began on.
     grip: Grip,
-    /// The drag's in-plane point, plate-local millimetres; for an edge-line drag the delta
-    /// `to - from` is what the release commits.
-    to: [f64; 2],
+    /// The in-plane target. An edge-line drag translates the edge by the change from the grab.
+    target: ContourTarget,
     /// The in-plane point the grab named; an edge-line drag moves by the difference.
     from: [f64; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ContourTarget {
+    local: [f64; 2],
+    snap: Option<SnapKind>,
+    fixed_corner: Option<[f64; 2]>,
+}
+
+impl ContourTarget {
+    fn at(local: [f64; 2], snap: Option<SnapKind>) -> Self {
+        Self {
+            local,
+            snap,
+            fixed_corner: None,
+        }
+    }
+
+    fn paint(
+        self,
+        painter: &egui::Painter,
+        rect: Rect,
+        view: &crate::camera::View,
+        origin: [f64; 3],
+        contour: &PlateContour,
+    ) {
+        let [x, y] = self.fixed_corner.unwrap_or(self.local);
+        if let Some(kind) = self.snap
+            && let Ok(world) = contour_frame(contour).and_then(|plane| plane.to_world([x, y, 0.0]))
+            && let Some(at) = project(&world, origin, view, rect)
+        {
+            paint_snap_marker(painter, at, kind, BRAND_LIGHT);
+        }
+    }
 }
 
 /// A press over a grip that has not yet become a drag: a confirming click commits nothing.
@@ -67,9 +102,72 @@ enum Grip {
     EdgeLine(usize),
 }
 
+impl Grip {
+    fn origin(self, contour: &PlateContour, pressed: Option<[f64; 2]>) -> Option<[f64; 2]> {
+        let i = match self {
+            Self::Vertex(i) => return contour.points.get(i).map(|[x, y, _]| [*x, *y]),
+            Self::Edge(i) | Self::EdgeLine(i) => i,
+        };
+        let [ax, ay, _] = *contour.points.get(i)?;
+        let next = i.checked_add(1)? % contour.points.len();
+        let [bx, by, _] = *contour.points.get(next)?;
+        let [dx, dy] = [bx - ax, by - ay];
+        let t = if matches!(self, Self::EdgeLine(_)) {
+            let [px, py] = pressed?;
+            let length = dx * dx + dy * dy;
+            if length <= 0.0 {
+                return None;
+            }
+            (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        Some([ax + t * dx, ay + t * dy])
+    }
+
+    fn right_angle_targets(
+        self,
+        contour: &PlateContour,
+        cursor: [f64; 2],
+    ) -> Option<[Option<ContourTarget>; 3]> {
+        use beamcraft_engine::coordinate::{perpendicular_from_corner, right_angle_vertex};
+
+        let count = contour.points.len();
+        if count < 3 {
+            return None;
+        }
+        let (previous, after) = match self {
+            Self::Vertex(i) => (
+                i.checked_sub(1).unwrap_or(count - 1),
+                i.checked_add(1)? % count,
+            ),
+            Self::Edge(i) => (i, i.checked_add(1)? % count),
+            Self::EdgeLine(_) => return None,
+        };
+        let point = |index: usize| contour.points.get(index).map(|&[x, y, _]| [x, y]);
+        let a = point(previous)?;
+        let b = point(after)?;
+        let before_a = point(previous.checked_sub(1).unwrap_or(count - 1))?;
+        let after_b = point(after.checked_add(1)? % count)?;
+        let at_corner = |corner, fixed| {
+            perpendicular_from_corner(cursor, corner, fixed).map(|local| ContourTarget {
+                local,
+                snap: Some(SnapKind::Perpendicular),
+                fixed_corner: Some(corner),
+            })
+        };
+        Some([
+            right_angle_vertex(cursor, a, b)
+                .map(|local| ContourTarget::at(local, Some(SnapKind::Perpendicular))),
+            at_corner(a, before_a),
+            at_corner(b, after_b),
+        ])
+    }
+}
+
 fn corner_label(style: CornerStyle) -> &'static str {
     match style {
-        CornerStyle::Sharp => "Sharp",
+        CornerStyle::Sharp => "None (no chamfer)",
         CornerStyle::Chamfer => "Straight cut",
         CornerStyle::Round => "Rounding",
         CornerStyle::Arc => "Arc",
@@ -99,15 +197,16 @@ struct CornerEditor {
 pub(super) struct CornerForm {
     /// The kind the form edits.
     mode: Option<CornerStyle>,
-    /// The chamfer cut along the previous edge, as typed.
-    d1: String,
-    /// The chamfer cut along the next edge, as typed; empty means "same as the first".
-    d2: String,
-    /// The arc radius, as typed.
-    radius: String,
-    /// The upper and lower face offsets, as typed.
-    dz1: String,
-    dz2: String,
+    /// The radius or cut distance along the previous edge, as typed.
+    first_dimension: String,
+    /// The cut distance along the next edge, as typed.
+    next_edge: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CornerInputError {
+    Incomplete,
+    Invalid(String),
 }
 
 /// Opens the corner editor on `vertex` of the plate `element`, prefilled with the treatment
@@ -123,7 +222,7 @@ fn corner_editor(element: &str, contour: &PlateContour, vertex: usize) -> Corner
 impl CornerForm {
     /// `None` means the selection contains different treatments. `Some(None)` means sharp.
     pub(super) fn new(common: Option<Option<CornerTreatment>>) -> Self {
-        let (mode, [a, b], [upper, lower]) = common.flatten().map_or(
+        let (mode, [a, b], _) = common.flatten().map_or(
             (CornerStyle::Sharp, [0.0; 2], [0.0; 2]),
             CornerTreatment::components,
         );
@@ -134,73 +233,79 @@ impl CornerForm {
                 format!("{value:?}")
             }
         };
-        let (d1, d2, radius) = match mode.dimension_count() {
-            1 => (String::new(), String::new(), display(a)),
-            2 => (
-                display(a),
-                if mode == CornerStyle::Chamfer && a == b {
-                    String::new()
-                } else {
-                    display(b)
-                },
-                String::new(),
-            ),
-            _ => (String::new(), String::new(), String::new()),
+        let (first_dimension, next_edge) = match mode.dimension_count() {
+            1 => (display(a), String::new()),
+            2 => (display(a), display(b)),
+            _ => (String::new(), String::new()),
         };
         Self {
             mode: common.map(|_| mode),
-            d1,
-            d2,
-            radius,
-            dz1: display(upper),
-            dz2: display(lower),
+            first_dimension,
+            next_edge,
         }
     }
 
-    /// The treatment the editor's fields name, checked the way the CLI will check them: numbers
-    /// first (`enter a number`), then positive and inside the coordinate cap. `None` is a sharp
-    /// corner, which has nothing to check.
-    pub(super) fn treatment(&self) -> Result<Option<CornerTreatment>, String> {
-        let mode = self
-            .mode
-            .ok_or("Choose a shape for the selected corners.")?;
-        let number = |field: &str, text: &str, signed: bool| -> Result<f64, String> {
-            if signed && text.trim().is_empty() {
-                return Ok(0.0);
+    /// Reuses the first dimension across shapes and prefills an empty next edge from it.
+    fn set_shape(&mut self, mode: Option<CornerStyle>) {
+        if self.mode != mode
+            && mode.is_some_and(|style| style.dimension_count() == 2)
+            && self.next_edge.trim().is_empty()
+        {
+            self.next_edge.clone_from(&self.first_dimension);
+        }
+        self.mode = mode;
+    }
+
+    /// Keeps the dimensions that the saved shape does not use while the same corner stays open.
+    fn retain_hidden_dimensions(&mut self, previous: &Self) {
+        let count = self.mode.map_or(0, CornerStyle::dimension_count);
+        if count == 0 {
+            self.first_dimension.clone_from(&previous.first_dimension);
+        }
+        if count < 2 {
+            self.next_edge.clone_from(&previous.next_edge);
+        }
+    }
+
+    /// Validates the active fields. An incomplete form cannot be applied. `Ok(None)` means a
+    /// sharp corner.
+    pub(super) fn treatment(&self) -> Result<Option<CornerTreatment>, CornerInputError> {
+        use CornerInputError::{Incomplete, Invalid};
+
+        let mode = self.mode.ok_or(Incomplete)?;
+        let number = |field: &str, text: &str| -> Result<f64, CornerInputError> {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(Incomplete);
             }
             let value = text
-                .trim()
                 .parse::<f64>()
-                .map_err(|_| format!("{field} is not a number"))?;
+                .map_err(|_| Invalid(format!("{field} must be a number.")))?;
             if !value.is_finite() {
-                return Err(format!("{field} must be finite"));
+                return Err(Invalid(format!("{field} must be finite.")));
             }
-            if !signed && value <= 0.0 {
-                return Err(format!("{field} must be positive"));
+            if value <= 0.0 {
+                return Err(Invalid(format!("{field} must be positive.")));
             }
-            if value.abs() > COORDINATE_CAP_MM {
-                return Err(format!("{field} exceeds the coordinate cap"));
+            if value > COORDINATE_CAP_MM {
+                return Err(Invalid(format!("{field} exceeds the coordinate cap.")));
             }
             Ok(value)
         };
         let dimensions = match mode.dimension_count() {
             0 => [0.0; 2],
-            1 => [number("Radius", &self.radius, false)?, 0.0],
+            1 => [number("Radius", &self.first_dimension)?, 0.0],
             _ => {
-                let d1 = number("D1", &self.d1, false)?;
-                let d2 = if mode == CornerStyle::Chamfer && self.d2.trim().is_empty() {
-                    d1
+                let previous = number("Previous edge", &self.first_dimension)?;
+                let next = if mode == CornerStyle::Chamfer && self.next_edge.trim().is_empty() {
+                    previous
                 } else {
-                    number("D2", &self.d2, false)?
+                    number("Next edge", &self.next_edge)?
                 };
-                [d1, d2]
+                [previous, next]
             }
         };
-        let offsets = [
-            number("Dz1", &self.dz1, true)?,
-            number("Dz2", &self.dz2, true)?,
-        ];
-        Ok(CornerTreatment::new(mode, dimensions, offsets))
+        Ok(CornerTreatment::new(mode, dimensions, [0.0; 2]))
     }
 
     pub(super) fn draw(&mut self, ui: &mut egui::Ui, title: &str, enabled: bool) {
@@ -212,26 +317,31 @@ impl CornerForm {
                     choices.push((None, "Mixed"));
                 }
                 choices.extend(CornerStyle::ALL.map(|style| (Some(style), corner_label(style))));
-                crate::kit::prop_choice(ui, "corner-shape", "Shape", &mut self.mode, &choices);
+                let mut mode = self.mode;
+                crate::kit::prop_choice(ui, "corner-shape", "Shape", &mut mode, &choices);
+                self.set_shape(mode);
                 let Some(mode) = self.mode else { return };
                 match mode.dimension_count() {
-                    1 => field(ui, "Radius, mm", &mut self.radius),
+                    1 => field(ui, "Radius, mm", &mut self.first_dimension),
                     2 => {
-                        field(ui, "Previous edge, mm", &mut self.d1);
-                        field(ui, "Next edge, mm", &mut self.d2);
+                        field(ui, "Previous edge, mm", &mut self.first_dimension);
+                        let next = egui::TextEdit::singleline(&mut self.next_edge)
+                            .char_limit(crate::tools::MAX_TEXT);
+                        let next = if mode == CornerStyle::Chamfer {
+                            next.hint_text("Same as previous")
+                        } else {
+                            next
+                        };
+                        crate::kit::prop_text_edit(ui, "Next edge, mm", next);
                         if mode == CornerStyle::LineArc {
                             ui.label("The smaller value is the arc radius.");
                         }
                     }
                     _ => {}
                 }
-                field(ui, "Dz1 · upper face, mm", &mut self.dz1);
-                field(ui, "Dz2 · lower face, mm", &mut self.dz2);
             });
         });
-        if self.mode.is_some()
-            && let Err(message) = self.treatment()
-        {
+        if let Err(CornerInputError::Invalid(message)) = self.treatment() {
             ui.colored_label(egui::Color32::RED, message);
         }
     }
@@ -430,29 +540,39 @@ fn grip_ray(view: &crate::camera::View, rect: Rect, origin: [f64; 3], pos: Pos2)
     ray_through(view, ndc, origin)
 }
 
+fn contour_frame(
+    contour: &PlateContour,
+) -> Result<WorkPlane, beamcraft_model::command::CommandError> {
+    let q = contour.orientation_xyzw;
+    WorkPlane::new(
+        contour.translation_mm,
+        rotate_vector([1.0, 0.0, 0.0], q),
+        rotate_vector([0.0, 1.0, 0.0], q),
+    )
+}
+
 /// The contour a drag preview shows: the authored points with the drag's edit applied, the same
 /// arithmetic the CLI edit runs. The corner list stays untouched by the preview: the evaluated
 /// body shows the treatments after the commit's reload.
 fn preview_points(contour: &PlateContour, drag: &Drag) -> PlateContour {
     let mut preview = contour.clone();
     let count = preview.points.len();
+    let [x, y] = drag.target.local;
     match drag.grip {
         Grip::Vertex(i) => {
             if let Some(point) = preview.points.get_mut(i) {
-                point[0] = drag.to[0];
-                point[1] = drag.to[1];
+                point[0] = x;
+                point[1] = y;
             }
         }
         Grip::Edge(i) => {
             let z = preview.points.get(i).map_or(0.0, |p| p[2]);
-            preview
-                .points
-                .insert((i + 1).min(count), [drag.to[0], drag.to[1], z]);
+            preview.points.insert((i + 1).min(count), [x, y, z]);
         }
         // The edge line drag translates both of its end vertices by the pointer's in-plane
         // travel, the same delta `move-plate-edge` commits.
         Grip::EdgeLine(i) => {
-            let delta = [drag.to[0] - drag.from[0], drag.to[1] - drag.from[1]];
+            let delta = [x - drag.from[0], y - drag.from[1]];
             for index in [i, (i + 1) % count] {
                 if let Some(point) = preview.points.get_mut(index) {
                     point[0] += delta[0];
@@ -527,6 +647,9 @@ pub(crate) fn paint(
             }
         }
     }
+    if let Some(drag) = &grips.drag {
+        drag.target.paint(painter, rect, view, origin, contour);
+    }
 }
 
 /// What a grip draws as: the vertex colour and the edge colour, in that order.
@@ -543,34 +666,52 @@ struct ContourWrite {
 impl App {
     fn contour_snap_point(
         &self,
-        ui: &egui::Ui,
         contour: &PlateContour,
         view: &crate::camera::View,
         rect: Rect,
         origin: [f64; 3],
         pos: Pos2,
-    ) -> Option<[f64; 2]> {
+        drag: Option<(Grip, [f64; 2])>,
+    ) -> Option<ContourTarget> {
         let ray = grip_ray(view, rect, origin, pos)?;
         let raw = plane_point(contour, &ray)?;
-        let q = contour.orientation_xyzw;
-        let frame = beamcraft_engine::work_plane::WorkPlane::new(
-            contour.translation_mm,
-            rotate_vector([1.0, 0.0, 0.0], q),
-            rotate_vector([0.0, 1.0, 0.0], q),
-        );
-        let (world, kind) = frame
-            .ok()
-            .and_then(|frame| {
-                self.snap_target(ray, raw, Some(frame), view, rect.height(), false)
-                    .ok()
-            })
+        let Some(frame) = contour_frame(contour).ok() else {
+            return Some(ContourTarget::at(contour.local_point(raw)?, None));
+        };
+        let from = drag.and_then(|(_, [x, y])| frame.to_world([x, y, 0.0]).ok());
+        let (world, snap) = self
+            .snap_target(
+                ray,
+                raw,
+                Some(frame),
+                view,
+                rect.height(),
+                SnapGesture::DragPoint {
+                    from,
+                    exclude: None,
+                },
+            )
             .unwrap_or((raw, None));
-        if let Some(kind) = kind
-            && let Some(at) = project(&world, origin, view, rect)
+        if self.selection.snapping_enabled
+            && self.selection.snap_geometry
+            && self.selection.snap_on(SnapKind::Perpendicular)
+            && snap != Some(SnapKind::Perpendicular)
+            && let Some((grip, _)) = drag
+            && let Some(targets) = grip.right_angle_targets(contour, contour.local_point(raw)?)
+            && let Some((target, _)) = targets
+                .into_iter()
+                .flatten()
+                .filter_map(|target| {
+                    let [x, y] = target.local;
+                    let candidate = frame.to_world([x, y, 0.0]).ok()?;
+                    let distance = project(&candidate, origin, view, rect)?.distance(pos);
+                    (distance <= 10.0).then_some((target, distance))
+                })
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
         {
-            super::creation_panel::paint_snap_marker(&ui.painter_at(rect), at, kind, BRAND_LIGHT);
+            return Some(target);
         }
-        contour.local_point(world)
+        Some(ContourTarget::at(contour.local_point(world)?, snap))
     }
 
     fn corner_target(&self) -> Option<(&CornerEditor, &PlateContour)> {
@@ -606,10 +747,32 @@ impl App {
         self.contour.corner.take().is_some()
     }
 
+    pub(super) fn delete_contour_corner(&mut self) -> bool {
+        if self.contour.corner.is_none() {
+            return false;
+        }
+        if let Some((corner, _)) = self.corner_target()
+            && !self.contour_grips_dormant()
+            && !self.contour.corner_refreshing
+        {
+            self.start_contour_commit(ContourEdit::DeleteVertex {
+                vertex: corner.vertex,
+            });
+        } else {
+            self.props_note = None;
+            self.edit_note = Some(Err("The selected corner changed. Select it again.".into()));
+        }
+        true
+    }
+
     /// Rebuilds the draft from the fresh contour after a local edit.
     pub(super) fn refresh_contour_corner(&mut self) {
         if std::mem::take(&mut self.contour.corner_refreshing) {
-            self.reset_corner_properties();
+            self.contour.corner = self.corner_target().map(|(previous, contour)| {
+                let mut corner = corner_editor(&previous.element, contour, previous.vertex);
+                corner.form.retain_hidden_dimensions(&previous.form);
+                corner
+            });
         }
     }
 
@@ -694,14 +857,24 @@ impl App {
                 self.contour.moving_vertex = false;
                 self.edit_note = Some(Ok("Cancelled.".into()));
             } else if let Some(pos) = pointer.or_else(|| response.hover_pos()) {
-                let to = self.contour_snap_point(ui, &contour, view, rect, origin, pos);
+                let drag = self.contour.corner.as_ref().and_then(|corner| {
+                    let grip = Grip::Vertex(corner.vertex);
+                    Some((grip, grip.origin(&contour, None)?))
+                });
+                let destination = self.contour_snap_point(&contour, view, rect, origin, pos, drag);
+                if let Some(destination) = destination {
+                    destination.paint(&ui.painter_at(rect), rect, view, origin, &contour);
+                }
                 if response.clicked_by(egui::PointerButton::Primary)
                     && let Some(corner) = self.contour.corner.as_ref()
                 {
-                    if let Some(to) = to {
+                    if let Some(destination) = destination {
                         let vertex = corner.vertex;
                         self.contour.moving_vertex = false;
-                        self.start_contour_commit(ContourEdit::MoveVertex { vertex, to });
+                        self.start_contour_commit(ContourEdit::MoveVertex {
+                            vertex,
+                            to: destination.local,
+                        });
                     } else {
                         self.edit_note = Some(Err(
                             "The cursor ray does not intersect the plate plane.".into(),
@@ -719,12 +892,23 @@ impl App {
         if let Some(drag) = self.contour.drag.clone() {
             if esc {
                 self.contour.drag = None;
+                ui.ctx().request_repaint();
                 return true;
             }
+            let target = pointer
+                .and_then(|pos| {
+                    self.contour_snap_point(
+                        &contour,
+                        view,
+                        rect,
+                        origin,
+                        pos,
+                        Some((drag.grip, drag.from)),
+                    )
+                })
+                .unwrap_or(drag.target);
             if response.drag_stopped_by(egui::PointerButton::Primary) {
-                let to = pointer
-                    .and_then(|pos| self.contour_snap_point(ui, &contour, view, rect, origin, pos))
-                    .unwrap_or(drag.to);
+                let to = target.local;
                 let edit = match drag.grip {
                     Grip::Vertex(i) => ContourEdit::MoveVertex { vertex: i, to },
                     Grip::Edge(i) => ContourEdit::InsertVertex { edge: i, at: to },
@@ -735,14 +919,14 @@ impl App {
                 };
                 self.contour.drag = None;
                 self.start_contour_commit(edit);
+                ui.ctx().request_repaint();
                 return true;
             }
-            if response.dragged_by(egui::PointerButton::Primary)
-                && let Some(pos) = pointer
-                && let Some(to) = self.contour_snap_point(ui, &contour, view, rect, origin, pos)
+            if target != drag.target
                 && let Some(live) = self.contour.drag.as_mut()
             {
-                live.to = to;
+                live.target = target;
+                ui.ctx().request_repaint();
             }
             return true;
         }
@@ -760,21 +944,23 @@ impl App {
                 && let Some(pos) = pointer
             {
                 self.contour.pending = None;
-                if let Some(to) = self.contour_snap_point(ui, &contour, view, rect, origin, pos) {
-                    // The edge line moves by the pointer's in-plane travel: the grab's own
-                    // in-plane point is the zero of that delta. A grab that names none (a view
-                    // parallel to the plate) is no drag.
-                    let from = match pending.grip {
-                        Grip::EdgeLine(_) => {
-                            drag_point(&contour, view, rect, origin, pending.at).unwrap_or(to)
-                        }
-                        _ => to,
-                    };
+                let pressed = drag_point(&contour, view, rect, origin, pending.at);
+                if let Some(from) = pending.grip.origin(&contour, pressed)
+                    && let Some(target) = self.contour_snap_point(
+                        &contour,
+                        view,
+                        rect,
+                        origin,
+                        pos,
+                        Some((pending.grip, from)),
+                    )
+                {
                     self.contour.drag = Some(Drag {
                         grip: pending.grip,
-                        to,
+                        target,
                         from,
                     });
+                    ui.ctx().request_repaint();
                     return true;
                 }
                 // The pointer named no in-plane point (a view parallel to the plate): no drag,
@@ -830,16 +1016,19 @@ impl App {
     /// Commits one contour edit in the isolated model worker.
     /// One command is one revision, so a released drag is exactly one undo unit.
     pub(crate) fn start_contour_commit(&mut self, edit: ContourEdit) {
+        if let Some(id) = self.editor.selected().map(|selected| selected.id.clone()) {
+            self.start_contour_commit_for(&id, edit);
+        }
+    }
+
+    pub(super) fn start_contour_commit_for(&mut self, element: &str, edit: ContourEdit) {
         if self.other_command_running() {
             self.edit_note = Some(Err(
                 "another command is running; wait for it to finish.".into()
             ));
             return;
         }
-        let Some(selected) = self.editor.selected() else {
-            return;
-        };
-        let id = match ElementId::parse(&selected.id) {
+        let id = match ElementId::parse(element) {
             Ok(id) => id,
             Err(error) => {
                 self.edit_note = Some(Err(error.to_string()));
@@ -856,6 +1045,12 @@ impl App {
                 .map(|loaded| loaded.snapshot.pin().revision().to_string()),
             edit: edit.clone(),
         };
+        if matches!(
+            edit,
+            ContourEdit::SetCorner { .. } | ContourEdit::DeleteVertex { .. }
+        ) {
+            self.props_note = None;
+        }
         let (tx, rx) = channel();
         self.contour.job = Some(ContourWrite { edit, result: rx });
         let spawned = std::thread::Builder::new()
@@ -892,8 +1087,9 @@ impl App {
 
     pub(super) fn corner_property_edit(&self) -> Option<ContourEdit> {
         let (corner, contour) = self.corner_target()?;
-        let treatment = corner.form.treatment().ok()?;
-        (treatment != contour.corner_of(corner.vertex)).then_some(ContourEdit::SetCorner {
+        let saved = contour.corner_of(corner.vertex);
+        let treatment = corner_with_saved_offsets(corner.form.treatment().ok()?, saved);
+        (treatment != saved).then_some(ContourEdit::SetCorner {
             vertex: corner.vertex,
             treatment,
         })
@@ -925,18 +1121,23 @@ impl App {
             ContourEdit::MoveVertex { .. } => "Moved the contour vertex",
             ContourEdit::InsertVertex { .. } => "Inserted a contour vertex",
             ContourEdit::DeleteVertex { .. } => "Deleted the contour vertex",
-            ContourEdit::SetCorner { .. } | ContourEdit::SetCorners { .. } => {
-                "Set the corner treatment"
-            }
+            ContourEdit::SetCorner { .. }
+            | ContourEdit::SetCorners { .. }
+            | ContourEdit::SetCornerOutlines { .. } => "Set the corner treatment",
             ContourEdit::MoveEdge { .. } => "Moved the contour edge",
         };
         let retain_corner = matches!(
             edit,
             ContourEdit::SetCorner { .. } | ContourEdit::MoveVertex { .. }
         );
+        let deleted_vertex = matches!(edit, ContourEdit::DeleteVertex { .. });
+        let set_corner = matches!(edit, ContourEdit::SetCorner { .. });
         self.contour.job = None;
         match result {
             Ok(()) => {
+                if deleted_vertex {
+                    self.clear_point_selection();
+                }
                 if retain_corner && self.corner_target().is_some() {
                     self.contour.corner_refreshing = true;
                 } else {
@@ -952,6 +1153,9 @@ impl App {
                 self.refresh_status();
             }
             Err(e) => {
+                if e.code == "INVALID_ARGUMENT" && set_corner {
+                    self.reset_corner_properties();
+                }
                 if matches!(
                     e.code.as_str(),
                     "OUTCOME_UNKNOWN" | "BASE_REVISION_MISMATCH"
@@ -997,7 +1201,7 @@ mod tests {
             &contour,
             &Drag {
                 grip: Grip::Vertex(1),
-                to: [40.0, 5.0],
+                target: ContourTarget::at([40.0, 5.0], None),
                 from: [40.0, 5.0],
             },
         );
@@ -1013,7 +1217,7 @@ mod tests {
             &contour,
             &Drag {
                 grip: Grip::EdgeLine(1),
-                to: [120.0, 40.0],
+                target: ContourTarget::at([120.0, 40.0], None),
                 from: [100.0, 0.0],
             },
         );
@@ -1043,7 +1247,7 @@ mod tests {
             &contour,
             &Drag {
                 grip: Grip::Edge(2),
-                to: [50.0, 100.0],
+                target: ContourTarget::at([50.0, 100.0], None),
                 from: [50.0, 100.0],
             },
         );
@@ -1208,19 +1412,207 @@ mod tests {
         .unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0));
         let cursor = project(&[83.0, 64.0, 30.0], origin, &view, rect).unwrap();
-        let ctx = egui::Context::default();
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            assert_eq!(
-                app.contour_snap_point(ui, &contour, &view, rect, origin, cursor),
-                Some([70.0, 40.0])
-            );
-            app.selection.set_snap(SnapKind::GridIntersection, false);
-            let [x, y] = app
-                .contour_snap_point(ui, &contour, &view, rect, origin, cursor)
+        assert_eq!(
+            app.contour_snap_point(&contour, &view, rect, origin, cursor, None),
+            Some(ContourTarget::at(
+                [70.0, 40.0],
+                Some(SnapKind::GridIntersection)
+            ))
+        );
+        app.selection.set_snap(SnapKind::GridIntersection, false);
+        let raw = app
+            .contour_snap_point(&contour, &view, rect, origin, cursor, None)
+            .unwrap();
+        let [x, y] = raw.local;
+        assert_eq!(raw.snap, None);
+        assert!((x - 73.0).abs() < 0.01 && (y - 44.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn all_plate_drags_show_the_perpendicular_marker_and_commit_the_preview() {
+        const RECTANGLE: &str = "0,0;100,0;100,100;0,100";
+        const TRIANGLE: &str = "15,15;100,0;0,100";
+        const RIGHT_TRIANGLE: &str = "0,0;100,0;100,100";
+        for (grip, shape, from, cursor, y, changed) in [
+            (
+                Grip::Vertex(0),
+                RECTANGLE,
+                [0.0, 0.0],
+                [0.6, -38.5],
+                -40.0,
+                &[0][..],
+            ),
+            (
+                Grip::Edge(0),
+                RECTANGLE,
+                [50.0, 0.0],
+                [50.6, -38.5],
+                -40.0,
+                &[1][..],
+            ),
+            (
+                Grip::EdgeLine(0),
+                RECTANGLE,
+                [25.0, 0.0],
+                [25.6, -38.5],
+                -40.0,
+                &[0, 1][..],
+            ),
+            (
+                Grip::Vertex(0),
+                TRIANGLE,
+                [15.0, 15.0],
+                [1.0, 1.0],
+                0.0,
+                &[0][..],
+            ),
+            (
+                Grip::Edge(2),
+                RIGHT_TRIANGLE,
+                [50.0, 50.0],
+                [1.0, 50.0],
+                50.0,
+                &[3][..],
+            ),
+        ] {
+            let mut app = super::super::tests::headless().expect("a graphics adapter is required");
+            let store = app.source.config_dir.as_ref().unwrap().join("plate-drag");
+            std::fs::create_dir(&store).unwrap();
+            let cli = super::super::tests::workspace_cli();
+            let run = |args: &[&str]| {
+                let output = std::process::Command::new(&cli)
+                    .args(args)
+                    .arg("--store")
+                    .arg(&store)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                output.stdout
+            };
+            let id = "019a7bf0-0000-7000-8000-000000000124";
+            run(&[
+                "create-plate",
+                "--contour",
+                shape,
+                "--thickness",
+                "10",
+                "--new-id",
+                id,
+            ]);
+            if shape == RECTANGLE {
+                run(&[
+                    "create-plate",
+                    "--width",
+                    "220",
+                    "--length",
+                    "100",
+                    "--thickness",
+                    "10",
+                    "--translation",
+                    "-50,-140,0",
+                ]);
+            }
+            app.source.store = store.clone();
+            let worker = command::model_worker().unwrap();
+            let load = crate::source::refresh_store(&store, &crate::source::Known::default(), None);
+            super::super::tests::deliver(&mut app, load);
+            let details = command::element_details(&worker, &store, id).unwrap();
+            let contour = details.contour.clone().unwrap();
+            app.editor.select(details.info());
+            app.props.load(id, Ok(details));
+
+            let origin = app.view_origin();
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(600.0));
+            let plane = WorkPlane::parallel("xy", 0.0).unwrap();
+            let view = Camera::aligned_to(plane, origin, 320.0, 500.0)
+                .unwrap()
+                .view(1.0)
                 .unwrap();
-            assert!((x - 73.0).abs() < 0.01 && (y - 44.0).abs() < 0.01);
-        })
-        .drop_without_applying_deltas();
+            let [u, v] = from;
+            let start = project(&[u, v, 0.0], origin, &view, rect).unwrap();
+            let [u, v] = cursor;
+            let destination = project(&[u, v, 0.0], origin, &view, rect).unwrap();
+            let ctx = egui::Context::default();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut frame_time = 0.0;
+            let mut frame = |app: &mut App, events| {
+                frame_time += 0.04;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        time: Some(frame_time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                        app.contour_input(ui, &response, &view);
+                        paint(ui.painter(), rect, &view, origin, &contour, &app.contour);
+                    },
+                );
+                let marked = output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Perpendicular")
+                });
+                output.drop_without_applying_deltas();
+                marked
+            };
+            frame(&mut app, vec![egui::Event::PointerMoved(start)]);
+            frame(&mut app, vec![button(start, true)]);
+            assert!(
+                frame(&mut app, vec![egui::Event::PointerMoved(destination)]),
+                "{grip:?}"
+            );
+            let drag = app.contour.drag.clone().unwrap();
+            assert_eq!(drag.grip, grip);
+            assert_eq!(drag.target.snap, Some(SnapKind::Perpendicular));
+            let preview = preview_points(&contour, &drag).placed_points();
+            let tolerance = if shape == RECTANGLE { 1e-6 } else { 1e-4 };
+            for &i in changed {
+                assert!(
+                    (preview[i][1] - y).abs() < tolerance,
+                    "{grip:?}: {preview:?}"
+                );
+            }
+            if shape == TRIANGLE {
+                assert!(preview[0][0].abs() < tolerance, "{preview:?}");
+                assert_eq!(drag.target.fixed_corner, None);
+            }
+            if shape == RIGHT_TRIANGLE {
+                assert!(preview[3][0].abs() < 1e-6, "{preview:?}");
+                assert_eq!(drag.target.fixed_corner, Some([0.0, 0.0]));
+            }
+            frame(&mut app, vec![button(destination, false)]);
+            app.contour
+                .job
+                .as_ref()
+                .unwrap()
+                .result
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let actual = command::element_details(&worker, &store, id)
+                .unwrap()
+                .contour
+                .unwrap()
+                .placed_points();
+            assert_eq!(actual.len(), preview.len());
+            for (point, expected) in actual.iter().zip(preview) {
+                assert!(
+                    point
+                        .iter()
+                        .zip(expected)
+                        .all(|(a, b)| (a - b).abs() < 1e-6)
+                );
+            }
+        }
     }
 
     #[test]
@@ -1298,6 +1690,7 @@ mod tests {
             "Plate corner 0",
             "Corner treatment",
             "Shape",
+            "None (no chamfer)",
             "Apply",
             "Reset",
         ] {
@@ -1305,7 +1698,9 @@ mod tests {
         }
         assert!(!labels.contains(&"Section and material"));
         panel.drop_without_applying_deltas();
-        app.contour.corner.as_mut().unwrap().form.dz1 = "3".into();
+        let form = &mut app.contour.corner.as_mut().unwrap().form;
+        form.mode = Some(CornerStyle::Chamfer);
+        form.first_dimension = "3".into();
         assert!(matches!(
             app.corner_property_edit(),
             Some(ContourEdit::SetCorner {
@@ -1364,6 +1759,28 @@ mod tests {
             .unwrap();
         let drag_edit = job.edit.clone();
         assert_eq!(drag_edit, edit);
+        app.contour.job = None;
+        let id = app.editor.selected().unwrap().id.clone();
+        app.contour.corner = Some(corner_editor(&id, &contour, 0));
+        let delete_key = |repeat| egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![delete_key(false)]);
+        assert!(app.edit_job.is_none(), "Delete must not target the plate");
+        let job = app.contour.job.as_ref().unwrap();
+        let _ = job
+            .result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(job.edit, ContourEdit::DeleteVertex { vertex: 0 });
+        app.contour.job = None;
+        app.clear_contour_corner();
+        frame(&mut app, vec![delete_key(true)]);
+        assert!(app.contour.job.is_none() && app.edit_job.is_none());
     }
 
     #[test]
@@ -1372,8 +1789,8 @@ mod tests {
         contour.corners = vec![steel::model::command::PlateCorner {
             vertex: 1,
             treatment: CornerTreatment::Chamfer {
-                d1_mm: 100.0,
-                d2_mm: 100.0,
+                d1_mm: 90.0,
+                d2_mm: 90.0,
             },
         }];
         let sharp = corner_editor("plate-a", &contour, 0);
@@ -1382,23 +1799,77 @@ mod tests {
             sharp.element, "plate-a",
             "the editor is bound to the selection"
         );
-        let chamfer = corner_editor("plate-a", &contour, 1);
+        let mut chamfer = corner_editor("plate-a", &contour, 1);
         assert_eq!(chamfer.form.mode, Some(CornerStyle::Chamfer));
-        assert_eq!(chamfer.form.d1, "100.0");
-        assert_eq!(chamfer.form.d2, "", "a symmetric chamfer leaves D2 empty");
+        assert_eq!(chamfer.form.first_dimension, "90.0");
+        assert_eq!(chamfer.form.next_edge, "90.0");
+        assert_eq!(chamfer.form.treatment().unwrap(), contour.corner_of(1));
+        let ctx = egui::Context::default();
+        super::super::inter(&ctx);
+        let panel = ctx.run_ui(egui::RawInput::default(), |ui| {
+            chamfer.form.draw(ui, "Plate corner", true);
+        });
+        let labels: Vec<_> = panel
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.iter().filter(|&&text| text == "90.0").count(), 2);
+        assert!(labels.iter().all(|label| !label.starts_with("Dz")));
+        panel.drop_without_applying_deltas();
         // A vertex the contour does not name is sharp, not an error.
         assert_eq!(contour.corner_of(2), None);
+    }
+
+    #[test]
+    fn changing_shape_reuses_dimensions_and_keeps_the_second_edge_after_apply() {
+        let mut form = CornerForm::new(Some(Some(CornerTreatment::Chamfer {
+            d1_mm: 90.0,
+            d2_mm: 55.0,
+        })));
+        form.set_shape(Some(CornerStyle::Round));
+        assert_eq!(
+            form.treatment().unwrap(),
+            Some(CornerTreatment::Round { radius_mm: 90.0 })
+        );
+        form.first_dimension = "120".into();
+        let mut refreshed = CornerForm::new(Some(form.treatment().unwrap()));
+        refreshed.retain_hidden_dimensions(&form);
+        refreshed.set_shape(Some(CornerStyle::ArcPoint));
+        refreshed.set_shape(Some(CornerStyle::Chamfer));
+        assert_eq!(
+            refreshed.treatment().unwrap(),
+            Some(CornerTreatment::Chamfer {
+                d1_mm: 120.0,
+                d2_mm: 55.0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_radius_prefills_both_edges_when_the_corner_has_no_second_dimension() {
+        let mut form = CornerForm::new(Some(Some(CornerTreatment::Round { radius_mm: 90.0 })));
+        form.set_shape(Some(CornerStyle::Chamfer));
+        assert_eq!(form.first_dimension, "90.0");
+        assert_eq!(form.next_edge, "90.0");
+        assert_eq!(
+            form.treatment().unwrap(),
+            Some(CornerTreatment::Chamfer {
+                d1_mm: 90.0,
+                d2_mm: 90.0,
+            })
+        );
     }
 
     #[test]
     fn apply_maps_the_fields_to_the_treatment_or_refuses() {
         let chamfer = CornerForm {
             mode: Some(CornerStyle::Chamfer),
-            d1: "80".into(),
-            d2: String::new(),
-            radius: String::new(),
-            dz1: String::new(),
-            dz2: String::new(),
+            first_dimension: "80".into(),
+            next_edge: String::new(),
         };
         assert_eq!(
             chamfer.treatment().unwrap(),
@@ -1406,15 +1877,12 @@ mod tests {
                 d1_mm: 80.0,
                 d2_mm: 80.0
             }),
-            "an empty D2 cuts the same distance on both edges"
+            "a straight cut with only the previous edge filled uses that distance on both edges"
         );
         let round = CornerForm {
             mode: Some(CornerStyle::Round),
-            d1: String::new(),
-            d2: String::new(),
-            radius: "25.5".into(),
-            dz1: String::new(),
-            dz2: String::new(),
+            first_dimension: "25.5".into(),
+            next_edge: String::new(),
         };
         assert_eq!(
             round.treatment().unwrap(),
@@ -1422,22 +1890,35 @@ mod tests {
         );
         let sharp = CornerForm {
             mode: Some(CornerStyle::Sharp),
-            d1: String::new(),
-            d2: String::new(),
-            radius: String::new(),
-            dz1: String::new(),
-            dz2: String::new(),
+            first_dimension: String::new(),
+            next_edge: String::new(),
         };
         assert_eq!(sharp.treatment().unwrap(), None);
+        let incomplete = CornerForm {
+            first_dimension: String::new(),
+            next_edge: "90".into(),
+            ..chamfer.clone()
+        };
+        assert_eq!(incomplete.treatment(), Err(CornerInputError::Incomplete));
         let bad_number = CornerForm {
-            d1: "wide".into(),
+            first_dimension: "wide".into(),
             ..chamfer.clone()
         };
-        assert!(bad_number.treatment().unwrap_err().contains("not a number"));
+        assert_eq!(
+            bad_number.treatment(),
+            Err(CornerInputError::Invalid(
+                "Previous edge must be a number.".into()
+            ))
+        );
         let bad_value = CornerForm {
-            d1: "0".into(),
-            ..chamfer.clone()
+            next_edge: "0".into(),
+            ..chamfer
         };
-        assert!(bad_value.treatment().unwrap_err().contains("positive"));
+        assert_eq!(
+            bad_value.treatment(),
+            Err(CornerInputError::Invalid(
+                "Next edge must be positive.".into()
+            ))
+        );
     }
 }

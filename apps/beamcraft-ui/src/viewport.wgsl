@@ -20,27 +20,25 @@ fn project_world(world: vec3f) -> vec4f {
     let d = -dot(v, camera.back.xyz);
     let near = camera.params.z;
     let far = camera.params.w;
-    let persp = far / (far - near) * d - far * near / (far - near);
-    let ortho = (d - near) / (far - near);
-    return vec4f(
+    let screen = vec2f(
         dot(v, camera.right.xyz) / (camera.params.x * camera.params.y),
         dot(v, camera.up.xyz) / camera.params.x,
-        mix(persp, ortho, camera.mode.x),
-        mix(d, 1.0, camera.mode.x),
     );
+    let linear_depth = (d - near) / (far - near);
+    // Interpolating between perspective and orthographic clip depths can round away the
+    // orthographic depth on backends that lower mix to a subtract and add at weight one.
+    if (camera.mode.x == 1.0) {
+        return vec4f(screen, linear_depth, 1.0);
+    }
+    return vec4f(screen, far * linear_depth, d);
 }
 
-struct IntersectionOut { @builtin(position) position: vec4f, @location(0) world: vec3f }
-fn edge_depth(world: vec3f, pixels: f32, max_lift_mm: f32) -> vec4f {
-    var position = project_world(world);
-    // A line pixel can cover either sloping face. Lift its depth test by a screen-sized
-    // distance without shifting the line in XY.
-    let lift = min(max_lift_mm, 2.0 * pixels * camera.params.x * position.w * camera.mode.y);
-    let toward_eye = project_world(world + camera.back.xyz * lift);
-    if (toward_eye.w > 0.0 && toward_eye.z >= 0.0) {
-        position.z = toward_eye.z / toward_eye.w * position.w;
-    }
-    return position;
+struct EdgeOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, sample) world: vec3f,
+    @location(1) @interpolate(flat) face_a: vec3f,
+    @location(2) @interpolate(flat) face_b: vec3f,
+    @location(3) @interpolate(flat) concave: f32,
 }
 // Use a narrow triangle strip for a seam. In a tightly zoomed orthographic view the hardware
 // line rasterizer can give it a different fragment depth from the two faces it borders.
@@ -50,32 +48,24 @@ fn edge_depth(world: vec3f, pixels: f32, max_lift_mm: f32) -> vec4f {
     @location(2) face_a: vec3f,
     @location(3) face_b: vec3f,
     @builtin(vertex_index) vertex: u32,
-) -> IntersectionOut {
-    let middle = (start + end) * 0.5;
-    let to_eye = mix(normalize(camera.eye.xyz - middle), camera.back.xyz, camera.mode.x);
-    // A solid-view seam is visible from outside both bodies. In particular, the lower
-    // rim of a thin plate must stay hidden when the upper rim is drawn with a depth tolerance.
-    if (camera.mode.z == 0.0 && min(dot(face_a, to_eye), dot(face_b, to_eye)) < -1e-5) {
-        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
-    }
+) -> EdgeOut {
+    let clipped = EdgeOut(vec4f(0.0, 0.0, -1.0, 1.0), start, face_a, face_b, 1.0);
     var a = start;
     var b = end;
     let da = -dot(a - camera.eye.xyz, camera.back.xyz) - camera.params.z;
     let db = -dot(b - camera.eye.xyz, camera.back.xyz) - camera.params.z;
     if (da < 0.0 && db < 0.0) {
-        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
+        return clipped;
     }
     if (da < 0.0) { a = mix(a, b, da / (da - db)); }
     if (db < 0.0) { b = mix(b, a, db / (db - da)); }
-    // Bound the depth tolerance in model space so a distant view does not expose a seam
-    // through unrelated geometry. The strip's XY coverage remains just over a pixel.
-    let pa = edge_depth(a, 24.0, 30.0);
-    let pb = edge_depth(b, 24.0, 30.0);
+    let pa = project_world(a);
+    let pb = project_world(b);
     let screen = vec2f(camera.params.y, 1.0);
     let delta = (pb.xy / pb.w - pa.xy / pa.w) * screen;
     let squared = dot(delta, delta);
     if (squared < 1e-16) {
-        return IntersectionOut(vec4f(0.0, 0.0, -1.0, 1.0), start);
+        return clipped;
     }
     let along = delta * inverseSqrt(squared);
     let across = vec2f(-along.y, along.x);
@@ -85,11 +75,18 @@ fn edge_depth(world: vec3f, pixels: f32, max_lift_mm: f32) -> vec4f {
     let pixel = camera.mode.y / screen;
     let offset = (sign * across + select(-along, along, at_end) * 0.5) * 1.4 * pixel;
     position = vec4f(position.xy + offset * position.w, position.zw);
-    return IntersectionOut(position, select(a, b, at_end));
+    return EdgeOut(position, select(a, b, at_end), face_a, face_b, 1.0);
 }
-@vertex fn body_edge(@location(0) p: vec3f, @location(2) t: vec3f, @location(3) q: vec4f) -> IntersectionOut {
+@vertex fn body_edge(
+    @location(0) p: vec3f,
+    @location(2) t: vec3f,
+    @location(3) q: vec4f,
+    @location(7) face_a: vec3f,
+    @location(8) face_b: vec3f,
+    @location(9) concave: f32,
+) -> EdgeOut {
     let world = rotate(p, q) + t;
-    return IntersectionOut(edge_depth(world, 1.0, 30.0), world);
+    return EdgeOut(project_world(world), world, rotate(face_a, q), rotate(face_b, q), concave);
 }
 fn model_edge_visible(world: vec3f) -> bool {
     if (camera.tint.a <= 0.0) { return false; }
@@ -99,13 +96,57 @@ fn model_edge_visible(world: vec3f) -> bool {
     }
     return true;
 }
-@fragment fn intersection_colour(o: IntersectionOut) -> @location(0) vec4f {
-    if (!model_edge_visible(o.world)) { discard; }
-    return vec4f(0.08, 0.12, 0.15, 1.0);
+struct EdgeFragment { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
+
+fn pixel_ray(position: vec4f) -> vec3f {
+    let ndc = vec2f(2.0 * position.x * camera.mode.w - 1.0, 1.0 - 2.0 * position.y * camera.mode.y);
+    let uv = ndc * camera.params.x * vec2f(camera.params.y, 1.0);
+    return uv.x * camera.right.xyz + uv.y * camera.up.xyz;
 }
-@fragment fn body_edge_colour(o: IntersectionOut) -> @location(0) vec4f {
+
+fn edge_fragment(o: EdgeOut, seam: bool, colour: vec4f) -> EdgeFragment {
     if (!model_edge_visible(o.world)) { discard; }
-    return vec4f(0.133, 0.169, 0.196, 1.0);
+    let projected = project_world(o.world);
+    let pixel = pixel_ray(o.position);
+    let direction = -camera.back.xyz + (1.0 - camera.mode.x) * pixel;
+    let incidence = vec2f(dot(o.face_a, direction), dot(o.face_b, direction));
+    if (camera.mode.z == 0.0) {
+        if (seam && max(incidence.x, incidence.y) > 1e-5) { discard; }
+        if (!seam && clip.count == 0u && min(incidence.x, incidence.y) > 1e-5) { discard; }
+    }
+    let relative = o.world - camera.eye.xyz;
+    let on_ray = pixel * projected.w;
+    let lateral = (dot(on_ray, camera.right.xyz) - dot(relative, camera.right.xyz)) * camera.right.xyz
+        + (dot(on_ray, camera.up.xyz) - dot(relative, camera.up.xyz)) * camera.up.xyz;
+    // The stroke covers an area. Compare each sample with the depth of the faces at that
+    // sample. A convex edge encloses material behind both faces. A concave edge or seam
+    // encloses it behind either face. An edge-on face cannot supply a reliable depth.
+    let a = incidence.x < -0.01;
+    let b = incidence.y < -0.01;
+    let da = -dot(o.face_a, lateral) / min(incidence.x, -0.01);
+    let db = -dot(o.face_b, lateral) / min(incidence.y, -0.01);
+    var offset = select(0.0, db, b);
+    if (a) {
+        offset = select(da, select(max(da, db), min(da, db), o.concave > 0.5), b);
+    }
+    // Apply the view-depth delta directly; reprojecting a small world displacement loses
+    // precision when an assembly is far from the scene origin.
+    let near = camera.params.z;
+    let far = camera.params.w;
+    let range = far - near;
+    let base_depth = projected.z / projected.w;
+    var depth = base_depth + offset / range;
+    if (camera.mode.x == 0.0) {
+        let d = projected.w;
+        depth = base_depth + far * near / range * offset / (d * max(near, d + offset));
+    }
+    return EdgeFragment(colour, clamp(depth - 2.4e-7, 0.0, 1.0));
+}
+@fragment fn intersection_colour(o: EdgeOut) -> EdgeFragment {
+    return edge_fragment(o, true, vec4f(0.08, 0.12, 0.15, 1.0));
+}
+@fragment fn body_edge_colour(o: EdgeOut) -> EdgeFragment {
+    return edge_fragment(o, false, vec4f(0.133, 0.169, 0.196, 1.0));
 }
 
 struct GuideOut { @builtin(position) position: vec4f, @location(0) colour: vec4f }

@@ -18,7 +18,9 @@ const MAX_TRIANGLE_WORK: u64 = 2_000_000;
 const PAIR_LIMITS: Limits = Limits {
     max_candidate_pairs: 32_768,
     max_index_nodes: 16_384,
-    max_exact_predicates: 32_768,
+    // A rounded plate meeting a hollow section can have hundreds of coplanar triangles.
+    // Give the exact face-contact check room without increasing the view's pair-work cap.
+    max_exact_predicates: 65_536,
 };
 
 fn bounds(

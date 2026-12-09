@@ -8,7 +8,7 @@ use super::{App, TwoPoint, contour_grips::project, workbench::Bench};
 use crate::edit::{AxisEnd, EditKind, PlateContour};
 use crate::props::{Details, RevisionStamp};
 use beamcraft_commands::{
-    edit::ContourEdit,
+    edit::{ContourEdit, corner_with_saved_offsets},
     worker::{EditContour, Properties, PropertyChange, UpdatePart},
 };
 use beamcraft_engine::solid::rotate_vector;
@@ -53,9 +53,10 @@ struct CornerTarget<'a> {
 
 impl CornerTarget<'_> {
     fn changed(&self, treatment: Option<CornerTreatment>) -> bool {
-        self.indices
-            .iter()
-            .any(|&vertex| self.contour.corner_of(vertex) != treatment)
+        self.indices.iter().any(|&vertex| {
+            let saved = self.contour.corner_of(vertex);
+            saved != corner_with_saved_offsets(treatment, saved)
+        })
     }
 
     fn shared(&self) -> bool {
@@ -189,10 +190,9 @@ impl App {
         self.point_selection.corner_form =
             self.selected_corner_targets().and_then(|(_, targets)| {
                 let mut treatments = targets.iter().flat_map(|target| {
-                    target
-                        .indices
-                        .iter()
-                        .map(|&vertex| target.contour.corner_of(vertex))
+                    target.indices.iter().map(|&vertex| {
+                        corner_with_saved_offsets(target.contour.corner_of(vertex), None)
+                    })
                 });
                 let first = treatments.next()?;
                 let common = treatments
@@ -271,7 +271,7 @@ impl App {
                     id,
                     actor: self.source.actor.clone(),
                     expected_manifest: None,
-                    edit: ContourEdit::SetCorners {
+                    edit: ContourEdit::SetCornerOutlines {
                         vertices: target.indices.iter().copied().collect(),
                         treatment,
                     },
@@ -300,6 +300,38 @@ impl App {
 
     pub(super) fn has_selected_points(&self) -> bool {
         self.point_selection.selected.is_some()
+    }
+
+    pub(super) fn delete_point_selection(&mut self) -> bool {
+        if self.has_selected_points() {
+            let target = self.selected_corner_targets().and_then(|(_, targets)| {
+                let [target] = targets.as_slice() else {
+                    return None;
+                };
+                if target.indices.len() != 1 {
+                    return None;
+                }
+                Some((target.part.id.clone(), *target.indices.first()?))
+            });
+            if let Some((id, vertex)) = target {
+                self.start_contour_commit_for(&id, ContourEdit::DeleteVertex { vertex });
+            } else {
+                self.props_note = None;
+                self.edit_note = Some(Err(
+                    "Select one vertex on a current plate to delete it.".into()
+                ));
+            }
+            return true;
+        }
+        if self.delete_contour_corner() {
+            return true;
+        }
+        if self.editor.axis_point().is_some() {
+            self.props_note = None;
+            self.edit_note = Some(Err("A member endpoint cannot be deleted.".into()));
+            return true;
+        }
+        false
     }
 
     fn point_selection_available(&self) -> bool {
@@ -604,7 +636,7 @@ mod tests {
                 "--thickness",
                 "10",
                 "--corners",
-                "0=chamfer:30;3=round:25",
+                "0=chamfer:30@2,-1;3=round:25",
                 "--store",
             ])
             .arg(&store)
@@ -780,15 +812,66 @@ mod tests {
         );
         let contour = after.contour.unwrap();
         for vertex in expected {
+            let offsets = if vertex == 0 { [2.0, -1.0] } else { [0.0; 2] };
             assert_eq!(
-                contour.corner_of(vertex),
-                Some(CornerTreatment::Round { radius_mm: 50.0 })
+                contour.corner_of(vertex).unwrap().components(),
+                (
+                    steel::model::command::CornerStyle::Round,
+                    [50.0, 0.0],
+                    offsets
+                )
             );
         }
         assert_eq!(
             contour.corner_of(3),
             Some(CornerTreatment::Round { radius_mm: 25.0 })
         );
+
+        let wait_for_selection = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (app.point_selection_details().is_none() || app.select_job.is_some())
+                && std::time::Instant::now() < deadline
+            {
+                app.poll_reload();
+                app.poll_select();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait_for_selection(&mut app);
+        app.point_selection.corner_form = Some(CornerForm::new(Some(None)));
+        app.apply_selected_corner_properties();
+        wait(&mut app);
+        let cleared = inspect();
+        let sharp = cleared.contour.unwrap();
+        assert_eq!(sharp.points, contour.points);
+        assert_eq!(sharp.corners.len(), 1);
+        assert_eq!(sharp.corner_of(3), contour.corner_of(3));
+
+        wait_for_selection(&mut app);
+        app.set_bench(Bench::Delete);
+        assert_eq!(
+            app.bench,
+            Bench::Select,
+            "several selected points cannot delete the part"
+        );
+        app.point_selection.selected = Some(SelectedPoints {
+            revision: cleared.revision,
+            by_part: BTreeMap::from([(id.clone(), BTreeSet::from([3]))]),
+        });
+        app.set_bench(Bench::Delete);
+        assert_eq!(app.bench, Bench::Select);
+        assert!(app.contour.running() && app.edit_job.is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.contour.running() && std::time::Instant::now() < deadline {
+            app.poll_contour();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.has_selected_points());
+        let edited = inspect().contour.unwrap();
+        let mut expected = contour.points;
+        expected.remove(3);
+        assert_eq!(edited.points, expected);
+        assert!(edited.corners.is_empty());
     }
 
     #[test]
