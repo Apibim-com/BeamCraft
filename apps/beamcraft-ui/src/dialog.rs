@@ -3,10 +3,9 @@
 
 //! The operating system's folder dialog and file manager.
 //!
-//! Windows and macOS show their own dialog through `rfd` (no extra runtime). Linux has no
-//! dependency-free system dialog, so the desktop's own dialog program is asked instead: `zenity`
-//! (GNOME and most desktops), then `kdialog` (KDE). Without either the caller says so and the
-//! path is typed. The dialog is modal: the window waits while it is open.
+//! Windows and macOS show their own dialog through `rfd`. Linux asks the configured desktop
+//! portal to choose a file or folder. Where the portal is unavailable, `zenity` and `kdialog`
+//! can supply the dialog. The window waits while the dialog is open.
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +22,7 @@ impl std::fmt::Display for DialogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable => f.write_str(
-                "no file or folder dialog is available here (install zenity or kdialog); type the path instead",
+                "no system file or folder dialog is available here. Enter the path manually.",
             ),
             Self::Failed(why) => write!(f, "the dialog failed ({why})"),
         }
@@ -44,12 +43,12 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Result<Option<PathBuf>,
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        desktop_dialog(title, start, FileChoice::Folder)
+        system_dialog(title, start, FileChoice::Folder)
     }
 }
 
-/// Asks for one file (an IFC file, for the «Open IFC…» entry), starting in `start` when it
-/// exists. `Ok(None)` means the dialog was cancelled.
+/// Asks for one file, starting in `start` when it exists. `Ok(None)` means the dialog was
+/// cancelled.
 pub fn pick_file(title: &str, start: Option<&Path>) -> Result<Option<PathBuf>, DialogError> {
     let start = start.filter(|p| p.is_dir());
     #[cfg(any(windows, target_os = "macos"))]
@@ -62,7 +61,7 @@ pub fn pick_file(title: &str, start: Option<&Path>) -> Result<Option<PathBuf>, D
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        desktop_dialog(title, start, FileChoice::File)
+        system_dialog(title, start, FileChoice::File)
     }
 }
 
@@ -74,6 +73,73 @@ enum FileChoice {
     File,
     /// One existing folder.
     Folder,
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_dialog(
+    title: &str,
+    start: Option<&Path>,
+    choice: FileChoice,
+) -> Result<Option<PathBuf>, DialogError> {
+    #[cfg(target_os = "linux")]
+    match pollster::block_on(portal_dialog(title, start, choice)) {
+        Err(DialogError::Unavailable) => {}
+        result => return result,
+    }
+    desktop_dialog(title, start, choice)
+}
+
+#[cfg(target_os = "linux")]
+async fn portal_dialog(
+    title: &str,
+    start: Option<&Path>,
+    choice: FileChoice,
+) -> Result<Option<PathBuf>, DialogError> {
+    use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
+    use ashpd::{Error, PortalError};
+
+    let start = start.and_then(|path| std::path::absolute(path).ok());
+    let result = SelectedFiles::open_file()
+        .title(title)
+        .directory((choice == FileChoice::Folder).then_some(true))
+        .current_folder::<PathBuf>(start)
+        .map_err(|error| DialogError::Failed(error.to_string()))?
+        .send()
+        .await
+        .and_then(|request| request.response());
+    let files = match result {
+        Ok(files) => files,
+        Err(
+            Error::Response(ResponseError::Cancelled) | Error::Portal(PortalError::Cancelled(_)),
+        ) => {
+            return Ok(None);
+        }
+        Err(Error::PortalNotFound(_) | Error::RequiresVersion(..) | Error::Zbus(_)) => {
+            return Err(DialogError::Unavailable);
+        }
+        Err(error) => return Err(DialogError::Failed(error.to_string())),
+    };
+    let [uri] = files.uris() else {
+        return Err(DialogError::Failed(
+            "the desktop returned no single path".into(),
+        ));
+    };
+    portal_path(uri.as_str())
+        .map(Some)
+        .ok_or_else(|| DialogError::Failed("the desktop returned an invalid local path".into()))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_path(uri: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = uri.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    if !path.starts_with('/') || path.len() > 16_384 || path.contains(['?', '#']) {
+        return None;
+    }
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(path).collect();
+    (!bytes.contains(&0)).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -217,6 +283,25 @@ mod tests {
         );
         assert_eq!(chosen(b"\n"), None);
         assert_eq!(chosen(b""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn decodes_only_local_file_uris_from_the_portal() {
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(
+            portal_path("file:///home/a/M%C3%B3dels%20%23%25"),
+            Some(PathBuf::from("/home/a/Módels #%"))
+        );
+        assert_eq!(
+            portal_path("file://localhost/tmp/file%FF"),
+            Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/file\xff")))
+        );
+        assert_eq!(portal_path("file://example.com/tmp/file"), None);
+        assert_eq!(portal_path("file:///tmp/file?query"), None);
+        assert_eq!(portal_path("file:///tmp/file%00"), None);
+        assert_eq!(portal_path("https://example.com/file.ifc"), None);
     }
 
     #[test]
