@@ -46,7 +46,7 @@ use steel::layer as steel_layer;
 use steel::model::command::UpdateElement;
 
 mod contour;
-pub use contour::{ContourEdit, edit_contour};
+pub use contour::{ContourEdit, corner_with_saved_offsets, edit_contour};
 
 fn contour_base_changed() -> Refusal {
     Refusal::new(

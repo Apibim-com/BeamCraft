@@ -49,6 +49,14 @@ pub enum ContourEdit {
         #[serde(with = "optional_treatment")]
         treatment: Option<CornerTreatment>,
     },
+    /// Updates several corner outlines while retaining the saved offsets of each treated corner.
+    SetCornerOutlines {
+        /// Vertex indices in the authored contour.
+        vertices: Vec<usize>,
+        /// New outline. An absent value clears the corner treatment.
+        #[serde(with = "optional_treatment")]
+        treatment: Option<CornerTreatment>,
+    },
     /// Moves both endpoints of an edge by the same displacement.
     MoveEdge {
         /// Index of the edge's first vertex.
@@ -56,6 +64,16 @@ pub enum ContourEdit {
         /// Displacement in local millimetres.
         delta: [f64; 2],
     },
+}
+
+/// Combines an outline with the offsets of an existing corner treatment.
+pub fn corner_with_saved_offsets(
+    treatment: Option<CornerTreatment>,
+    saved: Option<CornerTreatment>,
+) -> Option<CornerTreatment> {
+    let (style, dimensions, _) = treatment?.components();
+    let offsets = saved.map_or([0.0; 2], |saved| saved.components().2);
+    CornerTreatment::new(style, dimensions, offsets)
 }
 
 mod optional_treatment {
@@ -158,6 +176,10 @@ pub fn edit_contour(
         ContourEdit::SetCorners {
             ref vertices,
             treatment,
+        }
+        | ContourEdit::SetCornerOutlines {
+            ref vertices,
+            treatment,
         } => {
             if vertices.len() > points.len() {
                 return Err(Refusal::new(
@@ -167,6 +189,12 @@ pub fn edit_contour(
             }
             let mut corners = corners.clone();
             for &vertex in vertices {
+                let treatment = if matches!(edit, ContourEdit::SetCornerOutlines { .. }) {
+                    let saved = corners.iter().find(|corner| corner.vertex == vertex);
+                    corner_with_saved_offsets(treatment, saved.map(|corner| corner.treatment))
+                } else {
+                    treatment
+                };
                 (_, corners) = contour_edit::set_corner(points, &corners, vertex, treatment)?;
             }
             Ok((points.clone(), corners))

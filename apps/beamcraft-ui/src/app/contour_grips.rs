@@ -22,7 +22,7 @@ use super::{App, field, workbench};
 use crate::command;
 use crate::edit::{PlateContour, Ray, ndc_of, ray_through};
 use crate::theme::{BRAND, BRAND_LIGHT, TEAL};
-use beamcraft_commands::edit::ContourEdit;
+use beamcraft_commands::edit::{ContourEdit, corner_with_saved_offsets};
 use beamcraft_commands::worker::{EditContour, edit_contour_at};
 use beamcraft_engine::{ElementId, solid::rotate_vector};
 use beamcraft_host::control::Cancellation;
@@ -99,15 +99,18 @@ struct CornerEditor {
 pub(super) struct CornerForm {
     /// The kind the form edits.
     mode: Option<CornerStyle>,
-    /// The chamfer cut along the previous edge, as typed.
-    d1: String,
-    /// The chamfer cut along the next edge, as typed; empty means "same as the first".
-    d2: String,
+    /// The cut distance along the previous edge, as typed.
+    previous_edge: String,
+    /// The cut distance along the next edge, as typed.
+    next_edge: String,
     /// The arc radius, as typed.
     radius: String,
-    /// The upper and lower face offsets, as typed.
-    dz1: String,
-    dz2: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CornerInputError {
+    Incomplete,
+    Invalid(String),
 }
 
 /// Opens the corner editor on `vertex` of the plate `element`, prefilled with the treatment
@@ -123,7 +126,7 @@ fn corner_editor(element: &str, contour: &PlateContour, vertex: usize) -> Corner
 impl CornerForm {
     /// `None` means the selection contains different treatments. `Some(None)` means sharp.
     pub(super) fn new(common: Option<Option<CornerTreatment>>) -> Self {
-        let (mode, [a, b], [upper, lower]) = common.flatten().map_or(
+        let (mode, [a, b], _) = common.flatten().map_or(
             (CornerStyle::Sharp, [0.0; 2], [0.0; 2]),
             CornerTreatment::components,
         );
@@ -134,73 +137,58 @@ impl CornerForm {
                 format!("{value:?}")
             }
         };
-        let (d1, d2, radius) = match mode.dimension_count() {
+        let (previous_edge, next_edge, radius) = match mode.dimension_count() {
             1 => (String::new(), String::new(), display(a)),
-            2 => (
-                display(a),
-                if mode == CornerStyle::Chamfer && a == b {
-                    String::new()
-                } else {
-                    display(b)
-                },
-                String::new(),
-            ),
+            2 => (display(a), display(b), String::new()),
             _ => (String::new(), String::new(), String::new()),
         };
         Self {
             mode: common.map(|_| mode),
-            d1,
-            d2,
+            previous_edge,
+            next_edge,
             radius,
-            dz1: display(upper),
-            dz2: display(lower),
         }
     }
 
-    /// The treatment the editor's fields name, checked the way the CLI will check them: numbers
-    /// first (`enter a number`), then positive and inside the coordinate cap. `None` is a sharp
-    /// corner, which has nothing to check.
-    pub(super) fn treatment(&self) -> Result<Option<CornerTreatment>, String> {
-        let mode = self
-            .mode
-            .ok_or("Choose a shape for the selected corners.")?;
-        let number = |field: &str, text: &str, signed: bool| -> Result<f64, String> {
-            if signed && text.trim().is_empty() {
-                return Ok(0.0);
+    /// Validates the active fields. An incomplete form cannot be applied. `Ok(None)` means a
+    /// sharp corner.
+    pub(super) fn treatment(&self) -> Result<Option<CornerTreatment>, CornerInputError> {
+        use CornerInputError::{Incomplete, Invalid};
+
+        let mode = self.mode.ok_or(Incomplete)?;
+        let number = |field: &str, text: &str| -> Result<f64, CornerInputError> {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(Incomplete);
             }
             let value = text
-                .trim()
                 .parse::<f64>()
-                .map_err(|_| format!("{field} is not a number"))?;
+                .map_err(|_| Invalid(format!("{field} must be a number.")))?;
             if !value.is_finite() {
-                return Err(format!("{field} must be finite"));
+                return Err(Invalid(format!("{field} must be finite.")));
             }
-            if !signed && value <= 0.0 {
-                return Err(format!("{field} must be positive"));
+            if value <= 0.0 {
+                return Err(Invalid(format!("{field} must be positive.")));
             }
-            if value.abs() > COORDINATE_CAP_MM {
-                return Err(format!("{field} exceeds the coordinate cap"));
+            if value > COORDINATE_CAP_MM {
+                return Err(Invalid(format!("{field} exceeds the coordinate cap.")));
             }
             Ok(value)
         };
         let dimensions = match mode.dimension_count() {
             0 => [0.0; 2],
-            1 => [number("Radius", &self.radius, false)?, 0.0],
+            1 => [number("Radius", &self.radius)?, 0.0],
             _ => {
-                let d1 = number("D1", &self.d1, false)?;
-                let d2 = if mode == CornerStyle::Chamfer && self.d2.trim().is_empty() {
-                    d1
+                let previous = number("Previous edge", &self.previous_edge)?;
+                let next = if mode == CornerStyle::Chamfer && self.next_edge.trim().is_empty() {
+                    previous
                 } else {
-                    number("D2", &self.d2, false)?
+                    number("Next edge", &self.next_edge)?
                 };
-                [d1, d2]
+                [previous, next]
             }
         };
-        let offsets = [
-            number("Dz1", &self.dz1, true)?,
-            number("Dz2", &self.dz2, true)?,
-        ];
-        Ok(CornerTreatment::new(mode, dimensions, offsets))
+        Ok(CornerTreatment::new(mode, dimensions, [0.0; 2]))
     }
 
     pub(super) fn draw(&mut self, ui: &mut egui::Ui, title: &str, enabled: bool) {
@@ -217,21 +205,24 @@ impl CornerForm {
                 match mode.dimension_count() {
                     1 => field(ui, "Radius, mm", &mut self.radius),
                     2 => {
-                        field(ui, "Previous edge, mm", &mut self.d1);
-                        field(ui, "Next edge, mm", &mut self.d2);
+                        field(ui, "Previous edge, mm", &mut self.previous_edge);
+                        let next = egui::TextEdit::singleline(&mut self.next_edge)
+                            .char_limit(crate::tools::MAX_TEXT);
+                        let next = if mode == CornerStyle::Chamfer {
+                            next.hint_text("Same as previous")
+                        } else {
+                            next
+                        };
+                        crate::kit::prop_text_edit(ui, "Next edge, mm", next);
                         if mode == CornerStyle::LineArc {
                             ui.label("The smaller value is the arc radius.");
                         }
                     }
                     _ => {}
                 }
-                field(ui, "Dz1 · upper face, mm", &mut self.dz1);
-                field(ui, "Dz2 · lower face, mm", &mut self.dz2);
             });
         });
-        if self.mode.is_some()
-            && let Err(message) = self.treatment()
-        {
+        if let Err(CornerInputError::Invalid(message)) = self.treatment() {
             ui.colored_label(egui::Color32::RED, message);
         }
     }
@@ -892,8 +883,9 @@ impl App {
 
     pub(super) fn corner_property_edit(&self) -> Option<ContourEdit> {
         let (corner, contour) = self.corner_target()?;
-        let treatment = corner.form.treatment().ok()?;
-        (treatment != contour.corner_of(corner.vertex)).then_some(ContourEdit::SetCorner {
+        let saved = contour.corner_of(corner.vertex);
+        let treatment = corner_with_saved_offsets(corner.form.treatment().ok()?, saved);
+        (treatment != saved).then_some(ContourEdit::SetCorner {
             vertex: corner.vertex,
             treatment,
         })
@@ -925,9 +917,9 @@ impl App {
             ContourEdit::MoveVertex { .. } => "Moved the contour vertex",
             ContourEdit::InsertVertex { .. } => "Inserted a contour vertex",
             ContourEdit::DeleteVertex { .. } => "Deleted the contour vertex",
-            ContourEdit::SetCorner { .. } | ContourEdit::SetCorners { .. } => {
-                "Set the corner treatment"
-            }
+            ContourEdit::SetCorner { .. }
+            | ContourEdit::SetCorners { .. }
+            | ContourEdit::SetCornerOutlines { .. } => "Set the corner treatment",
             ContourEdit::MoveEdge { .. } => "Moved the contour edge",
         };
         let retain_corner = matches!(
@@ -1305,7 +1297,9 @@ mod tests {
         }
         assert!(!labels.contains(&"Section and material"));
         panel.drop_without_applying_deltas();
-        app.contour.corner.as_mut().unwrap().form.dz1 = "3".into();
+        let form = &mut app.contour.corner.as_mut().unwrap().form;
+        form.mode = Some(CornerStyle::Chamfer);
+        form.previous_edge = "3".into();
         assert!(matches!(
             app.corner_property_edit(),
             Some(ContourEdit::SetCorner {
@@ -1372,8 +1366,8 @@ mod tests {
         contour.corners = vec![steel::model::command::PlateCorner {
             vertex: 1,
             treatment: CornerTreatment::Chamfer {
-                d1_mm: 100.0,
-                d2_mm: 100.0,
+                d1_mm: 90.0,
+                d2_mm: 90.0,
             },
         }];
         let sharp = corner_editor("plate-a", &contour, 0);
@@ -1382,10 +1376,27 @@ mod tests {
             sharp.element, "plate-a",
             "the editor is bound to the selection"
         );
-        let chamfer = corner_editor("plate-a", &contour, 1);
+        let mut chamfer = corner_editor("plate-a", &contour, 1);
         assert_eq!(chamfer.form.mode, Some(CornerStyle::Chamfer));
-        assert_eq!(chamfer.form.d1, "100.0");
-        assert_eq!(chamfer.form.d2, "", "a symmetric chamfer leaves D2 empty");
+        assert_eq!(chamfer.form.previous_edge, "90.0");
+        assert_eq!(chamfer.form.next_edge, "90.0");
+        assert_eq!(chamfer.form.treatment().unwrap(), contour.corner_of(1));
+        let ctx = egui::Context::default();
+        super::super::inter(&ctx);
+        let panel = ctx.run_ui(egui::RawInput::default(), |ui| {
+            chamfer.form.draw(ui, "Plate corner", true);
+        });
+        let labels: Vec<_> = panel
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.iter().filter(|&&text| text == "90.0").count(), 2);
+        assert!(labels.iter().all(|label| !label.starts_with("Dz")));
+        panel.drop_without_applying_deltas();
         // A vertex the contour does not name is sharp, not an error.
         assert_eq!(contour.corner_of(2), None);
     }
@@ -1394,11 +1405,9 @@ mod tests {
     fn apply_maps_the_fields_to_the_treatment_or_refuses() {
         let chamfer = CornerForm {
             mode: Some(CornerStyle::Chamfer),
-            d1: "80".into(),
-            d2: String::new(),
+            previous_edge: "80".into(),
+            next_edge: String::new(),
             radius: String::new(),
-            dz1: String::new(),
-            dz2: String::new(),
         };
         assert_eq!(
             chamfer.treatment().unwrap(),
@@ -1406,15 +1415,13 @@ mod tests {
                 d1_mm: 80.0,
                 d2_mm: 80.0
             }),
-            "an empty D2 cuts the same distance on both edges"
+            "a straight cut with only the previous edge filled uses that distance on both edges"
         );
         let round = CornerForm {
             mode: Some(CornerStyle::Round),
-            d1: String::new(),
-            d2: String::new(),
+            previous_edge: String::new(),
+            next_edge: String::new(),
             radius: "25.5".into(),
-            dz1: String::new(),
-            dz2: String::new(),
         };
         assert_eq!(
             round.treatment().unwrap(),
@@ -1422,22 +1429,36 @@ mod tests {
         );
         let sharp = CornerForm {
             mode: Some(CornerStyle::Sharp),
-            d1: String::new(),
-            d2: String::new(),
+            previous_edge: String::new(),
+            next_edge: String::new(),
             radius: String::new(),
-            dz1: String::new(),
-            dz2: String::new(),
         };
         assert_eq!(sharp.treatment().unwrap(), None);
+        let incomplete = CornerForm {
+            previous_edge: String::new(),
+            next_edge: "90".into(),
+            ..chamfer.clone()
+        };
+        assert_eq!(incomplete.treatment(), Err(CornerInputError::Incomplete));
         let bad_number = CornerForm {
-            d1: "wide".into(),
+            previous_edge: "wide".into(),
             ..chamfer.clone()
         };
-        assert!(bad_number.treatment().unwrap_err().contains("not a number"));
+        assert_eq!(
+            bad_number.treatment(),
+            Err(CornerInputError::Invalid(
+                "Previous edge must be a number.".into()
+            ))
+        );
         let bad_value = CornerForm {
-            d1: "0".into(),
-            ..chamfer.clone()
+            next_edge: "0".into(),
+            ..chamfer
         };
-        assert!(bad_value.treatment().unwrap_err().contains("positive"));
+        assert_eq!(
+            bad_value.treatment(),
+            Err(CornerInputError::Invalid(
+                "Next edge must be positive.".into()
+            ))
+        );
     }
 }

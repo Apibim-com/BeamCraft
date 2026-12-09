@@ -8,7 +8,7 @@ use super::{App, TwoPoint, contour_grips::project, workbench::Bench};
 use crate::edit::{AxisEnd, EditKind, PlateContour};
 use crate::props::{Details, RevisionStamp};
 use beamcraft_commands::{
-    edit::ContourEdit,
+    edit::{ContourEdit, corner_with_saved_offsets},
     worker::{EditContour, Properties, PropertyChange, UpdatePart},
 };
 use beamcraft_engine::solid::rotate_vector;
@@ -53,9 +53,10 @@ struct CornerTarget<'a> {
 
 impl CornerTarget<'_> {
     fn changed(&self, treatment: Option<CornerTreatment>) -> bool {
-        self.indices
-            .iter()
-            .any(|&vertex| self.contour.corner_of(vertex) != treatment)
+        self.indices.iter().any(|&vertex| {
+            let saved = self.contour.corner_of(vertex);
+            saved != corner_with_saved_offsets(treatment, saved)
+        })
     }
 
     fn shared(&self) -> bool {
@@ -189,10 +190,9 @@ impl App {
         self.point_selection.corner_form =
             self.selected_corner_targets().and_then(|(_, targets)| {
                 let mut treatments = targets.iter().flat_map(|target| {
-                    target
-                        .indices
-                        .iter()
-                        .map(|&vertex| target.contour.corner_of(vertex))
+                    target.indices.iter().map(|&vertex| {
+                        corner_with_saved_offsets(target.contour.corner_of(vertex), None)
+                    })
                 });
                 let first = treatments.next()?;
                 let common = treatments
@@ -271,7 +271,7 @@ impl App {
                     id,
                     actor: self.source.actor.clone(),
                     expected_manifest: None,
-                    edit: ContourEdit::SetCorners {
+                    edit: ContourEdit::SetCornerOutlines {
                         vertices: target.indices.iter().copied().collect(),
                         treatment,
                     },
@@ -604,7 +604,7 @@ mod tests {
                 "--thickness",
                 "10",
                 "--corners",
-                "0=chamfer:30;3=round:25",
+                "0=chamfer:30@2,-1;3=round:25",
                 "--store",
             ])
             .arg(&store)
@@ -780,9 +780,14 @@ mod tests {
         );
         let contour = after.contour.unwrap();
         for vertex in expected {
+            let offsets = if vertex == 0 { [2.0, -1.0] } else { [0.0; 2] };
             assert_eq!(
-                contour.corner_of(vertex),
-                Some(CornerTreatment::Round { radius_mm: 50.0 })
+                contour.corner_of(vertex).unwrap().components(),
+                (
+                    steel::model::command::CornerStyle::Round,
+                    [50.0, 0.0],
+                    offsets
+                )
             );
         }
         assert_eq!(
