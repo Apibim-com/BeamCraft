@@ -5757,7 +5757,7 @@ pub(crate) mod tests {
                 assert!(labels.iter().any(|label| label == "Find a command"));
                 assert!(!labels.iter().any(|label| label.contains("Ctrl K")
                     || matches!(label.as_str(), "Theme" | "System" | "Light" | "Dark")));
-                assert_eq!(bounds.len(), 34, "20 entity + 14 snap switches: {bounds:?}");
+                assert_eq!(bounds.len(), 35, "20 entity + 15 snap switches: {bounds:?}");
                 assert!(
                     bounds.iter().all(|(rect, clip)| rect.left() >= 0.0
                         && rect.right() <= width
@@ -9765,7 +9765,7 @@ pub(crate) mod tests {
             ]
         };
         let (rects, snap, scopes) = draw(&mut app, vec![]);
-        assert_eq!(rects.len(), 34);
+        assert_eq!(rects.len(), 35);
         assert_eq!(scopes.len(), 2);
         draw(&mut app, click(scopes[1]));
         assert!(app.selection.assembly_select_mode());
@@ -9783,25 +9783,28 @@ pub(crate) mod tests {
         assert!(!app.selection.snapping_enabled);
         draw(&mut app, click(rects[20].center()));
         assert!(!app.selection.snap_on(SnapKind::GridIntersection));
-        draw(&mut app, click(rects[21].center())); // one endpoint type, three source families
+        assert!(app.selection.snap_on(SnapKind::Intersection));
+        draw(&mut app, click(rects[21].center()));
+        assert!(!app.selection.snap_on(SnapKind::Intersection));
+        draw(&mut app, click(rects[22].center())); // one endpoint type, three source families
         for kind in [SnapKind::Vertex, SnapKind::AxisEnd, SnapKind::GridEnd] {
             assert!(!app.selection.snap_on(kind));
         }
-        draw(&mut app, click(rects[21].center()));
+        draw(&mut app, click(rects[22].center()));
         // Toolbar source gates and point kinds retain independent state.
-        draw(&mut app, click(rects[24].center())); // nearest/hourglass
+        draw(&mut app, click(rects[25].center())); // nearest/hourglass
         assert!(!app.selection.snap_nearest);
         assert!(app.selection.snap_grids);
         assert!(!app.selection.snap_kinds().contains(&SnapKind::GridLine));
-        draw(&mut app, click(rects[29].center())); // grid source
+        draw(&mut app, click(rects[30].center())); // grid source
         assert!(!app.selection.snap_grids);
         assert!(!app.selection.snap_nearest);
         // The construction source (T02) waits, disabled: the window does not show
         // construction objects yet, and only what is seen may be snapped to.
-        draw(&mut app, click(rects[30].center()));
+        draw(&mut app, click(rects[31].center()));
         assert!(app.selection.snap_construction);
-        draw(&mut app, click(rects[32].center())); // reference master
-        draw(&mut app, click(rects[33].center())); // physical master
+        draw(&mut app, click(rects[33].center())); // reference master
+        draw(&mut app, click(rects[34].center())); // physical master
         assert!(!app.selection.snap_reference && !app.selection.snap_geometry);
         draw(&mut app, click(snap.unwrap())); // global snap back on
         // Only the waiting construction kinds remain, and no construction object reaches the
@@ -13165,7 +13168,7 @@ mod navigation_tests {
     /// The strips frame the way `workspace_has_dense_entity_and_snap_strips` drives them: the
     /// panels composed directly, since the headless window shows no model chrome of its own.
     /// Returns the square switch buttons the status strips drew, in paint order: the 20
-    /// entity filters first, then the 14 snap switches.
+    /// entity filters first, then the 15 snap switches.
     fn strip_buttons_at_size(
         app: &mut App,
         ctx: &egui::Context,
