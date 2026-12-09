@@ -83,7 +83,9 @@ impl Gpu {
     }
 }
 /// Wait for a specific submission, with a finite device timeout.
-pub fn wait(device: &wgpu::Device, index: wgpu::SubmissionIndex) -> Result<(), Error> {
+pub fn wait(device: &wgpu::Device, index: Option<wgpu::SubmissionIndex>) -> Result<(), Error> {
+    let index = index
+        .ok_or_else(|| Error::Graphics("GPU submission did not return a waitable index".into()))?;
     device
         .poll(wgpu::PollType::Wait {
             submission_index: Some(index),
@@ -438,6 +440,7 @@ fn targets(
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let texture = texture_fn(
@@ -1058,7 +1061,7 @@ impl Renderer {
         stats: &Stats,
         mode: RenderMode,
         clip: &crate::cut_plane::ClipGpu,
-    ) -> wgpu::SubmissionIndex {
+    ) -> Option<wgpu::SubmissionIndex> {
         stats.viewport_draws.add(1);
         stats.submits.add(1);
         camera.mode[1] = 1.0 / self.height as f32;
@@ -1156,8 +1159,8 @@ impl Renderer {
     /// Encodes one frame in the selected-only mode: the one mesh `digest` with the single
     /// `instance` ([`INSTANCE_BYTES`] bytes, the element's placement), plus the ghost preview.
     /// The scene's instance buffers hold every element, so the selected element is drawn from
-    /// its mesh buffer alone. Returns `None`, and draws nothing, when that mesh is not on the
-    /// device.
+    /// its mesh buffer alone. Returns a submission index if the mesh was present and the queue
+    /// accepted the frame.
     #[allow(clippy::too_many_arguments)] // one draw of one element needs its scene, camera and instance
     pub fn draw_one(
         &self,
@@ -1223,7 +1226,7 @@ impl Renderer {
             Self::paint_body_edges(&mut pass, mesh, &one, 1);
             self.paint_ghost(&mut pass);
         }
-        Some(queue.submit([encoder.finish()]))
+        queue.submit([encoder.finish()])
     }
     /// Reads RGBA pixels (row padding retained) for headless validation; never used per frame.
     pub fn readback(
