@@ -649,6 +649,11 @@ Owner answers to [issue #129](https://github.com/Apibim-com/BeamCraft/issues/129
 - **Items after the MVP.** Items (I01), and with them reading GLB (I02) and IFC geometry (I03),
   are deferred whole. When they come back, only the geometry of a product becomes an item, no IFC
   model is converted into native elements, and files are untrusted input (`AGENTS.md` §4).
+  The item contract is [I01](../contracts/i01-item-contract-v0.1.md) (owner decisions of 2026-12-11).
+- **We compute only our own quantities.** Mass and volume that BeamCraft does not compute itself
+  (items, foreign references, any other element) are entered by the user as `bim:userMassKg` and
+  `bim:userVolumeMm3`, shown in their own schedule columns and never merged with computed values
+  (2026-12-11). No backward compatibility is kept for contract edits: contracts change in place.
 - **Own palette and shortcuts data.** The class colour palette, render-mode set and shortcut
   map are our own design and user-remappable presets (environment data). The Ctrl+1 to Ctrl+5
   habit is kept as a usability choice; no colour table, label or text of another product is
