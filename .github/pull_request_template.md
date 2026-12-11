@@ -12,9 +12,9 @@ completing a slice does not accept its parent gate. Record delivery evidence in 
 
 ## How you verified it
 
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo test --workspace`
+- [ ] `cargo run --locked -p beamcraft-test-gate -- check --scope full` (or `--scope cli` with a
+      stated reason, only for an independent CLI change), and the report published with
+      `publish --report PATH --pr NUMBER`
 
 New behaviour needs a test. For a bug fix, check that the test fails before your fix.
 
