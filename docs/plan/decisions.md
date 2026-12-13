@@ -4,6 +4,46 @@ Decisions that shape the plan, newest first. Each names its date and, where one 
 document that records it in detail. A later decision overrides an earlier one where they differ.
 Open questions are at the end.
 
+## 2026-12-12
+
+- **IFC4 reference conversion and IFClite licence exception.** The MVP supports IFC4 for
+  read-only IFC reference conversion (E04/X05, [#527](https://github.com/Apibim-com/BeamCraft/issues/527)).
+  The owner approved an `MPL-2.0` exception for the four official IFClite Rust packages at
+  version `33.0.0` listed in [`ATTRIBUTION.md`](../../ATTRIBUTION.md#ifclite-licence-exception).
+  Evaluate the Rust USD exporter for this workflow and validate the conversion and dependency
+  graph before integration. The exception applies to reference conversion.
+  In the first stage, one IFC4 delivery produces one read-only USD reference that the user can
+  model against. The original IFC stays in the user-managed project attachments under U23.
+  The reference keeps a conversion report listing which parts of the model were loaded and
+  which were skipped.
+  The MVP file-size ceilings are 500 MiB (524,288,000 bytes) for the input IFC and 500 MiB
+  for the converted USD reference, measured separately. The conversion, validation and storage
+  paths must support both ceilings with bounded resource use.
+  After attachment, the user refreshes the reference explicitly. Refresh reads the current IFC
+  from the attachment and rebuilds the reference scene and conversion report. The MVP does
+  not persist a digest of the original IFC, per-object source evidence or cross-delivery
+  identity mappings. See the [F12 MVP scope](../contracts/f12-external-reference-workflow-v0.1.md#mvp-ifc4-reference-loading).
+
+- **Configurable drawing fonts in the MVP (D05).** The drawing font setting offers Liberation
+  Sans and Arial in the MVP ([#954](https://github.com/Apibim-com/BeamCraft/issues/954)). Bundle
+  unmodified Liberation Sans 2.1.5 under `OFL-1.1` as the default, with its licence, notices and
+  attribution. Offer Arial through a licensed local installation. Additional families are
+  post-MVP. Set the SVG drawing export limit to 50 MiB per file. The
+  [D05 design note](../design/d05-drawing-sheets.md#mvp-drawing-font-setting) records the
+  export and configuration requirements.
+
+- **Modeling geometry tolerance of 0.1 mm.** Use 0.1 mm for millimetre-valued modeling
+  tolerances ([#769](https://github.com/Apibim-com/BeamCraft/issues/769)). Apply this first
+  to the default chord deviation for curved members, including long arcs. Use the affected
+  geometry contracts to record how the tolerance applies and version the policy when changing
+  runtime behavior. See the [P13 design note](../design/p13-curved-members.md#quantities-and-representation).
+
+- **Section orientation near vertical (F06).** Keep `eps_par = 1e-6` under tolerance policy 3
+  ([#864](https://github.com/Apibim-com/BeamCraft/issues/864)). The default section orientation
+  can jump at the threshold. Set an explicit roll about the member axis when the drawing
+  or model requires a particular section orientation. See the
+  [worked example in F06](../contracts/f06-geometry-contract-v0.1.md#4-tolerance-and-degeneracy-policy).
+
 ## 2026-11-30
 
 - **Restore process isolation for model operations in both native clients.** Issue
