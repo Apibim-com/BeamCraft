@@ -238,6 +238,25 @@ impl GroupSpec {
             _ => BoltSpacing::Spacings(self.spacings_mm.clone()),
         }
     }
+
+    /// Re-derives the committed fastener positions from the stored group, for display and queries.
+    pub fn placed(&self) -> Result<steel::engine::bolt::BoltGroupPlaced, CommandError> {
+        use steel::engine::bolt::{BoltGroupPlaced, StoredPlacement};
+        BoltGroupPlaced::from_stored(&StoredPlacement {
+            point1_mm: self.point1_mm,
+            point2_mm: self.point2_mm,
+            plane_normal_mm: self.plane_normal_mm,
+            rotation_rad: self.rotation_rad,
+            on_plane_mm: self.on_plane_mm,
+            depth_mm: self.depth_mm,
+            offset_start_mm: self.offset_start_mm,
+            spacings_mm: self.spacings_mm.clone(),
+            row_spacings_mm: self.row_spacings_mm.clone(),
+            length_mm: self.length_mm,
+            washer_under_head: self.washer_under_head,
+            washer_under_nut: self.washer_under_nut,
+        })
+    }
 }
 
 /// One A14.3 bolt group of the head.
@@ -415,9 +434,7 @@ pub(crate) fn attach_bolt_scene(
             .spec
             .hole_clearance_mm
             .unwrap_or(spec.hole_clearance_mm);
-        let placed = steel::engine::bolt::BoltGroupPlaced::from_stored(
-            &crate::plate::bolt_placement(view.spec.clone()),
-        )?;
+        let placed = view.spec.placed()?;
         let far = geometry
             .as_ref()
             .map(|(bounds, faces, ..)| {
@@ -929,7 +946,12 @@ fn regenerated_holes(
         }
         next.hole_records.sort_by_key(|r| r.ordinal);
         // The replay is the refusal gate: a hole that does not fit refuses the command.
-        let body = steel::engine::command::evaluate_plate(&next)?;
+        let body = steel::engine::command::evaluate_plate(&next).map_err(|mut error| {
+            if error.code == ErrorCode::InvalidArgument && error.field == "holes_mm" {
+                error.message = "Bolt holes must fit inside the plate and stay clear of other holes. Check bolt spacing, offsets and clearance.";
+            }
+            error
+        })?;
         let quantities =
             body.quantities_for(next.material.as_ref().map(&materials).transpose()?)?;
         let record = PlateRecord {

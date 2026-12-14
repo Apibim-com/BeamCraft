@@ -7865,6 +7865,22 @@ pub(crate) mod tests {
             plate(&store, "019a7bf0-0000-7000-8000-00000071b001", "0"),
             plate(&store, "019a7bf0-0000-7000-8000-00000071b002", "10"),
         );
+        run(
+            &store,
+            &[
+                "create-grid",
+                "--name",
+                "Bolt layout",
+                "--u-expression",
+                "150 250",
+                "--v-expression",
+                "250",
+                "--u-span",
+                "0,500",
+                "--v-span",
+                "0,1000",
+            ],
+        );
         let (hand_a, hand_b) = (
             plate(&hand, "019a7bf0-0000-7000-8000-00000071b101", "0"),
             plate(&hand, "019a7bf0-0000-7000-8000-00000071b102", "10"),
@@ -7983,6 +7999,49 @@ pub(crate) mod tests {
             )
         };
         assert!(pinned.is_ok(), "{:?}", pinned.err());
+        let inspection = beamcraft_commands::view::inspect_store(store.to_str().unwrap()).unwrap();
+        app.grid_scene = crate::grid::GridScene::from_guides(
+            beamcraft_commands::view::guides(&inspection).unwrap(),
+        )
+        .unwrap();
+        app.set_grids_shown(true);
+        app.selection
+            .set(beamcraft_engine::query::pick::SelectionClass::Grids, true);
+        let origin = app.view_origin();
+        let plane = beamcraft_engine::work_plane::WorkPlane::parallel("xy", 0.0).unwrap();
+        let camera = crate::camera::Camera::aligned_to(plane, origin, 2000.0, 2000.0).unwrap();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(720.0));
+        let pane = app.views.active_pane_mut().unwrap();
+        pane.camera = camera;
+        pane.body = rect;
+        let key = pane.key;
+        let view = camera.view(1.0).unwrap();
+        let viewport_ctx = egui::Context::default();
+        let viewport_frame = |app: &mut App, events| {
+            viewport_ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.construction_keyboard(ui.ctx());
+                        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                        app.pane_input(
+                            ui,
+                            &super::work_area::PaneDraw {
+                                key,
+                                response,
+                                view,
+                            },
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+        };
+        let project = |point| crate::grid::project(point, rect, &view, origin).unwrap();
+        viewport_frame(&mut app, vec![]);
         // The picks resolve on the snapshot on screen. The low plate is picked through its side
         // face (the upper plate hides it from above), the high one through its top.
         let ray = |x, y| crate::edit::Ray {
@@ -7995,20 +8054,51 @@ pub(crate) mod tests {
         };
         app.bolt_click(side);
         assert_eq!(app.bolt.parts.first().map(String::as_str), Some(a.as_str()));
-        app.bolt_click(ray(500.0, 250.0));
+        viewport_frame(&mut app, click(project([500.0, 250.0, 0.0])));
         assert_eq!(app.bolt.parts.last().map(String::as_str), Some(b.as_str()));
         assert!(app.finish_bolt_parts());
-        // The two points lie on the active work plane, as a placement click resolves them.
+        // The same grid line is available for snapping during placement and for ordinary
+        // selection after leaving the tool. Click slightly off the first intersection.
+        for kind in beamcraft_engine::query::pick::SnapKind::ALL {
+            app.selection.set_snap(
+                kind,
+                kind == beamcraft_engine::query::pick::SnapKind::GridIntersection,
+            );
+        }
+        app.selection.snap_nearest = false;
+        app.tools.plane = Some(plane);
+        let first = project([150.0, 250.0, 0.0]) + egui::vec2(2.0, 0.0);
+        assert!(
+            app.grid_scene
+                .hit_test(rect, &view, origin, first, None)
+                .is_some()
+        );
+        viewport_frame(&mut app, click(first));
+        assert_eq!(app.bolt.point1, Some([150.0, 250.0, 0.0]));
+        assert!(app.grid_edit.is_none());
+        assert_eq!(app.bench, super::workbench::Bench::Bolt);
+        viewport_frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(project([400.0, 250.0, 0.0]))],
+        );
+        assert_eq!(app.member_cursor, Some([400.0, 250.0, 0.0]));
+        viewport_frame(&mut app, vec![egui::Event::Text("250".into())]);
+        assert_eq!(app.distance_input, "250");
+        viewport_frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.bolt.point2, Some([400.0, 250.0, 0.0]));
+        assert!(app.distance_input.is_empty());
         for kind in beamcraft_engine::query::pick::SnapKind::ALL {
             app.selection.set_snap(kind, false);
         }
-        app.selection.snap_nearest = false;
-        app.tools.plane =
-            Some(beamcraft_engine::work_plane::WorkPlane::parallel("xy", 0.0).unwrap());
-        app.bolt_click(ray(150.0, 250.0));
-        assert_eq!(app.bolt.point1, Some([150.0, 250.0, 0.0]));
-        app.bolt_click(ray(400.0, 250.0));
-        assert_eq!(app.bolt.point2, Some([400.0, 250.0, 0.0]));
         app.bolt.name = "Bolts 1".into();
         app.bolt.library = library.to_string_lossy().into_owned();
         app.bolt.designation = "SYN-BOLT-12x50".into();
@@ -8232,6 +8322,11 @@ pub(crate) mod tests {
         frame(&mut app, click(cancel));
         assert_eq!(app.bench, super::workbench::Bench::Select);
         assert!(app.bolt.parts.is_empty() && app.bolt.point1.is_none() && app.bolt.note.is_none());
+        viewport_frame(&mut app, click(first));
+        assert!(
+            app.grid_edit.is_some(),
+            "ordinary selection can pick the grid"
+        );
         assert_eq!(
             run(&store, &["bolts"])
                 .get("bolt_groups")
@@ -8588,13 +8683,11 @@ pub(crate) mod tests {
             app.poll_bolt();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        app.bolt.repin = true;
-        // The update cleared the picks; reload the group from the refreshed listing so the
-        // form is complete again, then ask for a repin with no library named.
+        // A second edit can use the same form without picking the parts again.
         let listed = app.bolt.groups.first().cloned().unwrap();
         let target = listed.id.to_string();
-        app.bolt.load_group(&listed);
         assert_eq!(app.bolt.edit_target.as_deref(), Some(target.as_str()));
+        assert_eq!(app.bolt.parts, store_parts);
         app.bolt.repin = true;
         // A repin takes the catalogue's entry: with no fastener chosen the form refuses.
         app.bolt.catalogue_job = None;
@@ -8630,6 +8723,112 @@ pub(crate) mod tests {
             Some(1),
             "the update remained one atomic edit"
         );
+
+        // Editing from the selected group's Properties uses the pinned Apply button.
+        let wait_for_model = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while app.bolt.commit_job.is_some()
+                || app.bolt.groups_job.is_some()
+                || app.reload_job.is_some()
+            {
+                assert!(std::time::Instant::now() < deadline, "bolt edit timed out");
+                app.poll_bolt();
+                app.poll_reload();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait_for_model(&mut app);
+        app.set_bench(super::workbench::Bench::Select);
+        app.editor
+            .select_kind(target.clone(), "bolt group", "G1".into());
+        app.props.load(
+            &target,
+            Err(ToolError::local("NOT_FOUND", "no part properties")),
+        );
+        let selected = std::slice::from_ref(&target);
+        let centre_count = |app: &mut App| {
+            let snapshot = &app.loaded.as_ref().unwrap().snapshot;
+            let centres = app.bolt.selected_centres(selected, snapshot);
+            centres.first().map(|(_, points)| points.len())
+        };
+        assert_eq!(centre_count(&mut app), Some(3));
+        frame(&mut app, vec![]);
+        let apply = |app: &mut App| {
+            let labels = frame(app, vec![]);
+            let (_, pos) = labels.iter().find(|(text, _)| text == "Apply").unwrap();
+            frame(app, click(*pos));
+            assert!(
+                app.bolt.commit_job.is_some(),
+                "Apply starts the property edit"
+            );
+        };
+        let before = app.props.head_stamp().cloned().unwrap();
+        // Closely spaced rows cause overlapping holes. Keep the previous revision, show the
+        // reason beside Apply and keep the typed value so it can be corrected.
+        app.bolt.row_spacings = "5".into();
+        apply(&mut app);
+        wait_for_model(&mut app);
+        assert!(
+            frame(&mut app, vec![])
+                .iter()
+                .any(|(text, _)| { text.contains("Bolt holes must fit inside the plate") })
+        );
+        assert_eq!(app.props.head_stamp(), Some(&before));
+        assert_eq!(app.bolt.row_spacings, "5");
+        assert_eq!(centre_count(&mut app), Some(3));
+
+        app.bolt.row_spacings = "70".into();
+        apply(&mut app);
+        wait_for_model(&mut app);
+        assert!(
+            frame(&mut app, vec![])
+                .iter()
+                .any(|(text, _)| text == "Updated bolt group.")
+        );
+        assert_eq!(
+            app.props.head_stamp().unwrap().sequence,
+            before.sequence + 1
+        );
+        assert_eq!(app.bolt.row_spacings, "70");
+        let snapshot = &app.loaded.as_ref().unwrap().snapshot;
+        let centres = app.bolt.selected_centres(selected, snapshot);
+        let (_, points) = centres.first().unwrap();
+        assert_eq!(points.len(), 6);
+        assert!(points.contains(&[170.0, 215.0, 0.0]));
+        assert!(points.contains(&[170.0, 285.0, 0.0]));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0));
+        let origin = app.view_origin();
+        let plane = beamcraft_engine::work_plane::WorkPlane::new(
+            [500.0, 250.0, 0.0],
+            [1., 0., 0.],
+            [0., 1., 0.],
+        )
+        .unwrap();
+        let pane = app.views.active_pane_mut().unwrap();
+        pane.camera = crate::camera::Camera::aligned_to(plane, origin, 1200.0, 1200.0).unwrap();
+        let key = pane.key;
+        let drawn = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                let response = ui.allocate_rect(rect, egui::Sense::click());
+                app.draw_pane(ui, key, rect, response, None).unwrap();
+            },
+        );
+        assert_eq!(
+            drawn
+                .shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(&shape.shape, egui::Shape::Circle(circle) if circle.radius == 4.0)
+                })
+                .count(),
+            6,
+            "the selected group draws one centre marker per fastener"
+        );
+        drawn.drop_without_applying_deltas();
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }

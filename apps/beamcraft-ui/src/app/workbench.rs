@@ -509,7 +509,10 @@ impl App {
             Bench::Colour => {}
             Bench::Weld => {}
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.clear_placement(),
-            Bench::Bolt => self.bolt_load(),
+            Bench::Bolt => {
+                self.tool_note = None;
+                self.bolt_load();
+            }
             Bench::Assembly => self.assembly_load(),
             Bench::Numbering => {
                 if self.numbering.report.is_none() {
@@ -1264,9 +1267,29 @@ impl App {
                             _ => {}
                         });
                 }
-                // A kind with no editable properties (a bolt group) offers no Apply or Reset:
-                // there is nothing to apply (the recheck of issue 562 item 15).
-                if self.bench == Bench::Select
+                let bolt_properties = (self.bench == Bench::Select
+                    && self.selection_ids().len() == 1)
+                    .then(|| self.props.selected())
+                    .flatten()
+                    .filter(|id| {
+                        self.unreadable_kind(id)
+                            .is_some_and(|(kind, _)| kind == "bolt group")
+                    })
+                    .map(str::to_owned);
+                if let Some(id) = bolt_properties {
+                    egui::Panel::bottom("bolt-property-actions")
+                        .min_size(44.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(palette.surface)
+                                .inner_margin(egui::Margin::symmetric(0, 6)),
+                        )
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.set_max_width(ui.available_width());
+                            self.bolt_property_actions(ui, &id);
+                        });
+                } else if self.bench == Bench::Select
                     && self.props.selected().is_some()
                     && self.unsupported_kind_note().is_none()
                 {
@@ -1318,7 +1341,7 @@ impl App {
     pub(crate) fn status_note(&self) -> Option<Result<&str, &str>> {
         let bench_note = match self.bench {
             Bench::View => self.views.note.as_ref(),
-            Bench::Bolt => self.bolt.note.as_ref(),
+            Bench::Bolt => self.tool_note.as_ref().or(self.bolt.note.as_ref()),
             Bench::Weld => self.weld.note.as_ref(),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.note.as_ref(),
             Bench::Assembly => self.assembly.note.as_ref(),

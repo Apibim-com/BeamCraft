@@ -11,9 +11,10 @@ use crate::edit::{Ray, pick_in};
 use crate::tools::{MAX_TEXT, ToolError};
 use beamcraft_commands::bolt::{BoltGroupView, GroupInput, PinnedFastener};
 use beamcraft_commands::worker::{
-    self, BoltEdit, CatalogueFastener, EditBoltGroup, LibraryFastener,
+    self, BoltEdit, CatalogueFastener, ChangedElement, EditBoltGroup, LibraryFastener,
 };
 use beamcraft_engine::ViewSnapshot;
+use beamcraft_engine::view_clipping::ClipPlane;
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::command::Placement as PartPlacement;
 use beamcraft_model::id::ElementId;
@@ -118,6 +119,8 @@ pub(crate) struct Panel {
     pub(crate) groups: Vec<BoltGroupView>,
     pub(super) groups_job: Option<Receiver<Result<GroupListing, ToolError>>>,
     groups_base: Option<crate::props::RevisionStamp>,
+    centres_for: Vec<String>,
+    centres: Vec<(ElementId, Vec<[f64; 3]>)>,
     multiple: Option<MultipleGroups>,
     /// The fetched definition of the form's designation, as the read-only `show-library`
     /// reported it: the digest it pins and the specification the preview draws from.
@@ -133,7 +136,7 @@ pub(crate) struct Panel {
     pub(crate) normal: Option<[f64; 3]>,
     /// Whether the update follows a changed library entry (`--repin`).
     pub(crate) repin: bool,
-    pub(super) commit_job: Option<Receiver<Result<(), ToolError>>>,
+    pub(super) commit_job: Option<Receiver<Result<ChangedElement, ToolError>>>,
     /// `--washer-under-head`, sent explicitly.
     pub(crate) washer_head: bool,
     /// `--washer-under-nut`, sent explicitly.
@@ -189,6 +192,8 @@ impl Default for Panel {
             groups: Vec::new(),
             groups_job: None,
             groups_base: None,
+            centres_for: Vec::new(),
+            centres: Vec::new(),
             multiple: None,
             spec: None,
             spec_for: None,
@@ -602,6 +607,37 @@ impl Panel {
 
     fn busy(&self) -> bool {
         self.commit_job.is_some()
+    }
+
+    fn group(&self, id: &str) -> Option<&BoltGroupView> {
+        let id = ElementId::parse(id).ok()?;
+        self.groups.iter().find(|group| group.id == id)
+    }
+
+    /// The selected groups' committed bearings, pinned to the revision being drawn.
+    pub(super) fn selected_centres(
+        &mut self,
+        ids: &[String],
+        snapshot: &ViewSnapshot,
+    ) -> &[(ElementId, Vec<[f64; 3]>)] {
+        if !self
+            .groups_base
+            .as_ref()
+            .is_some_and(|base| base.manifest_digest == snapshot.pin().revision().to_string())
+        {
+            return &[];
+        }
+        if self.centres_for != ids {
+            self.centres = ids
+                .iter()
+                .filter_map(|id| {
+                    let group = self.group(id)?;
+                    Some((group.id, group.spec.placed().ok()?.bearings_mm))
+                })
+                .collect();
+            self.centres_for = ids.to_vec();
+        }
+        &self.centres
     }
 
     /// Takes a listed catalogue and keeps the form's choice on it: the chosen designation stays
@@ -1132,33 +1168,13 @@ pub(crate) fn paint_bolt_draft(
     origin: [f64; 3],
     draft: &BoltDraft,
 ) {
-    let project = |point: [f64; 3]| {
-        let local = std::array::from_fn(|i| {
-            (point.get(i).copied().unwrap_or(0.0) - origin.get(i).copied().unwrap_or(0.0)) as f32
-        });
-        let [x, y, z] = view.project(local);
-        (x.is_finite()
-            && y.is_finite()
-            && x.abs() < 1e5
-            && y.abs() < 1e5
-            && (0.0..=1.0).contains(&z))
-        .then(|| {
-            egui::pos2(
-                rect.left() + (x + 1.0) * rect.width() / 2.0,
-                rect.top() + (1.0 - y) * rect.height() / 2.0,
-            )
-        })
-    };
+    let project = |point| crate::grid::project(point, rect, view, origin);
     let painter = ui.painter_at(rect);
     let color = crate::theme::Palette::current(ui).link;
     if let (Some(a), Some(b)) = (project(draft.point1), project(draft.point2)) {
         painter.line_segment([a, b], egui::Stroke::new(1.5, color.gamma_multiply(0.6)));
     }
-    for bearing in &draft.bearings_mm {
-        if let Some(pos) = project(*bearing) {
-            painter.circle_filled(pos, 4.0, color);
-        }
-    }
+    paint_bolt_centres(&painter, rect, view, origin, &draft.bearings_mm, &[], color);
     let stroke = egui::Stroke::new(1.5, color);
     for hole in &draft.holes_mm {
         let mut ring = hole.iter().filter_map(|p| project(*p)).collect::<Vec<_>>();
@@ -1172,9 +1188,34 @@ pub(crate) fn paint_bolt_draft(
     }
 }
 
+/// Paints the same centre markers for a bolt draft and for placed fasteners.
+pub(super) fn paint_bolt_centres(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &View,
+    origin: [f64; 3],
+    bearings: &[[f64; 3]],
+    planes: &[ClipPlane],
+    color: egui::Color32,
+) {
+    for &bearing in bearings {
+        if planes.iter().all(|plane| plane.distance(bearing) >= 0.0)
+            && let Some(pos) = crate::grid::project(bearing, rect, view, origin)
+        {
+            painter.circle_filled(pos, 4.0, color);
+        }
+    }
+}
+
 impl App {
-    /// Resolves a placement click on the viewport: the first two clicks pick the main and the
-    /// secondary part (as the Weld bench does), the next two pick the points on the work plane.
+    pub(super) fn bolt_picking_point(&self) -> bool {
+        self.bench == super::workbench::Bench::Bolt
+            && self.bolt.parts_done
+            && self.bolt.point2.is_none()
+    }
+
+    /// Resolves a placement click on the viewport: pick parts until confirmed, then pick the
+    /// points on the work plane.
     /// With an active model view only what the view shows can be picked (V12), as selection does.
     pub(crate) fn bolt_click(&mut self, ray: Ray) {
         if self.other_command_running() || self.bolt.busy() {
@@ -1184,6 +1225,13 @@ impl App {
             return;
         };
         if !self.bolt.parts_done {
+            use beamcraft_engine::query::pick::SelectionClass;
+            let selection = SelectionClass::ALL
+                .into_iter()
+                .filter(|class| *class != SelectionClass::Parts)
+                .fold(self.selection.filter(), |filter, class| {
+                    filter.with(class, false)
+                });
             let view = self.views.active_view().cloned();
             let picked = match view.as_ref() {
                 Some(view) => beamcraft_engine::views::pick_visible(
@@ -1191,12 +1239,12 @@ impl App {
                     view,
                     ray.origin,
                     ray.direction,
-                    self.selection.filter(),
+                    selection,
                     false,
                 )
                 .map(|hit| hit.map(|part| part.element_id.to_string()))
                 .map_err(|e| ToolError::local("PICK_REFUSED", e.to_string())),
-                None => pick_in(&loaded.snapshot, &ray, self.selection.filter()),
+                None => pick_in(&loaded.snapshot, &ray, selection),
             };
             match picked {
                 Ok(Some(id)) => {
@@ -1229,20 +1277,32 @@ impl App {
                 return;
             }
         };
-        let slot = if self.bolt.point1.is_none() {
-            &mut self.bolt.point1
-        } else {
-            &mut self.bolt.point2
-        };
-        if slot
+        if let Err(error) = self.accept_bolt_point(point) {
+            self.bolt.note = Some(Err(error.into()));
+        }
+    }
+
+    /// Applies either a snapped click or a point resolved by the shared construction input.
+    pub(super) fn accept_bolt_point(&mut self, point: [f64; 3]) -> Result<(), &'static str> {
+        if self
+            .bolt
+            .point1
             .as_ref()
             .is_some_and(|picked| picked.iter().zip(point).all(|(a, b)| (a - b).abs() <= 1e-9))
         {
-            self.bolt.note = Some(Err("The points coincide; pick a different spot.".into()));
-            return;
+            return Err("The points coincide; pick a different spot.");
         }
-        *slot = Some(point);
+        if self.bolt.point1.is_none() {
+            self.bolt.point1 = Some(point);
+        } else {
+            self.bolt.point2 = Some(point);
+        }
+        self.ctrl_reference = None;
+        self.distance_input.clear();
+        self.distance_aim = None;
+        self.tool_note = None;
         self.bolt.note = None;
+        Ok(())
     }
 
     /// Seats a new group on its parts, as a detailer expects: the head bears on the outer face
@@ -1496,8 +1556,7 @@ impl App {
                 let result = (|| {
                     let worker = command::model_worker()?;
                     let control = command::control_for(Cancellation::default())?;
-                    worker::edit_bolt_group_at(&worker, request, &control)?;
-                    Ok(())
+                    Ok(worker::edit_bolt_group_at(&worker, request, &control)?)
                 })();
                 let _ = tx.send(result);
             });
@@ -1565,6 +1624,8 @@ impl App {
                     }
                     self.bolt.groups = groups;
                     self.bolt.groups_base = base;
+                    self.bolt.centres_for.clear();
+                    self.bolt.centres.clear();
                 }
                 Some(Err(error)) => self.bolt.note = Some(Err(error.to_string())),
                 None => {}
@@ -1572,17 +1633,19 @@ impl App {
         }
         if let Some(rx) = &self.bolt.catalogue_job {
             let outcome = match rx.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(ToolError::local(
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(ToolError::local(
                     "BACKEND_UNAVAILABLE",
                     "The bolt catalogue listing ended without a result.",
-                )),
+                ))),
             };
-            self.bolt.catalogue_job = None;
-            match outcome {
-                Ok(catalogue) => self.bolt.set_catalogue(catalogue),
-                Err(error) => self.bolt.note = Some(Err(error.to_string())),
+            if let Some(outcome) = outcome {
+                self.bolt.catalogue_job = None;
+                match outcome {
+                    Ok(catalogue) => self.bolt.set_catalogue(catalogue),
+                    Err(error) => self.bolt.note = Some(Err(error.to_string())),
+                }
             }
         }
         let Some(rx) = &self.bolt.commit_job else {
@@ -1598,15 +1661,19 @@ impl App {
         };
         self.bolt.commit_job = None;
         match result {
-            Ok(()) => {
+            Ok(changed) => {
                 let updated = self.bolt.edit_target.is_some();
-                self.bolt.clear_placement();
+                if !updated {
+                    self.bolt.clear_placement();
+                }
+                self.props.observe_head(Some(changed.revision.into()));
                 self.bolt.note = Some(Ok(if updated {
                     "Updated bolt group.".into()
                 } else {
                     "Created bolt group. Pick new parts, or press Esc to finish.".into()
                 }));
                 self.bolt_load();
+                self.keep_camera = true;
                 self.reload();
             }
             Err(error) => {
@@ -1622,12 +1689,9 @@ impl App {
     /// stored values, applied as one `update-bolt-group` edit. A changed standard or diameter
     /// repins the group to that catalogue entry.
     pub(super) fn bolt_group_properties(&mut self, ui: &mut egui::Ui, id: &str) {
-        let listed = ElementId::parse(id)
-            .ok()
-            .and_then(|wanted| self.bolt.groups.iter().find(|g| g.id == wanted).cloned());
         let current = self.props.head_stamp().is_some()
             && self.bolt.groups_base.as_ref() == self.props.head_stamp();
-        let Some(listed) = listed.filter(|_| current) else {
+        if !current {
             if self.bolt.groups_job.is_none() && !self.other_command_running() {
                 self.bolt_load();
             }
@@ -1636,22 +1700,51 @@ impl App {
                 ui.label("Reading the bolt group…");
             });
             return;
-        };
+        }
         let key = (id.to_owned(), self.bolt.groups_base.clone());
         if self.bolt.form_for.as_ref() != Some(&key) || self.bolt.edit_target.as_deref() != Some(id)
         {
+            let Some(listed) = self.bolt.group(id).cloned() else {
+                ui.label("The model did not return editable placement data for this bolt group.");
+                return;
+            };
+            let note = self
+                .bolt
+                .form_for
+                .as_ref()
+                .filter(|(target, _)| target == id)
+                .and_then(|_| self.bolt.note.take());
             self.bolt.load_group(&listed);
-            self.bolt.note = None;
+            self.bolt.note = note;
             self.bolt.form_for = Some(key);
         }
         self.bolt_form(ui, true);
-        ui.add_space(crate::kit::SPACE_S);
+    }
+
+    /// Keeps Apply and the last outcome visible while the group's fields scroll.
+    pub(super) fn bolt_property_actions(&mut self, ui: &mut egui::Ui, id: &str) {
+        let editing = self.bolt.edit_target.as_deref() == Some(id);
+        let ready = editing
+            && self.props.head_stamp().is_some()
+            && self.bolt.groups_base.as_ref() == self.props.head_stamp()
+            && self.bolt.form_for.as_ref().is_some_and(|(target, base)| {
+                target == id && base.as_ref() == self.props.head_stamp()
+            });
         let busy = self.bolt.busy() || self.other_command_running();
-        if crate::theme::button(ui, crate::theme::Kind::Primary, "Apply", !busy).clicked() {
+        if crate::theme::button(ui, crate::theme::Kind::Primary, "Apply", ready && !busy).clicked()
+        {
             self.start_bolt_commit();
         }
-        if let Some(Err(message)) = &self.bolt.note {
-            ui.colored_label(super::RED, message);
+        if editing {
+            match &self.bolt.note {
+                Some(Err(message)) => {
+                    ui.colored_label(super::RED, message);
+                }
+                Some(Ok(message)) => {
+                    ui.label(message);
+                }
+                None => {}
+            }
         }
     }
 
@@ -1939,7 +2032,7 @@ impl App {
                                 "Click more secondary parts, or middle-click to go on to the points."
                             }
                             (_, _, false, _) => "Click the first point on the work plane.",
-                            (_, _, true, false) => "Click the second point: the row runs towards it.",
+                            (_, _, true, false) => "Pick the second point, or aim, type a length and press Enter.",
                             _ => "Parts and points are picked.",
                         },
                     )
@@ -1958,6 +2051,10 @@ impl App {
                     .clicked()
                 {
                     self.bolt.clear_placement();
+                    self.ctrl_reference = None;
+                    self.distance_input.clear();
+                    self.distance_aim = None;
+                    self.tool_note = None;
                 }
             });
         });
