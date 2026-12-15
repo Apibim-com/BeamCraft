@@ -342,7 +342,7 @@ impl Footprint {
     pub fn for_bolt_group(
         id: ElementId,
         parts: &[ElementId],
-        fastener: ContentDigest,
+        fastener: Option<ContentDigest>,
     ) -> Result<Self, CommandError> {
         let mut footprint = Self::for_create_with(id, None, None)?;
         for part in parts {
@@ -351,12 +351,15 @@ impl Footprint {
                 group: Group::Lifecycle,
             });
         }
-        let definition = Entry {
-            target: Target::Definition(fastener),
-            group: Group::Relationship,
-        };
-        footprint.reads.insert(definition);
-        footprint.writes.insert(definition);
+        // A hole group pins no fastener definition.
+        if let Some(fastener) = fastener {
+            let definition = Entry {
+                target: Target::Definition(fastener),
+                group: Group::Relationship,
+            };
+            footprint.reads.insert(definition);
+            footprint.writes.insert(definition);
+        }
         footprint.check_bound()?;
         Ok(footprint)
     }
@@ -369,7 +372,7 @@ impl Footprint {
     pub fn for_bolt_group_edit(
         id: ElementId,
         parts: &[ElementId],
-        fastener: ContentDigest,
+        fastener: Option<ContentDigest>,
         renamed: bool,
     ) -> Result<Self, CommandError> {
         let entry = |group| Entry {
@@ -387,16 +390,16 @@ impl Footprint {
                 group: Group::Lifecycle,
             });
         }
-        let definition = Entry {
-            target: Target::Definition(fastener),
-            group: Group::Relationship,
-        };
-        reads.insert(definition);
-        let mut writes = BTreeSet::from([
-            entry(Group::ShapeInputs),
-            entry(Group::Relationship),
-            definition,
-        ]);
+        let mut writes = BTreeSet::from([entry(Group::ShapeInputs), entry(Group::Relationship)]);
+        // A hole group pins no fastener definition.
+        if let Some(fastener) = fastener {
+            let definition = Entry {
+                target: Target::Definition(fastener),
+                group: Group::Relationship,
+            };
+            reads.insert(definition);
+            writes.insert(definition);
+        }
         if renamed {
             writes.insert(entry(Group::Label));
         }

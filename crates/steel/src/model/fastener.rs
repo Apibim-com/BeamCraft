@@ -71,13 +71,67 @@ impl HeadKind {
 /// it (A14.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HoleMode {
-    /// A round through hole is cut in every part the shank crosses.
+    /// A through hole is cut in every part the shank crosses.
     Generate,
     /// No hole is cut and no part is changed.
     None,
-    /// A round through hole is cut in every part the shank crosses, and no fastener hardware is
-    /// placed. Group-only: a standard fastener definition carries `generate` or `none`.
+    /// A hole group: a through hole is cut in every part the axis crosses, and the group names
+    /// no fastener and places no hardware. Group-only: a fastener definition carries `generate`
+    /// or `none`.
     Only,
+}
+
+/// The direction a slotted hole is elongated in, in the group's own frame (bolt amendment
+/// section 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotAxis {
+    /// Along the row: the group's `x`, from `point1` towards `point2`.
+    X,
+    /// Across the row: the group's rotated plane axis `y`.
+    Y,
+}
+
+impl SlotAxis {
+    /// Every axis, in token order.
+    pub const ALL: [Self; 2] = [Self::X, Self::Y];
+
+    /// Stable schema token.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+        }
+    }
+
+    /// The axis with this token, or `None`.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.token() == token)
+    }
+}
+
+/// The shape of the holes a group cuts (bolt amendment section 5). The width of either shape is
+/// the group's hole diameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HoleType {
+    /// A round hole of the hole diameter.
+    Round,
+    /// A slotted hole: two half circles of the hole diameter joined by straight sides.
+    Slotted {
+        /// The overall slot length in millimetres, end to end, longer than the hole diameter.
+        length_mm: f64,
+        /// The direction of the elongation.
+        axis: SlotAxis,
+    },
+}
+
+impl HoleType {
+    /// Stable schema token: `round` or `slotted`.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Round => "round",
+            Self::Slotted { .. } => "slotted",
+        }
+    }
 }
 
 impl HoleMode {

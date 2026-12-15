@@ -1240,7 +1240,7 @@ pub(crate) fn decode(
             // its bolts from the picture.
             Some("connection")
                 if property(prim, "steel:connection:type").and_then(text) == Some("bolt_group")
-                    && property(prim, "steel:bolt:fastener").is_some() =>
+                    && property(prim, "steel:bolt:point1Mm").is_some() =>
             {
                 other += 1;
                 bolt_views.push(crate::bolt::bolt_group_of(prim, id, &ids)?);

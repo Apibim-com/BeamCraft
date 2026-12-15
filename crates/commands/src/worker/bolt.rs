@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use session::Refusal;
 use std::path::{Path, PathBuf};
 use steel::model::command::{CreateBoltGroup, UpdateBoltGroup};
+use steel::model::fastener::HoleMode;
 
 // Preserve the limits of the native fastener and group selectors.
 const LIST_LIMIT: usize = 200;
@@ -50,8 +51,9 @@ pub struct CatalogueFastener {
 /// Whether to place a group or edit a placed group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoltEdit {
-    /// Place a group with a definition from the named library.
-    Create(LibraryFastener),
+    /// Place a group with a definition from the named library, or a hole group (`None`), which
+    /// names no fastener and cuts holes of its own diameter.
+    Create(Option<LibraryFastener>),
     /// Edit a placed group, optionally replacing its pinned definition.
     Update {
         /// Placed group identity.
@@ -263,8 +265,13 @@ pub(super) fn commit(mut request: EditBoltGroup) -> Result<(Reply, Vec<u8>), Ref
     request.input.plane_normal_mm = normalize_group_plane(request.input.plane_normal_mm)?;
     let (id, change) = match request.edit {
         BoltEdit::Create(query) => {
-            let definition = library_definition(&query, Some(&request.store))?;
-            let fastener = PinnedFastener::from_record(&definition)?;
+            let definition = query
+                .map(|query| library_definition(&query, Some(&request.store)))
+                .transpose()?;
+            let fastener = definition
+                .as_ref()
+                .map(PinnedFastener::from_record)
+                .transpose()?;
             let id = ElementId::from_uuid(fresh_id()?);
             let command = CreateBoltGroup {
                 new_id: id,
@@ -273,7 +280,13 @@ pub(super) fn commit(mut request: EditBoltGroup) -> Result<(Reply, Vec<u8>), Ref
             };
             (
                 id,
-                create_bolt_group(&store, &context, &command, &definition, &mut NoFault)?,
+                create_bolt_group(
+                    &store,
+                    &context,
+                    &command,
+                    definition.as_ref(),
+                    &mut NoFault,
+                )?,
             )
         }
         BoltEdit::Update { target, repin } => {
@@ -283,11 +296,16 @@ pub(super) fn commit(mut request: EditBoltGroup) -> Result<(Reply, Vec<u8>), Ref
                 .ok_or_else(|| {
                     Refusal::new(ErrorCode::NotFound, "no bolt group has this identity")
                 })?;
+            // `only` turns the group into a hole group, which pins no definition.
             let definition = match repin {
-                Some(query) => library_definition(&query, Some(&request.store))?,
+                _ if request.input.hole_mode == Some(HoleMode::Only) => None,
+                Some(query) => Some(library_definition(&query, Some(&request.store))?),
                 None => pinned_fastener(&store, &group.spec)?,
             };
-            let fastener = PinnedFastener::from_record(&definition)?;
+            let fastener = definition
+                .as_ref()
+                .map(PinnedFastener::from_record)
+                .transpose()?;
             let command = UpdateBoltGroup {
                 target_id: target,
                 name: Some(request.name),
@@ -295,7 +313,13 @@ pub(super) fn commit(mut request: EditBoltGroup) -> Result<(Reply, Vec<u8>), Ref
             };
             (
                 target,
-                update_bolt_group(&store, &context, &command, &definition, &mut NoFault)?,
+                update_bolt_group(
+                    &store,
+                    &context,
+                    &command,
+                    definition.as_ref(),
+                    &mut NoFault,
+                )?,
             )
         }
     };

@@ -1459,10 +1459,24 @@ fn a_framed_plate_in_a_bolt_group_refuses_instead_of_reading_a_wrong_slab() {
 }
 
 #[test]
-fn a_hole_only_group_drills_one_or_more_parts_without_placing_fastener_hardware() {
+fn a_hole_group_drills_its_own_diameter_and_slots_without_any_fastener() {
     let f = Fixture::new();
     let single = f.plate("019a7bf0-0000-7000-8000-0000007100e1", "0");
-    let args = f.group_args(
+    let volume = |f: &Fixture| {
+        let inspected = f.ok(&strs("inspect-elements", &[]));
+        let plates = at(&inspected, &["plates"]).array().unwrap().to_vec();
+        let record = plates
+            .iter()
+            .find(|p| text(p, "element_id") == single)
+            .unwrap()
+            .clone();
+        at(&record, &["quantities", "volume", "mm3"])
+            .float()
+            .unwrap()
+    };
+    let blank = volume(&f);
+    // A hole group names no fastener: the library and the designation are left out.
+    let with_fastener = f.group_args(
         GROUP,
         std::slice::from_ref(&single),
         WASHERED,
@@ -1471,17 +1485,46 @@ fn a_hole_only_group_drills_one_or_more_parts_without_placing_fastener_hardware(
             "150",
             "--hole-mode",
             "only",
-            "--hole-clearance",
-            "2",
+            "--hole-diameter",
+            "26",
         ],
+    );
+    let args: Vec<String> = with_fastener
+        .chunks(2)
+        .filter(|pair| !matches!(pair[0].as_str(), "--fastener-library" | "--designation"))
+        .flatten()
+        .cloned()
+        .collect();
+    // Naming a fastener, or leaving out the diameter, is refused.
+    assert_eq!(
+        f.rejected(&strs("create-bolt-group", &with_fastener)),
+        "INVALID_ARGUMENT"
+    );
+    let no_diameter: Vec<String> = args
+        .chunks(2)
+        .filter(|pair| pair[0] != "--hole-diameter")
+        .flatten()
+        .cloned()
+        .collect();
+    assert_eq!(
+        f.rejected(&strs("create-bolt-group", &no_diameter)),
+        "INVALID_ARGUMENT"
     );
     let created = f.ok(&strs("create-bolt-group", &args));
     assert_eq!(text(&created, "outcome"), "bolt_group_committed");
     let listed = created.get("bolt_groups").unwrap().array().unwrap();
     assert_eq!(text(&listed[0], "hole_mode"), "only");
+    assert_eq!(text(&listed[0], "hole_diameter_mm"), "26");
+    assert_eq!(text(&listed[0], "hole_type"), "round");
+    assert!(matches!(listed[0].get("fastener"), Ok(Json::Null)));
+    assert!(matches!(listed[0].get("hole_clearance_mm"), Ok(Json::Null)));
     assert_eq!(holes_of(&f, &single).len(), 2);
+    // Two round 26 mm holes through the 10 mm plate (the inscribed polygon, within 1%).
+    let round = blank - volume(&f);
+    let exact = 2.0 * std::f64::consts::PI * 13.0 * 13.0 * 10.0;
+    assert!(round < exact && round > exact * 0.99, "{round} vs {exact}");
 
-    // No 3D bolt hardware is emitted into the model view for a hole-only group.
+    // No 3D bolt hardware is emitted into the model view for a hole group.
     let view =
         beamcraft_commands::view::inspect_store(f.shared.root.join("store").to_str().unwrap())
             .unwrap();
@@ -1490,12 +1533,90 @@ fn a_hole_only_group_drills_one_or_more_parts_without_placing_fastener_hardware(
             .elements()
             .iter()
             .all(|e| e.id.to_string() != GROUP),
-        "hole-only group must emit no 3D fastener mesh"
+        "a hole group must emit no 3D fastener mesh"
     );
 
-    // Deleting the hole-only group removes its generated holes from the single plate.
+    // Slotting the holes across the row keeps the diameter as the width and cuts more.
+    let slotted = f.ok(&owned(
+        "update-bolt-group",
+        &[
+            "--target",
+            GROUP,
+            "--hole-type",
+            "slotted",
+            "--slot-length",
+            "40",
+            "--slot-axis",
+            "y",
+        ],
+    ));
+    let listed = slotted.get("bolt_groups").unwrap().array().unwrap();
+    assert_eq!(text(&listed[0], "hole_type"), "slotted");
+    assert_eq!(text(&listed[0], "slot_length_mm"), "40");
+    assert_eq!(text(&listed[0], "slot_axis"), "y");
+    assert_eq!(text(&listed[0], "hole_diameter_mm"), "26");
+    assert_eq!(holes_of(&f, &single).len(), 2);
+    let slot = blank - volume(&f);
+    let exact_slot = 2.0 * (26.0 * 14.0 + std::f64::consts::PI * 13.0 * 13.0) * 10.0;
+    assert!(
+        slot < exact_slot && slot > exact_slot * 0.99,
+        "{slot} vs {exact_slot}"
+    );
+    // A slot no longer than the hole is refused.
+    assert_eq!(
+        f.rejected(&owned(
+            "update-bolt-group",
+            &[
+                "--target",
+                GROUP,
+                "--hole-type",
+                "slotted",
+                "--slot-length",
+                "26"
+            ],
+        )),
+        "INVALID_ARGUMENT"
+    );
+
+    // Deleting the hole group removes its generated holes from the single plate.
     f.ok(&owned("delete-element", &["--id", GROUP]));
     assert!(holes_of(&f, &single).is_empty());
+}
+
+#[test]
+fn a_bolt_group_takes_no_hole_diameter_and_can_slot_its_holes() {
+    let mut f = Fixture::new();
+    let parts = f.parts();
+    let sized = f.group_args(
+        GROUP,
+        &parts,
+        WASHERED,
+        &["--spacings", "150", "--hole-diameter", "26"],
+    );
+    assert_eq!(
+        f.rejected(&strs("create-bolt-group", &sized)),
+        "INVALID_ARGUMENT"
+    );
+    let slotted = f.group_args(
+        GROUP,
+        &parts,
+        WASHERED,
+        &[
+            "--spacings",
+            "150",
+            "--hole-type",
+            "slotted",
+            "--slot-length",
+            "30",
+        ],
+    );
+    let created = f.ok(&strs("create-bolt-group", &slotted));
+    let listed = created.get("bolt_groups").unwrap().array().unwrap();
+    assert_eq!(text(&listed[0], "hole_type"), "slotted");
+    // The slot axis defaults to along the row.
+    assert_eq!(text(&listed[0], "slot_axis"), "x");
+    assert_eq!(holes_of(&f, &parts[0]).len(), 2);
+    assert_eq!(holes_of(&f, &parts[1]).len(), 2);
 }
 
 #[test]

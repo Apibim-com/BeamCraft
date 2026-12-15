@@ -8486,8 +8486,10 @@ pub(crate) mod tests {
         assert!(app.finish_bolt_parts(), "1 part finishes cleanly");
         app.bolt_click(ray(150.0, 120.0));
         app.bolt_click(ray(400.0, 120.0));
-        app.bolt.library = library.to_string_lossy().into_owned();
-        app.bolt.designation = "SYN-BOLT-12x50".into();
+        // A hole group names no fastener: only the hole diameter is given.
+        app.bolt.library.clear();
+        app.bolt.designation.clear();
+        app.bolt.hole_diameter = "18".into();
         app.bolt.spacings = "150".into();
         let create_holes = frame(&mut app, vec![])
             .iter()
@@ -8507,8 +8509,9 @@ pub(crate) mod tests {
             listed_after
                 .iter()
                 .any(|g| value(g, "hole_mode").as_deref() == Some("only")
+                    && value(g, "hole_diameter_mm").as_deref() == Some("18")
                     && strings(g, "parts") == [a.as_str()]),
-            "1-part hole-only group must be committed"
+            "1-part hole group of its own diameter must be committed"
         );
         drop(app);
         std::fs::remove_dir_all(root).unwrap();

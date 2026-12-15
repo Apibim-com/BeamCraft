@@ -677,14 +677,15 @@ pub fn copy_selection(
     let [ox, oy, oz] = request.offset_mm;
     let mut copied_bolt_groups = Vec::with_capacity(dependent_groups.len());
     for (index, group) in dependent_groups.iter().enumerate() {
-        let definition = definitions
-            .get(&group.spec.fastener)
-            .ok_or_else(|| integrity("a committed bolt group's fastener definition is missing"))?;
-        let crate::definition::DefinitionRecord::Fastener { spec } = definition else {
-            return Err(integrity(
-                "a committed bolt group references a non-fastener definition",
-            ));
-        };
+        let definition = group
+            .spec
+            .fastener
+            .map(|digest| {
+                definitions.get(&digest).ok_or_else(|| {
+                    integrity("a committed bolt group's fastener definition is missing")
+                })
+            })
+            .transpose()?;
         let mapped_parts = group
             .parts
             .iter()
@@ -700,37 +701,17 @@ pub fn copy_selection(
         let sub_op = OpId::from_uuid(derived_selection_uuid(request.op_id, b"bolt_op", index)?);
         let sub_rev =
             RevisionId::from_uuid(derived_selection_uuid(request.op_id, b"bolt_rev", index)?);
-        let inputs = steel::model::command::BoltGroupInputs {
-            parts: mapped_parts,
-            fastener_digest: group.spec.fastener,
-            fastener: spec.clone(),
-            point1_mm: [
-                group.spec.point1_mm[0] + ox,
-                group.spec.point1_mm[1] + oy,
-                group.spec.point1_mm[2] + oz,
-            ],
-            point2_mm: [
-                group.spec.point2_mm[0] + ox,
-                group.spec.point2_mm[1] + oy,
-                group.spec.point2_mm[2] + oz,
-            ],
-            plane_normal_mm: group.spec.plane_normal_mm,
-            rotation_rad: group.spec.rotation_rad,
-            on_plane_mm: group.spec.on_plane_mm,
-            depth_mm: group.spec.depth_mm,
-            offset_start_mm: group.spec.offset_start_mm,
-            spacing: group.spec.spacing(),
-            row_spacings_mm: group.spec.row_spacings_mm.clone(),
-            washer_under_head: Some(group.spec.washer_under_head),
-            washer_under_nut: Some(group.spec.washer_under_nut),
-            length: if group.spec.length_mode == "fixed" {
-                steel::model::command::BoltLength::Fixed(group.spec.length_mm)
-            } else {
-                steel::model::command::BoltLength::Auto
-            },
-            hole_mode: steel::model::fastener::HoleMode::from_token(&group.spec.hole_mode),
-            hole_clearance_mm: group.spec.hole_clearance_mm,
-        };
+        let mut inputs = group.spec.stored_inputs(mapped_parts, &definitions)?;
+        inputs.point1_mm = [
+            group.spec.point1_mm[0] + ox,
+            group.spec.point1_mm[1] + oy,
+            group.spec.point1_mm[2] + oz,
+        ];
+        inputs.point2_mm = [
+            group.spec.point2_mm[0] + ox,
+            group.spec.point2_mm[1] + oy,
+            group.spec.point2_mm[2] + oz,
+        ];
         let created = crate::bolt::create_bolt_group(
             store,
             &crate::CommandContext {

@@ -25,7 +25,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use steel::engine::bolt::Bounds;
 use steel::engine::bolt::GeneratedHole;
 use steel::model::command::BoltSpacing;
-use steel::model::fastener::HoleMode;
+use steel::model::fastener::{HoleMode, HoleType, SlotAxis};
 
 /// The longest library path the form accepts.
 /// The most parts one group can pick from the bench (the engine admits up to 1024).
@@ -42,7 +42,7 @@ pub(crate) enum Holes {
     /// One group-owned hole record per crossing fastener on every connected part, with 3D bolts.
     #[default]
     Generate,
-    /// Group-owned holes only, without 3D bolt, washer or nut hardware.
+    /// A hole group: group-owned holes of their own diameter, without any fastener.
     Only,
     /// 3D bolts without cutting holes in the parts.
     Quiet,
@@ -53,7 +53,7 @@ impl Holes {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Generate => "Generate holes",
-            Self::Only => "Holes only (no bolts)",
+            Self::Only => "Holes only",
             Self::Quiet => "No holes",
         }
     }
@@ -165,6 +165,14 @@ pub(crate) struct Panel {
     pub(crate) holes: Holes,
     /// The hole clearance as typed; empty sends no `--hole-clearance`.
     pub(crate) clearance: String,
+    /// A hole group's hole diameter as typed (`--hole-diameter`).
+    pub(crate) hole_diameter: String,
+    /// Whether the holes are slotted (`--hole-type slotted`) rather than round.
+    pub(crate) slotted: bool,
+    /// The overall slot length as typed (`--slot-length`).
+    pub(crate) slot_length: String,
+    /// The slot direction (`--slot-axis`): along the row or across it.
+    pub(crate) slot_axis: SlotAxis,
     /// `--on-plane` as typed.
     pub(crate) on_plane: String,
     /// `--rotation-deg` as typed.
@@ -230,6 +238,10 @@ impl Default for Panel {
             washer_nut: true,
             holes: Holes::default(),
             clearance: String::new(),
+            hole_diameter: "22".into(),
+            slotted: false,
+            slot_length: "40".into(),
+            slot_axis: SlotAxis::X,
             on_plane: "0".into(),
             rotation: "0".into(),
             depth: "0".into(),
@@ -268,6 +280,8 @@ struct MultipleGroups {
     pitch: String,
     end: String,
     count: String,
+    /// Every listed group pins a fastener, so the fastener can be changed.
+    bolts: bool,
     repin: bool,
     library: String,
     designation: String,
@@ -290,28 +304,41 @@ impl MultipleGroups {
         groups: &[&BoltGroupView],
     ) -> Option<Self> {
         const SWITCH: &[(&str, &str)] = &[("true", "Yes"), ("false", "No")];
-        const HOLES: &[(&str, &str)] = &[
-            ("generate", "Generate holes"),
-            ("only", "Holes only (no bolts)"),
-            ("none", "No holes"),
-        ];
+        const HOLES: &[(&str, &str)] = &[("generate", "Generate holes"), ("none", "No holes")];
+        const HOLE_TYPES: &[(&str, &str)] = &[("round", "Round"), ("slotted", "Slotted")];
+        const SLOT_AXES: &[(&str, &str)] =
+            &[("x", "Along the row (X)"), ("y", "Across the row (Y)")];
         let [first, rest @ ..] = groups else {
             return None;
         };
+        // Bolt settings show only when every group places bolts, the hole diameter only when
+        // every group is a hole group; the shape and the position are common to both.
+        let bolts = groups.iter().all(|row| row.spec.fastener.is_some());
+        let hole_groups = groups.iter().all(|row| row.spec.fastener.is_none());
         type Field = (
             &'static str,
             &'static str,
             fn(&BoltGroupView) -> String,
             &'static [(&'static str, &'static str)],
         );
-        let fields: [Field; 9] = [
-            ("Name", "--name", |row| row.name.clone(), &[]),
-            (
+        let mut fields: Vec<Field> = vec![("Name", "--name", |row| row.name.clone(), &[])];
+        if bolts {
+            fields.push((
                 "Clearance, mm",
                 "--hole-clearance",
                 |row| row.spec.hole_clearance_mm.map_or_else(String::new, clean),
                 &[],
-            ),
+            ));
+        }
+        if hole_groups {
+            fields.push((
+                "Hole diameter, mm",
+                "--hole-diameter",
+                |row| row.spec.hole_diameter_mm.map_or_else(String::new, clean),
+                &[],
+            ));
+        }
+        fields.extend::<[Field; 4]>([
             (
                 "On plane, mm",
                 "--on-plane",
@@ -331,25 +358,49 @@ impl MultipleGroups {
                 |row| clean(row.spec.offset_start_mm),
                 &[],
             ),
+        ]);
+        if bolts {
+            fields.extend::<[Field; 3]>([
+                (
+                    "Washer under head",
+                    "--washer-under-head",
+                    |row| row.spec.washer_under_head.to_string(),
+                    SWITCH,
+                ),
+                (
+                    "Washer under nut",
+                    "--washer-under-nut",
+                    |row| row.spec.washer_under_nut.to_string(),
+                    SWITCH,
+                ),
+                (
+                    "Holes",
+                    "--hole-mode",
+                    |row| row.spec.hole_mode.clone(),
+                    HOLES,
+                ),
+            ]);
+        }
+        fields.extend::<[Field; 3]>([
             (
-                "Washer under head",
-                "--washer-under-head",
-                |row| row.spec.washer_under_head.to_string(),
-                SWITCH,
+                "Hole type",
+                "--hole-type",
+                |row| row.spec.hole_type.clone(),
+                HOLE_TYPES,
             ),
             (
-                "Washer under nut",
-                "--washer-under-nut",
-                |row| row.spec.washer_under_nut.to_string(),
-                SWITCH,
+                "Slot length, mm",
+                "--slot-length",
+                |row| row.spec.slot_length_mm.map_or_else(String::new, clean),
+                &[],
             ),
             (
-                "Holes",
-                "--hole-mode",
-                |row| row.spec.hole_mode.clone(),
-                HOLES,
+                "Slot direction",
+                "--slot-axis",
+                |row| row.spec.slot_axis.clone().unwrap_or_default(),
+                SLOT_AXES,
             ),
-        ];
+        ]);
         let values = fields
             .into_iter()
             .map(|(label, flag, read, choices)| {
@@ -411,6 +462,7 @@ impl MultipleGroups {
             } else {
                 String::new()
             },
+            bolts,
             repin: false,
             library: String::new(),
             designation: String::new(),
@@ -477,8 +529,10 @@ impl MultipleGroups {
                     crate::kit::prop_text(ui, "Count", &mut self.count).changed();
             }
         }
-        crate::kit::prop_check(ui, "Change fastener", &mut self.repin);
-        if self.repin {
+        if self.bolts {
+            crate::kit::prop_check(ui, "Change fastener", &mut self.repin);
+        }
+        if self.repin && self.bolts {
             crate::kit::prop_text(ui, "Library (path)", &mut self.library);
             crate::kit::prop_text(ui, "Designation", &mut self.designation);
         }
@@ -519,9 +573,12 @@ impl MultipleGroups {
             length: None,
             hole_mode: HoleMode::from_token(&spec.hole_mode),
             hole_clearance_mm: spec.hole_clearance_mm,
+            hole_diameter_mm: spec.hole_diameter_mm,
+            hole_type: Some(spec.hole_type()),
         };
         let original = input.clone();
         let mut name = group.name.clone();
+        let (mut typed_type, mut typed_length, mut typed_axis) = (None, None, None);
         for field in self.values.iter().filter(|field| field.edited) {
             let value = field.value.trim();
             if (field.read)(group) == value {
@@ -545,8 +602,33 @@ impl MultipleGroups {
                     input.hole_mode =
                         Some(HoleMode::from_token(value).ok_or("Choose a hole mode.")?)
                 }
+                "--hole-diameter" => input.hole_diameter_mm = Some(number(field.label, value)?),
+                "--hole-type" => typed_type = Some(value == "slotted"),
+                "--slot-length" => typed_length = Some(number(field.label, value)?),
+                "--slot-axis" => {
+                    typed_axis =
+                        Some(SlotAxis::from_token(value).ok_or("Choose a slot direction.")?)
+                }
                 _ => return Err("The selected bolt property is unavailable.".into()),
             }
+        }
+        // The shape combines the typed type, length and direction with the stored ones.
+        if typed_type.is_some() || typed_length.is_some() || typed_axis.is_some() {
+            let (stored_length, stored_axis) = match group.spec.hole_type() {
+                HoleType::Slotted { length_mm, axis } => (Some(length_mm), Some(axis)),
+                HoleType::Round => (None, None),
+            };
+            let slotted = typed_type.unwrap_or(stored_length.is_some());
+            input.hole_type = Some(if slotted {
+                HoleType::Slotted {
+                    length_mm: typed_length
+                        .or(stored_length)
+                        .ok_or("Slot length, mm: enter the overall slot length.")?,
+                    axis: typed_axis.or(stored_axis).unwrap_or(SlotAxis::X),
+                }
+            } else {
+                HoleType::Round
+            });
         }
         if self.pattern_edited
             && let Some(pattern) = self.pattern
@@ -823,6 +905,8 @@ impl Panel {
         self.washer_nut = fresh.washer_nut;
         self.holes = fresh.holes;
         self.clearance = fresh.clearance;
+        self.slotted = fresh.slotted;
+        self.slot_axis = fresh.slot_axis;
     }
 
     /// Fills the edit form from a placed group's stored values.
@@ -831,7 +915,7 @@ impl Panel {
         self.edit_target = Some(listing.id.to_string());
         self.parts = listing.parts.iter().map(ToString::to_string).collect();
         self.parts_done = true;
-        self.pinned_digest = Some(spec.fastener.to_string());
+        self.pinned_digest = spec.fastener.map(|digest| digest.to_string());
         self.fastener_touched = false;
         self.repin = false;
         self.match_pinned();
@@ -867,6 +951,17 @@ impl Panel {
             _ => Holes::Generate,
         };
         self.clearance = spec.hole_clearance_mm.map_or_else(String::new, clean);
+        if let Some(diameter) = spec.hole_diameter_mm {
+            self.hole_diameter = clean(diameter);
+        }
+        match spec.hole_type() {
+            HoleType::Round => self.slotted = false,
+            HoleType::Slotted { length_mm, axis } => {
+                self.slotted = true;
+                self.slot_length = clean(length_mm);
+                self.slot_axis = axis;
+            }
+        }
         self.note = None;
     }
 }
@@ -1090,9 +1185,24 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
     let on_plane_mm = number("On plane", &panel.on_plane)?;
     let rotation_rad = number("Rotation", &panel.rotation)?.to_radians();
     let depth_mm = number("Depth", &panel.depth)?;
+    let hole_group = panel.holes == Holes::Only;
     let hole_clearance_mm = match panel.clearance.trim() {
+        _ if hole_group => None,
         "" => None,
         value => Some(number("Clearance", value)?),
+    };
+    let hole_diameter_mm = if hole_group {
+        Some(number("Hole diameter", &panel.hole_diameter)?)
+    } else {
+        None
+    };
+    let hole_type = if panel.slotted && panel.holes != Holes::Quiet {
+        HoleType::Slotted {
+            length_mm: number("Slot length", &panel.slot_length)?,
+            axis: panel.slot_axis,
+        }
+    } else {
+        HoleType::Round
     };
     let spacing = match panel.spacing {
         Spacing::List => BoltSpacing::Spacings(spacings(&panel.spacings)?),
@@ -1127,6 +1237,8 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
                 Holes::Quiet => HoleMode::None,
             }),
             hole_clearance_mm,
+            hole_diameter_mm,
+            hole_type: Some(hole_type),
         },
     ))
 }
@@ -1138,12 +1250,17 @@ fn edit_request(
     actor: Option<String>,
 ) -> Result<EditBoltGroup, String> {
     let (name, input) = group_input(panel, normal)?;
+    // A hole group names no fastener.
+    let hole_group = panel.holes == Holes::Only;
     let edit = match panel.edit_target.as_deref() {
-        None => BoltEdit::Create(checked_fastener(panel)?),
+        None if hole_group => BoltEdit::Create(None),
+        None => BoltEdit::Create(Some(checked_fastener(panel)?)),
         Some(target) => BoltEdit::Update {
             target: ElementId::parse(target)
                 .map_err(|_| "The loaded group has an invalid identity.".to_owned())?,
-            repin: panel.repin.then(|| checked_fastener(panel)).transpose()?,
+            repin: (panel.repin && !hole_group)
+                .then(|| checked_fastener(panel))
+                .transpose()?,
         },
     };
     Ok(EditBoltGroup {
@@ -2686,7 +2803,12 @@ impl App {
             return None;
         }
         let loaded = self.loaded.as_ref()?;
-        let fastener = self.preview_fastener()?;
+        // A hole group draws from its own diameter; a bolt group needs its fastener.
+        let fastener = if self.bolt.holes == Holes::Only {
+            None
+        } else {
+            Some(self.preview_fastener()?)
+        };
         let (_, input) = group_input(&self.bolt, self.bolt_plane_normal()).ok()?;
         let input = self.seat_bolt_input(input);
         let inputs = input.bind(fastener, None);
@@ -2767,8 +2889,8 @@ impl App {
         let mut steep_angle = false;
 
         if inputs.resolved_hole_mode() != HoleMode::None {
-            let diameter =
-                inputs.fastener.nominal_diameter_mm + inputs.resolved_hole_clearance_mm();
+            let diameter = inputs.resolved_hole_diameter_mm();
+            let round = inputs.hole_type == HoleType::Round;
             let first_flat = inputs
                 .parts
                 .iter()
@@ -2815,11 +2937,9 @@ impl App {
                     }
                     let along = (mid_z - local[2]) / axis[2];
                     let centre = [local[0] + axis[0] * along, local[1] + axis[1] * along];
-                    let Ok(polygon) = (steel::model::command::HoleSpec::Round {
-                        centre_mm: centre,
-                        diameter_mm: diameter,
-                    })
-                    .polygon() else {
+                    let Ok(polygon) =
+                        steel::engine::bolt::plate_hole_polygon(&inputs, &row, placement, centre)
+                    else {
                         continue;
                     };
                     let fits = crosses_this
@@ -2859,7 +2979,7 @@ impl App {
                     for right in candidates.iter().skip(i + 1) {
                         let dist = (left.centre[0] - right.centre[0])
                             .hypot(left.centre[1] - right.centre[1]);
-                        if dist <= diameter + 1e-4
+                        if (round && dist <= diameter + 1e-4)
                             || polygons_overlap_2d(&left.polygon, &right.polygon)
                         {
                             if let Some(flag) = invalid_holes.get_mut(left.hole_idx) {
@@ -3055,119 +3175,163 @@ impl App {
                 });
             }
         });
-        kit::section(ui, "bolt", "Fastener", true, |ui| {
-            let standards = self.bolt.standards();
-            let std_tip = "Fastener standard from the project catalogue.";
-            kit::mark_next_tooltip(ui, std_tip);
-            kit::prop_row(ui, "Standard", |ui| {
-                let mut picked = None;
-                egui::ComboBox::from_id_salt("bolt-standard")
-                    .width((ui.available_width() - kit::SPACE_XS).max(60.0))
-                    .truncate()
-                    .selected_text(if self.bolt.standard.is_empty() {
-                        if editing && self.bolt.catalogue_job.is_none() {
-                            "Not in the catalogue"
+        if !hole_only_mode {
+            kit::section(ui, "bolt", "Fastener", true, |ui| {
+                let standards = self.bolt.standards();
+                let std_tip = "Fastener standard from the project catalogue.";
+                kit::mark_next_tooltip(ui, std_tip);
+                kit::prop_row(ui, "Standard", |ui| {
+                    let mut picked = None;
+                    egui::ComboBox::from_id_salt("bolt-standard")
+                        .width((ui.available_width() - kit::SPACE_XS).max(60.0))
+                        .truncate()
+                        .selected_text(if self.bolt.standard.is_empty() {
+                            if editing && self.bolt.catalogue_job.is_none() {
+                                "Not in the catalogue"
+                            } else {
+                                "Listing the catalogue…"
+                            }
                         } else {
-                            "Listing the catalogue…"
-                        }
-                    } else {
-                        self.bolt.standard.as_str()
-                    })
-                    .show_ui(ui, |ui| {
-                        for standard in &standards {
-                            if ui
-                                .selectable_label(self.bolt.standard == *standard, standard)
-                                .clicked()
-                            {
-                                picked = Some(standard.clone());
+                            self.bolt.standard.as_str()
+                        })
+                        .show_ui(ui, |ui| {
+                            for standard in &standards {
+                                if ui
+                                    .selectable_label(self.bolt.standard == *standard, standard)
+                                    .clicked()
+                                {
+                                    picked = Some(standard.clone());
+                                }
                             }
-                        }
-                    })
-                    .response
-                    .on_hover_text(std_tip);
-                if let Some(standard) = picked {
-                    self.bolt.fastener_touched = true;
-                    self.bolt.standard = standard;
-                    // The size follows the standard: keep it when it offers the same designation,
-                    // else the smallest size.
-                    let first = self.bolt.sizes().first().map(|e| e.designation.clone());
-                    if !self
-                        .bolt
-                        .sizes()
-                        .iter()
-                        .any(|e| e.designation == self.bolt.designation)
-                        && let Some(first) = first
-                    {
-                        self.bolt.designation = first;
-                    }
-                }
-            });
-            let sizes: Vec<(String, String)> = self
-                .bolt
-                .sizes()
-                .iter()
-                .map(|e| (e.designation.clone(), size_label(e)))
-                .collect();
-            let size_tip = "Nominal bolt diameter and grade.";
-            kit::mark_next_tooltip(ui, size_tip);
-            kit::prop_row(ui, "Diameter", |ui| {
-                egui::ComboBox::from_id_salt("bolt-designation")
-                    .width((ui.available_width() - kit::SPACE_XS).max(60.0))
-                    .truncate()
-                    .selected_text(
-                        sizes
+                        })
+                        .response
+                        .on_hover_text(std_tip);
+                    if let Some(standard) = picked {
+                        self.bolt.fastener_touched = true;
+                        self.bolt.standard = standard;
+                        // The size follows the standard: keep it when it offers the same designation,
+                        // else the smallest size.
+                        let first = self.bolt.sizes().first().map(|e| e.designation.clone());
+                        if !self
+                            .bolt
+                            .sizes()
                             .iter()
-                            .find(|(designation, _)| *designation == self.bolt.designation)
-                            .map_or("–", |(_, label)| label.as_str()),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (designation, label) in &sizes {
-                            if ui
-                                .selectable_label(self.bolt.designation == *designation, label)
-                                .clicked()
-                            {
-                                self.bolt.fastener_touched = true;
-                                self.bolt.designation = designation.clone();
-                            }
+                            .any(|e| e.designation == self.bolt.designation)
+                            && let Some(first) = first
+                        {
+                            self.bolt.designation = first;
                         }
-                    })
-                    .response
-                    .on_hover_text(size_tip);
+                    }
+                });
+                let sizes: Vec<(String, String)> = self
+                    .bolt
+                    .sizes()
+                    .iter()
+                    .map(|e| (e.designation.clone(), size_label(e)))
+                    .collect();
+                let size_tip = "Nominal bolt diameter and grade.";
+                kit::mark_next_tooltip(ui, size_tip);
+                kit::prop_row(ui, "Diameter", |ui| {
+                    egui::ComboBox::from_id_salt("bolt-designation")
+                        .width((ui.available_width() - kit::SPACE_XS).max(60.0))
+                        .truncate()
+                        .selected_text(
+                            sizes
+                                .iter()
+                                .find(|(designation, _)| *designation == self.bolt.designation)
+                                .map_or("–", |(_, label)| label.as_str()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (designation, label) in &sizes {
+                                if ui
+                                    .selectable_label(self.bolt.designation == *designation, label)
+                                    .clicked()
+                                {
+                                    self.bolt.fastener_touched = true;
+                                    self.bolt.designation = designation.clone();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(size_tip);
+                });
             });
-        });
+        }
         kit::section(
             ui,
             "bolt",
-            if self.bolt.holes == Holes::Only {
+            if hole_only_mode {
                 "Holes"
             } else {
                 "Holes and washers"
             },
             true,
             |ui| {
-                let holes_tip = "Whether the group cuts holes with bolts, cuts holes only (no bolts), or places bolts without cutting holes.";
-                kit::mark_next_tooltip(ui, holes_tip);
-                kit::prop_choice(
-                    ui,
-                    "bolt-holes",
-                    "Holes",
-                    &mut self.bolt.holes,
-                    &[
-                        (Holes::Generate, Holes::Generate.label()),
-                        (Holes::Only, Holes::Only.label()),
-                        (Holes::Quiet, Holes::Quiet.label()),
-                    ],
-                )
-                .on_hover_text(holes_tip);
-                if self.bolt.holes != Holes::Quiet {
+                if hole_only_mode {
                     tip_text(
                         ui,
-                        "Clearance, mm",
-                        &mut self.bolt.clearance,
-                        "Extra hole diameter above nominal diameter (leave empty for the standard default).",
+                        "Diameter, mm",
+                        &mut self.bolt.hole_diameter,
+                        "Diameter of every hole; the width of a slotted hole.",
                     );
+                } else {
+                    let holes_tip = "Whether the bolts cut holes in the parts or are placed without cutting holes.";
+                    kit::mark_next_tooltip(ui, holes_tip);
+                    kit::prop_choice(
+                        ui,
+                        "bolt-holes",
+                        "Holes",
+                        &mut self.bolt.holes,
+                        &[
+                            (Holes::Generate, Holes::Generate.label()),
+                            (Holes::Quiet, Holes::Quiet.label()),
+                        ],
+                    )
+                    .on_hover_text(holes_tip);
+                    if self.bolt.holes == Holes::Generate {
+                        tip_text(
+                            ui,
+                            "Clearance, mm",
+                            &mut self.bolt.clearance,
+                            "Extra hole diameter above nominal diameter (leave empty for the standard default).",
+                        );
+                    }
                 }
-                if self.bolt.holes != Holes::Only {
+                if self.bolt.holes != Holes::Quiet {
+                    let type_tip =
+                        "Round holes, or slotted holes elongated along or across the row.";
+                    kit::mark_next_tooltip(ui, type_tip);
+                    kit::prop_choice(
+                        ui,
+                        "bolt-hole-type",
+                        "Hole type",
+                        &mut self.bolt.slotted,
+                        &[(false, "Round"), (true, "Slotted")],
+                    )
+                    .on_hover_text(type_tip);
+                    if self.bolt.slotted {
+                        tip_text(
+                            ui,
+                            "Slot length, mm",
+                            &mut self.bolt.slot_length,
+                            "Overall length of each slot, end to end; longer than the hole diameter.",
+                        );
+                        let axis_tip = "Elongate the slots along the Point 1 -> Point 2 line (X) or across it (Y).";
+                        kit::mark_next_tooltip(ui, axis_tip);
+                        kit::prop_choice(
+                            ui,
+                            "bolt-slot-axis",
+                            "Slot direction",
+                            &mut self.bolt.slot_axis,
+                            &[
+                                (SlotAxis::X, "Along the row (X)"),
+                                (SlotAxis::Y, "Across the row (Y)"),
+                            ],
+                        )
+                        .on_hover_text(axis_tip);
+                    }
+                }
+                if !hole_only_mode {
                     tip_check(
                         ui,
                         "Washer under head",
@@ -3431,7 +3595,7 @@ mod tests {
                 ElementId::parse(OTHER).unwrap(),
             ],
             spec: beamcraft_commands::bolt::GroupSpec {
-                fastener: beamcraft_model::digest::Sha256::digest(b"fastener").unwrap(),
+                fastener: Some(beamcraft_model::digest::Sha256::digest(b"fastener").unwrap()),
                 point1_mm: [0.0, 0.0, 0.0],
                 point2_mm: [300.0, 0.0, 0.0],
                 plane_normal_mm: [0.0, 0.0, 1.0],
@@ -3448,10 +3612,17 @@ mod tests {
                 washer_under_head: true,
                 washer_under_nut: true,
                 hole_mode: "generate".into(),
-                hole_clearance_mm: None,
+                hole_clearance_mm: Some(2.0),
+                hole_diameter_mm: None,
+                hole_type: "slotted".into(),
+                slot_length_mm: Some(40.0),
+                slot_axis: Some("y".into()),
             },
         });
         assert_eq!(panel.spacings, "2*80");
+        assert!(panel.slotted);
+        assert_eq!(panel.slot_length, "40");
+        assert_eq!(panel.slot_axis, SlotAxis::Y);
         assert_eq!(panel.row_spacings, "2*80");
     }
 
@@ -3496,8 +3667,8 @@ mod tests {
             let normal = [0.0, 1.0, 0.0];
             let request =
                 edit_request(&panel, normal, PathBuf::from("S"), Some("actor".into())).unwrap();
-            let BoltEdit::Create(entry) = request.edit else {
-                panic!("the form should create a group");
+            let BoltEdit::Create(Some(entry)) = request.edit else {
+                panic!("the form should create a bolt group");
             };
             assert_eq!(entry.library, "fasteners.usda");
             assert_eq!(entry.designation, "SYN-BOLT-12x50");
@@ -3536,9 +3707,41 @@ mod tests {
         let mut single = form();
         single.parts.truncate(1);
         single.holes = Holes::Only;
+        single.hole_diameter = "26".into();
         let single_req = edit_request(&single, [0.0, 0.0, 1.0], PathBuf::from("S"), None).unwrap();
         assert_eq!(single_req.input.parts.len(), 1);
         assert_eq!(single_req.input.hole_mode, Some(HoleMode::Only));
+        // A hole group names no fastener and sends its own diameter, not a clearance.
+        assert_eq!(single_req.edit, BoltEdit::Create(None));
+        assert_eq!(single_req.input.hole_diameter_mm, Some(26.0));
+        assert_eq!(single_req.input.hole_clearance_mm, None);
+        assert_eq!(single_req.input.hole_type, Some(HoleType::Round));
+        single.slotted = true;
+        single.slot_length = "45".into();
+        single.slot_axis = SlotAxis::Y;
+        let slotted = edit_request(&single, [0.0, 0.0, 1.0], PathBuf::from("S"), None).unwrap();
+        assert_eq!(
+            slotted.input.hole_type,
+            Some(HoleType::Slotted {
+                length_mm: 45.0,
+                axis: SlotAxis::Y
+            })
+        );
+        let mut no_diameter = form();
+        no_diameter.holes = Holes::Only;
+        no_diameter.hole_diameter = String::new();
+        assert!(
+            edit_request(&no_diameter, [0.0, 0.0, 1.0], PathBuf::from("S"), None)
+                .unwrap_err()
+                .contains("Hole diameter")
+        );
+        let mut no_length = single;
+        no_length.slot_length = "long".into();
+        assert!(
+            edit_request(&no_length, [0.0, 0.0, 1.0], PathBuf::from("S"), None)
+                .unwrap_err()
+                .contains("Slot length")
+        );
         assert!(
             refused(&|p| p.parts = vec![MAIN.to_owned(), MAIN.to_owned()])
                 .contains("distinct parts")
