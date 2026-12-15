@@ -119,11 +119,11 @@ pub struct BoltGroup {
     pub washer_under_head: bool,
     /// Whether a washer sits under the nut.
     pub washer_under_nut: bool,
-    /// `generate` or `none` (bolt amendment section 5): whether the group cuts holes in the
-    /// parts it passes through.
+    /// `generate`, `only` or `none` (bolt amendment section 5): whether the group cuts holes in
+    /// the parts it passes through, and whether it omits fastener hardware (`only`).
     pub hole_mode: String,
-    /// The clearance the generated holes use beyond the nominal diameter; `Some` exactly when
-    /// `hole_mode` is `generate`, `None` reading as the pinned definition's clearance.
+    /// The clearance the generated holes use beyond the nominal diameter; `Some` when
+    /// `hole_mode` is `generate` or `only`, `None` reading as the pinned definition's clearance.
     pub hole_clearance_mm: Option<f64>,
 }
 

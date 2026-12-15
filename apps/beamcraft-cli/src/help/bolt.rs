@@ -5,14 +5,14 @@
 
 pub(super) const HELP: &str = concat!(
     "Bolt groups (experimental). create-bolt-group --store ROOT --name TEXT --parts ",
-    "UUID,UUID[,UUID...] [--fastener-library FILE] (--fastener-digest SHA256 | --designation ",
+    "UUID[,UUID...] [--fastener-library FILE] (--fastener-digest SHA256 | --designation ",
     "TEXT) --point1 X,Y,Z --point2 ",
     "X,Y,Z --plane-normal X,Y,Z [--rotation-deg DEG] [--on-plane MM] [--depth MM] ",
     "--offset-start MM (--spacings a,b,c | --count N --pitch MM | --count N --offset-end MM) ",
     "[--row-spacings a,b | none] ",
     "[--washer-under-head true|false] [--washer-under-nut true|false] [--length-mode ",
-    "auto|fixed --length MM] [--hole-mode generate|none] [--hole-clearance MM] [--new-id UUID] ",
-    "(A14.3: one row of identical fasteners of the pinned definition between 2 to 1024 parts; ",
+    "auto|fixed --length MM] [--hole-mode generate|only|none] [--hole-clearance MM] [--new-id UUID] ",
+    "(A14.3: one row of identical fasteners or group-owned holes of the pinned definition in 1 to 1024 parts; ",
     "--row-spacings repeats the row across the line (the plane axis y) at these distances ",
     "between neighbouring rows, centred on the line, up to 512 fasteners in all; none or ",
     "absent on a creation is one row, absent on an update keeps the stored rows; ",

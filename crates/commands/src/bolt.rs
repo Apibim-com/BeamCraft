@@ -422,6 +422,11 @@ pub(crate) fn attach_bolt_scene(
     let geometry = world_geometry_for(decoded, Framed::Skip).ok();
     let mut scene = Vec::new();
     for view in views {
+        // A hole-only group cuts group-owned holes in its parts and places no 3D fastener
+        // hardware or proxy mesh.
+        if view.spec.hole_mode == "only" {
+            continue;
+        }
         let spec = match decoded.definitions.get(&view.spec.fastener) {
             Some(crate::definition::DefinitionRecord::Fastener { spec }) => spec.clone(),
             _ => {
@@ -771,12 +776,11 @@ fn expected_spec(
         length_mm: placed.length_mm,
         washer_under_head: placed.washer_under_head,
         washer_under_nut: placed.washer_under_nut,
-        hole_mode: match inputs.resolved_hole_mode() {
-            steel::model::fastener::HoleMode::Generate => "generate".to_owned(),
-            steel::model::fastener::HoleMode::None => "none".to_owned(),
-        },
+        hole_mode: inputs.resolved_hole_mode().token().to_owned(),
         hole_clearance_mm: match inputs.resolved_hole_mode() {
-            steel::model::fastener::HoleMode::Generate => Some(inputs.resolved_hole_clearance_mm()),
+            steel::model::fastener::HoleMode::Generate | steel::model::fastener::HoleMode::Only => {
+                Some(inputs.resolved_hole_clearance_mm())
+            }
             steel::model::fastener::HoleMode::None => None,
         },
     }
@@ -1138,18 +1142,17 @@ fn layer_group(
         length_mm: placed.length_mm,
         washer_under_head: placed.washer_under_head,
         washer_under_nut: placed.washer_under_nut,
-        hole_mode: match inputs.resolved_hole_mode() {
-            steel::model::fastener::HoleMode::Generate => "generate".to_owned(),
-            steel::model::fastener::HoleMode::None => "none".to_owned(),
-        },
+        hole_mode: inputs.resolved_hole_mode().token().to_owned(),
         hole_clearance_mm: match inputs.resolved_hole_mode() {
-            steel::model::fastener::HoleMode::Generate => Some(inputs.resolved_hole_clearance_mm()),
+            steel::model::fastener::HoleMode::Generate | steel::model::fastener::HoleMode::Only => {
+                Some(inputs.resolved_hole_clearance_mm())
+            }
             steel::model::fastener::HoleMode::None => None,
         },
     }
 }
 
-/// Creates one A14.3 bolt group over 2 to 1024 existing parts and publishes the next revision,
+/// Creates one A14.3 bolt group over 1 to 1024 existing parts and publishes the next revision,
 /// or replays the operation. The resolved fastener definition is pinned in the same
 /// transaction when the model does not hold it yet (bolt amendment section 6); with
 /// `hole_mode = generate` the same transaction also writes one group-owned hole record per
@@ -1418,7 +1421,7 @@ pub fn update_bolt_group(
         .groups
         .iter()
         .find(|g| g.id == command.target_id)
-        .is_some_and(|g| g.spec.hole_mode == "generate");
+        .is_some_and(|g| matches!(g.spec.hole_mode.as_str(), "generate" | "only"));
     let (hole_writes, footprint) =
         if holes.is_empty() && member_holes.is_empty() && !generated_before {
             (Vec::new(), footprint)
@@ -1800,7 +1803,10 @@ pub(crate) fn follow_moved_part(
             &placed.seats_mm,
             &model.member_inputs,
         )?;
-        if !holes.is_empty() || !member_holes.is_empty() || spec.hole_mode == "generate" {
+        if !holes.is_empty()
+            || !member_holes.is_empty()
+            || matches!(spec.hole_mode.as_str(), "generate" | "only")
+        {
             regenerating.insert(group.id);
             owned_holes.extend(holes.into_iter().map(|hole| (group.id, hole)));
             owned_member_holes.extend(member_holes.into_iter().map(|hole| (group.id, hole)));

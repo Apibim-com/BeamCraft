@@ -14,6 +14,7 @@ use beamcraft_commands::worker::{
     self, BoltEdit, CatalogueFastener, ChangedElement, EditBoltGroup, LibraryFastener,
 };
 use beamcraft_engine::ViewSnapshot;
+use beamcraft_engine::query::pick::SnapKind;
 use beamcraft_engine::view_clipping::ClipPlane;
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::command::Placement as PartPlacement;
@@ -38,10 +39,12 @@ const MAX_PREVIEW_HOLES: usize = 4096;
 /// The source of the bolt group's holes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Holes {
-    /// One group-owned hole record per crossing fastener on every connected plate.
+    /// One group-owned hole record per crossing fastener on every connected part, with 3D bolts.
     #[default]
     Generate,
-    /// The group stores no holes.
+    /// Group-owned holes only, without 3D bolt, washer or nut hardware.
+    Only,
+    /// 3D bolts without cutting holes in the parts.
     Quiet,
 }
 
@@ -50,6 +53,7 @@ impl Holes {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Generate => "Generate holes",
+            Self::Only => "Holes only (no bolts)",
             Self::Quiet => "No holes",
         }
     }
@@ -76,6 +80,22 @@ impl Spacing {
             Self::OffsetEnd => "Offset end",
         }
     }
+}
+
+/// Which authored endpoint of a bolt group a viewport grip drag moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BoltEnd {
+    Point1,
+    Point2,
+}
+
+/// Active viewport drag of a selected bolt group's start (`1`) or end (`2`) handle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BoltGripDrag {
+    pub(super) end: BoltEnd,
+    pub(super) original: [f64; 3],
+    pub(super) to: [f64; 3],
+    pub(super) snap: Option<SnapKind>,
 }
 
 /// The Bolt bench's state between frames; everything else is on [`App`].
@@ -120,7 +140,7 @@ pub(crate) struct Panel {
     pub(super) groups_job: Option<Receiver<Result<GroupListing, ToolError>>>,
     groups_base: Option<crate::props::RevisionStamp>,
     centres_for: Vec<String>,
-    centres: Vec<(ElementId, Vec<[f64; 3]>)>,
+    centres: Vec<SelectedBoltOverlay>,
     multiple: Option<MultipleGroups>,
     /// The fetched definition of the form's designation, as the read-only `show-library`
     /// reported it: the digest it pins and the specification the preview draws from.
@@ -165,6 +185,10 @@ pub(crate) struct Panel {
     pub(crate) offset_end: String,
     /// The `--count` of the generators as typed.
     pub(crate) count: String,
+    /// Active drag on one of the selected group's endpoint handles (`1` or `2`).
+    pub(super) grip_drag: Option<BoltGripDrag>,
+    /// True when the Bolt bench was opened via the `Bolt holes` ribbon tool (holes without bolts).
+    pub(crate) hole_only_tool: bool,
     /// The last outcome, shown under the form.
     pub(crate) note: Option<Result<String, String>>,
 }
@@ -216,9 +240,20 @@ impl Default for Panel {
             pitch: "150".into(),
             offset_end: "50".into(),
             count: "2".into(),
+            grip_drag: None,
+            hole_only_tool: false,
             note: None,
         }
     }
+}
+
+/// The committed geometry markers of one selected bolt group: its authored start and end
+/// points and its fastener bearings.
+pub(super) struct SelectedBoltOverlay {
+    pub(super) id: ElementId,
+    pub(super) point1_mm: [f64; 3],
+    pub(super) point2_mm: [f64; 3],
+    pub(super) bearings_mm: Vec<[f64; 3]>,
 }
 
 type GroupListing = (Vec<BoltGroupView>, Option<crate::props::RevisionStamp>);
@@ -255,7 +290,11 @@ impl MultipleGroups {
         groups: &[&BoltGroupView],
     ) -> Option<Self> {
         const SWITCH: &[(&str, &str)] = &[("true", "Yes"), ("false", "No")];
-        const HOLES: &[(&str, &str)] = &[("generate", "Generate holes"), ("none", "No holes")];
+        const HOLES: &[(&str, &str)] = &[
+            ("generate", "Generate holes"),
+            ("only", "Holes only (no bolts)"),
+            ("none", "No holes"),
+        ];
         let [first, rest @ ..] = groups else {
             return None;
         };
@@ -609,22 +648,29 @@ impl Panel {
         self.commit_job.is_some()
     }
 
+    /// Whether a bolt endpoint grip holds the primary pointer drag.
+    pub(crate) fn holds_pointer(&self) -> bool {
+        self.grip_drag.is_some()
+    }
+
     fn group(&self, id: &str) -> Option<&BoltGroupView> {
         let id = ElementId::parse(id).ok()?;
         self.groups.iter().find(|group| group.id == id)
     }
 
-    /// The selected groups' committed bearings, pinned to the revision being drawn.
+    pub(super) fn has_revision(&self, snapshot: &ViewSnapshot) -> bool {
+        self.groups_base
+            .as_ref()
+            .is_some_and(|base| base.manifest_digest == snapshot.pin().revision().to_string())
+    }
+
+    /// The selected groups' committed endpoints and bearings, pinned to the revision being drawn.
     pub(super) fn selected_centres(
         &mut self,
         ids: &[String],
         snapshot: &ViewSnapshot,
-    ) -> &[(ElementId, Vec<[f64; 3]>)] {
-        if !self
-            .groups_base
-            .as_ref()
-            .is_some_and(|base| base.manifest_digest == snapshot.pin().revision().to_string())
-        {
+    ) -> &[SelectedBoltOverlay] {
+        if !self.has_revision(snapshot) {
             return &[];
         }
         if self.centres_for != ids {
@@ -632,7 +678,12 @@ impl Panel {
                 .iter()
                 .filter_map(|id| {
                     let group = self.group(id)?;
-                    Some((group.id, group.spec.placed().ok()?.bearings_mm))
+                    Some(SelectedBoltOverlay {
+                        id: group.id,
+                        point1_mm: group.spec.point1_mm,
+                        point2_mm: group.spec.point2_mm,
+                        bearings_mm: group.spec.placed().ok()?.bearings_mm,
+                    })
                 })
                 .collect();
             self.centres_for = ids.to_vec();
@@ -724,6 +775,28 @@ impl Panel {
         self.point2 = None;
     }
 
+    /// Enters clean creation mode on the Bolt bench, discarding any loaded selection edit state.
+    pub(super) fn enter_create(&mut self, hole_only: bool) {
+        self.exit_edit();
+        self.hole_only_tool = hole_only;
+        if hole_only {
+            self.holes = Holes::Only;
+            self.name = "Bolt holes".into();
+        } else {
+            self.holes = Holes::Generate;
+            self.name = "Bolt group".into();
+        }
+        self.form_for = None;
+        self.grip_drag = None;
+        self.note = None;
+        if self.designation.is_empty()
+            && let Some(first) = self.catalogue.first()
+        {
+            self.designation = first.designation.clone();
+            self.standard = standard_name(first);
+        }
+    }
+
     /// Returns the bench to the create flow: the edit target and the stored plane normal go,
     /// the library fields and their listing stay.
     fn exit_edit(&mut self) {
@@ -771,6 +844,7 @@ impl Panel {
         self.depth = clean(spec.depth_mm);
         self.offset_start = clean(spec.offset_start_mm);
         self.count = (spec.spacings_mm.len().saturating_add(1)).to_string();
+        self.spacings = format_distances(&spec.spacings_mm);
         match spec.spacing_mode.as_str() {
             "pitch" => {
                 self.spacing = Spacing::Pitch;
@@ -782,24 +856,14 @@ impl Panel {
             }
             _ => {
                 self.spacing = Spacing::List;
-                self.spacings = spec
-                    .spacings_mm
-                    .iter()
-                    .map(|gap| clean(*gap))
-                    .collect::<Vec<_>>()
-                    .join(" ");
             }
         }
-        self.row_spacings = spec
-            .row_spacings_mm
-            .iter()
-            .map(|gap| clean(*gap))
-            .collect::<Vec<_>>()
-            .join(" ");
+        self.row_spacings = format_distances(&spec.row_spacings_mm);
         self.washer_head = spec.washer_under_head;
         self.washer_nut = spec.washer_under_nut;
         self.holes = match HoleMode::from_token(&spec.hole_mode) {
             Some(HoleMode::None) => Holes::Quiet,
+            Some(HoleMode::Only) => Holes::Only,
             _ => Holes::Generate,
         };
         self.clearance = spec.hole_clearance_mm.map_or_else(String::new, clean);
@@ -839,6 +903,36 @@ fn clean(value: f64) -> String {
     } else {
         text
     }
+}
+
+/// Formats stored distances back into compact detailer notation, grouping equal consecutive
+/// distances as `n*v` (for example `[80.0, 80.0]` as `2*80`).
+fn format_distances(values: &[f64]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current: Option<(String, usize)> = None;
+    let push_run = |parts: &mut Vec<String>, text: String, run: usize| {
+        if run > 1 {
+            parts.push(format!("{run}*{text}"));
+        } else {
+            parts.push(text);
+        }
+    };
+    for &value in values {
+        let text = clean(value);
+        match &mut current {
+            Some((prev, run)) if *prev == text => *run = run.saturating_add(1),
+            Some((prev, run)) => {
+                let finished = std::mem::replace(prev, text);
+                let count = std::mem::replace(run, 1);
+                push_run(&mut parts, finished, count);
+            }
+            None => current = Some((text, 1)),
+        }
+    }
+    if let Some((text, run)) = current {
+        push_run(&mut parts, text, run);
+    }
+    parts.join(" ")
 }
 
 /// One typed number of the form: a finite decimal, as the command takes it.
@@ -933,15 +1027,18 @@ fn checked_placement(panel: &Panel) -> Result<Placement, String> {
     if name.len() > MAX_TEXT {
         return Err(format!("Name: at most {MAX_TEXT} bytes"));
     }
-    if panel.parts.len() < 2 {
-        return Err("Pick the main part, then the secondary part, in the model view.".into());
+    if panel.parts.is_empty() {
+        return Err("Pick the main part in the model view.".into());
     }
-    if panel
-        .parts
-        .windows(2)
-        .any(|pair| pair.first() == pair.last())
-    {
-        return Err("A group connects distinct parts; pick a different secondary part.".into());
+    for (index, part) in panel.parts.iter().enumerate() {
+        if panel
+            .parts
+            .iter()
+            .skip(index + 1)
+            .any(|other| other == part)
+        {
+            return Err("A group connects distinct parts; pick a different secondary part.".into());
+        }
     }
     let (Some(point1), Some(point2)) = (panel.point1, panel.point2) else {
         return Err(
@@ -1026,6 +1123,7 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
             length: None,
             hole_mode: Some(match panel.holes {
                 Holes::Generate => HoleMode::Generate,
+                Holes::Only => HoleMode::Only,
                 Holes::Quiet => HoleMode::None,
             }),
             hole_clearance_mm,
@@ -1057,9 +1155,10 @@ fn edit_request(
     })
 }
 
-/// The preview the Bolt bench draws for the form as filled: the row line, a marker at every
-/// fastener bearing and the outline of every generated hole, all world millimetres. The
-/// engine decides it over the parts the snapshot shows; it is display only.
+/// The preview the Bolt bench and the bolt properties form draw for the form as filled: the
+/// row line, a marker at every fastener bearing and the outline of every candidate hole, all
+/// world millimetres. Offending bolts and holes (extending outside a plate, overlapping each
+/// other, or missing the connected parts) are flagged so the viewport highlights them in red.
 pub(crate) struct BoltDraft {
     /// The row's first point.
     pub(crate) point1: [f64; 3],
@@ -1067,8 +1166,16 @@ pub(crate) struct BoltDraft {
     pub(crate) point2: [f64; 3],
     /// The bearing point of every fastener the row places.
     pub(crate) bearings_mm: Vec<[f64; 3]>,
-    /// Every generated hole as its world circle polygon at the plate's mid-plane height.
+    /// Per-bearing flag aligned with [`Self::bearings_mm`]: `true` when the fastener misses the
+    /// parts or generates an invalid hole.
+    pub(crate) invalid_bearings: Vec<bool>,
+    /// Every candidate hole as its world circle polygon at the plate's mid-plane height.
     pub(crate) holes_mm: Vec<Vec<[f64; 3]>>,
+    /// Per-hole flag aligned with [`Self::holes_mm`]: `true` when the hole protrudes outside its
+    /// plate or overlaps another hole.
+    pub(crate) invalid_holes: Vec<bool>,
+    /// A short diagnostic hint when the preview detects invalid geometry.
+    pub(crate) warning: Option<String>,
 }
 
 /// The picked parts' geometry the preview's hole decision reads, as the snapshot on screen
@@ -1078,6 +1185,11 @@ struct PreviewGeometry {
     /// flat plate the contour extents and the material band of its thickness side, the same
     /// box the commit's adapter decides in).
     slabs: BTreeMap<ElementId, Bounds>,
+    /// Every flat plate's 2D outer outline segments in element-local XY, with interior hole
+    /// loops excluded so editing an existing group never collides with its own previous holes.
+    outlines: BTreeMap<ElementId, Vec<[[f64; 2]; 2]>>,
+    /// Conservative world-space bounds of every shown part, for crossing checks.
+    world_bounds: BTreeMap<ElementId, Bounds>,
     /// Every shown part's placement.
     placements: BTreeMap<ElementId, PartPlacement>,
     /// The linear members among the parts.
@@ -1089,6 +1201,234 @@ struct PreviewGeometry {
     undecided: BTreeSet<ElementId>,
 }
 
+/// Extracts the 2D outer boundary segments of a flat plate from its validated `BCMESH01` blob
+/// and face table: boundary edges of the `:f.z1` top cap that are not shared with a hole wall
+/// (`cut:f.h*` or `:f.c*`). Falls back to the four sides of `slab` if no cap loop is found.
+fn plate_outer_segments(
+    mesh: &beamcraft_engine::query::mesh::MeshEntry,
+    face_table: &[String],
+    slab: Bounds,
+) -> Vec<[[f64; 2]; 2]> {
+    let fallback = || {
+        let [[x0, y0, _], [x1, y1, _]] = slab;
+        vec![
+            [[x0, y0], [x1, y0]],
+            [[x1, y0], [x1, y1]],
+            [[x1, y1], [x0, y1]],
+            [[x0, y1], [x0, y0]],
+        ]
+    };
+    let parsed = (|| -> Option<Vec<[[f64; 2]; 2]>> {
+        let bytes = mesh.bytes();
+        let read_u16 = |off: usize| -> Option<u16> {
+            Some(u16::from_le_bytes(
+                bytes.get(off..off.checked_add(2)?)?.try_into().ok()?,
+            ))
+        };
+        let read_u32 = |off: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(
+                bytes.get(off..off.checked_add(4)?)?.try_into().ok()?,
+            ))
+        };
+        let read_f64 = |off: usize| -> Option<f64> {
+            Some(f64::from_bits(u64::from_le_bytes(
+                bytes.get(off..off.checked_add(8)?)?.try_into().ok()?,
+            )))
+        };
+        let v = usize::try_from(mesh.vertex_count()).ok()?;
+        let t = usize::try_from(mesh.triangle_count()).ok()?;
+        let mut vertices = Vec::with_capacity(v);
+        for idx in 0..v {
+            let base = 32usize.checked_add(idx.checked_mul(24)?)?;
+            vertices.push([read_f64(base)?, read_f64(base.checked_add(8)?)?]);
+        }
+        let index_start = 32usize.checked_add(v.checked_mul(24)?)?;
+        let indices_padded = (t.checked_mul(12)?.checked_add(7)?) & !7;
+        let face_start = index_start.checked_add(indices_padded)?;
+        let mut hole_edges = BTreeSet::new();
+        let mut cap_edges = Vec::new();
+        let mut cap_set = BTreeSet::new();
+        for tri in 0..t {
+            let tri_off = index_start.checked_add(tri.checked_mul(12)?)?;
+            let a = read_u32(tri_off)?;
+            let b = read_u32(tri_off.checked_add(4)?)?;
+            let c = read_u32(tri_off.checked_add(8)?)?;
+            let face_idx = usize::from(read_u16(face_start.checked_add(tri.checked_mul(2)?)?)?);
+            let face_name = face_table.get(face_idx).map_or("", String::as_str);
+            if face_name.starts_with("cut:f.h") || face_name.contains(":f.c") {
+                for (u, w) in [(a, b), (b, c), (c, a)] {
+                    hole_edges.insert((u.min(w), u.max(w)));
+                }
+            } else if face_name.ends_with(":f.z1") {
+                for edge in [(a, b), (b, c), (c, a)] {
+                    cap_edges.push(edge);
+                    cap_set.insert(edge);
+                }
+            }
+        }
+        let mut segments = Vec::new();
+        for (u, w) in cap_edges {
+            if !cap_set.contains(&(w, u)) && !hole_edges.contains(&(u.min(w), u.max(w))) {
+                let pu = *vertices.get(usize::try_from(u).ok()?)?;
+                let pw = *vertices.get(usize::try_from(w).ok()?)?;
+                if (pu[0] - pw[0]).hypot(pu[1] - pw[1]) > 1e-9 {
+                    segments.push([pu, pw]);
+                }
+            }
+        }
+        (!segments.is_empty()).then_some(segments)
+    })();
+    parsed.unwrap_or_else(fallback)
+}
+
+fn point_segment_dist_sq(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq <= 1e-18 {
+        0.0
+    } else {
+        ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq
+    }
+    .clamp(0.0, 1.0);
+    let [qx, qy] = [a[0] + t * dx, a[1] + t * dy];
+    (p[0] - qx).powi(2) + (p[1] - qy).powi(2)
+}
+
+fn segments_intersect_2d(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> bool {
+    let min_max = |p: [f64; 2], q: [f64; 2], axis: usize| {
+        let pv = p.get(axis).copied().unwrap_or(0.0);
+        let qv = q.get(axis).copied().unwrap_or(0.0);
+        (pv.min(qv), pv.max(qv))
+    };
+    let (ax0, ax1) = min_max(a1, a2, 0);
+    let (bx0, bx1) = min_max(b1, b2, 0);
+    let (ay0, ay1) = min_max(a1, a2, 1);
+    let (by0, by1) = min_max(b1, b2, 1);
+    if ax1 < bx0 - 1e-7 || bx1 < ax0 - 1e-7 || ay1 < by0 - 1e-7 || by1 < ay0 - 1e-7 {
+        return false;
+    }
+    if point_segment_dist_sq(a1, b1, b2) <= 1e-10
+        || point_segment_dist_sq(a2, b1, b2) <= 1e-10
+        || point_segment_dist_sq(b1, a1, a2) <= 1e-10
+        || point_segment_dist_sq(b2, a1, a2) <= 1e-10
+    {
+        return true;
+    }
+    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let d1 = cross(a1, a2, b1);
+    let d2 = cross(a1, a2, b2);
+    let d3 = cross(b1, b2, a1);
+    let d4 = cross(b1, b2, a2);
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+fn point_strictly_inside_outline(p: [f64; 2], outer: &[[[f64; 2]; 2]]) -> bool {
+    let mut inside = false;
+    let [px, py] = p;
+    for &[a, b] in outer {
+        if point_segment_dist_sq(p, a, b) <= 1e-8 {
+            return false;
+        }
+        let ([ax, ay], [bx, by]) = (a, b);
+        if (ay > py) != (by > py) {
+            let x_at = ax + (py - ay) * (bx - ax) / (by - ay);
+            if px < x_at {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn hole_fits_plate(polygon: &[[f64; 2]], outer: &[[[f64; 2]; 2]]) -> bool {
+    if polygon.len() < 3 || outer.is_empty() {
+        return false;
+    }
+    if !polygon
+        .iter()
+        .all(|&pt| point_strictly_inside_outline(pt, outer))
+    {
+        return false;
+    }
+    for (idx, &p1) in polygon.iter().enumerate() {
+        let Some(&p2) = polygon.get((idx + 1) % polygon.len()) else {
+            continue;
+        };
+        if outer
+            .iter()
+            .any(|&[a, b]| segments_intersect_2d(p1, p2, a, b))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn polygons_overlap_2d(poly_a: &[[f64; 2]], poly_b: &[[f64; 2]]) -> bool {
+    let edges = |poly: &[[f64; 2]]| -> Vec<[[f64; 2]; 2]> {
+        poly.iter()
+            .enumerate()
+            .filter_map(|(i, &p1)| poly.get((i + 1) % poly.len()).map(|&p2| [p1, p2]))
+            .collect()
+    };
+    let ea = edges(poly_a);
+    let eb = edges(poly_b);
+    for &[a1, a2] in &ea {
+        for &[b1, b2] in &eb {
+            if segments_intersect_2d(a1, a2, b1, b2) {
+                return true;
+            }
+        }
+    }
+    poly_a
+        .first()
+        .is_some_and(|&p| point_strictly_inside_outline(p, &eb))
+        || poly_b
+            .first()
+            .is_some_and(|&p| point_strictly_inside_outline(p, &ea))
+}
+
+fn local_vector(placement: &PartPlacement, world: [f64; 3]) -> [f64; 3] {
+    let [qx, qy, qz, qw] = placement.orientation_xyzw;
+    beamcraft_engine::solid::rotate_vector(world, [-qx, -qy, -qz, qw])
+}
+
+fn local_point(placement: &PartPlacement, world: [f64; 3]) -> [f64; 3] {
+    let [tx, ty, tz] = placement.translation_mm;
+    local_vector(placement, [world[0] - tx, world[1] - ty, world[2] - tz])
+}
+
+fn ray_crosses_box(origin: &[f64; 3], axis: &[f64; 3], bounds: &Bounds) -> bool {
+    let [low_axis, high_axis] = *bounds;
+    let mut enter = 0.0_f64;
+    let mut exit = f64::INFINITY;
+    for ((d, at), (low, high)) in axis
+        .iter()
+        .zip(origin.iter())
+        .zip(low_axis.iter().zip(high_axis.iter()))
+    {
+        let (at, low, high, d) = (*at, *low, *high, *d);
+        if d.abs() < 1e-12 {
+            if at < low || at > high {
+                return false;
+            }
+        } else {
+            let mut near = (low - at) / d;
+            let mut far = (high - at) / d;
+            if near > far {
+                core::mem::swap(&mut near, &mut far);
+            }
+            enter = enter.max(near);
+            exit = exit.min(far);
+        }
+    }
+    let start = enter.max(0.0);
+    exit.is_finite() && exit > start
+}
+
 /// Reads [`PreviewGeometry`] for the picked parts. The hole decision carries any placement
 /// rotation into the element-local frame and refuses a member, as the commit's does (issue 555
 /// finding 2). A part whose mesh the snapshot does not carry is left out, so the decision
@@ -1096,6 +1436,8 @@ struct PreviewGeometry {
 fn preview_geometry(snapshot: &ViewSnapshot, parts: &[ElementId]) -> PreviewGeometry {
     let mut geometry = PreviewGeometry {
         slabs: BTreeMap::new(),
+        outlines: BTreeMap::new(),
+        world_bounds: BTreeMap::new(),
         placements: BTreeMap::new(),
         members: BTreeSet::new(),
         undecided: BTreeSet::new(),
@@ -1104,12 +1446,23 @@ fn preview_geometry(snapshot: &ViewSnapshot, parts: &[ElementId]) -> PreviewGeom
         let Some(entry) = snapshot.element(part) else {
             continue;
         };
+        if let Ok(bounds) = snapshot.element_bounds(part) {
+            geometry.world_bounds.insert(
+                *part,
+                [bounds.min.map(f64::from), bounds.max.map(f64::from)],
+            );
+        }
         if steel::kernel::ruled::is_loft_face_table(&entry.full_face_table) {
             geometry.undecided.insert(*part);
-        } else if let Some(local) = snapshot
-            .mesh(&entry.full.mesh_digest)
-            .and_then(|mesh| mesh.local_bounds())
+        } else if let Some(mesh) = snapshot.mesh(&entry.full.mesh_digest)
+            && let Some(local) = mesh.local_bounds()
         {
+            if !entry.kind.is_linear_member() {
+                geometry.outlines.insert(
+                    *part,
+                    plate_outer_segments(mesh, &entry.full_face_table, local),
+                );
+            }
             geometry.slabs.insert(*part, local);
         }
         geometry.placements.insert(
@@ -1159,8 +1512,9 @@ fn hole_world_rings(
 }
 
 /// Paints the bolt preview over one pane, as the member draft paints: projection only, the
-/// scene beneath untouched. The row line is soft, the bearings are dots, the holes are
-/// outlined circles; a ring any point of which does not project is skipped whole.
+/// scene beneath untouched. Valid bearings and holes draw in the link accent; invalid ones
+/// (protruding outside a plate, overlapping another hole, or missing the parts) draw in the
+/// theme's error red so the user sees which fields to adjust.
 pub(crate) fn paint_bolt_draft(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1168,23 +1522,144 @@ pub(crate) fn paint_bolt_draft(
     origin: [f64; 3],
     draft: &BoltDraft,
 ) {
-    let project = |point| crate::grid::project(point, rect, view, origin);
+    paint_bolt_draft_clipped(ui, rect, view, origin, draft, &[]);
+}
+
+/// Paints [`BoltDraft`] clipped against active view cut planes.
+pub(super) fn paint_bolt_draft_clipped(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    view: &View,
+    origin: [f64; 3],
+    draft: &BoltDraft,
+    planes: &[ClipPlane],
+) {
+    let visible = |point: [f64; 3]| planes.iter().all(|plane| plane.distance(point) >= 0.0);
+    let project = |point: [f64; 3]| {
+        visible(point)
+            .then(|| crate::grid::project(point, rect, view, origin))
+            .flatten()
+    };
     let painter = ui.painter_at(rect);
-    let color = crate::theme::Palette::current(ui).link;
-    if let (Some(a), Some(b)) = (project(draft.point1), project(draft.point2)) {
-        painter.line_segment([a, b], egui::Stroke::new(1.5, color.gamma_multiply(0.6)));
-    }
-    paint_bolt_centres(&painter, rect, view, origin, &draft.bearings_mm, &[], color);
-    let stroke = egui::Stroke::new(1.5, color);
-    for hole in &draft.holes_mm {
+    let palette = crate::theme::Palette::current(ui);
+    let ok_color = palette.link;
+    let err_color = palette.error;
+    let ok_stroke = egui::Stroke::new(1.5, ok_color);
+    let err_stroke = egui::Stroke::new(2.0, err_color);
+    for (idx, hole) in draft.holes_mm.iter().enumerate() {
+        let bad = draft.invalid_holes.get(idx).copied().unwrap_or(false);
         let mut ring = hole.iter().filter_map(|p| project(*p)).collect::<Vec<_>>();
-        if ring.len() == hole.len()
-            && ring.len() >= 3
-            && let Some(first) = ring.first().copied()
-        {
-            ring.push(first);
-            painter.add(egui::Shape::line(ring, stroke));
+        if ring.len() == hole.len() && ring.len() >= 3 {
+            if bad {
+                painter.add(egui::Shape::convex_polygon(
+                    ring,
+                    err_color.gamma_multiply(0.18),
+                    err_stroke,
+                ));
+            } else if let Some(first) = ring.first().copied() {
+                ring.push(first);
+                painter.add(egui::Shape::line(ring, ok_stroke));
+            }
         }
+    }
+    for (idx, &bearing) in draft.bearings_mm.iter().enumerate() {
+        let Some(pos) = project(bearing) else {
+            continue;
+        };
+        if draft.invalid_bearings.get(idx).copied().unwrap_or(false) {
+            painter.circle_filled(pos, 4.5, err_color);
+            let d = 5.5;
+            let cross = egui::Stroke::new(1.8, err_color);
+            painter.line_segment([pos - egui::vec2(d, d), pos + egui::vec2(d, d)], cross);
+            painter.line_segment([pos + egui::vec2(-d, d), pos + egui::vec2(d, -d)], cross);
+        } else {
+            painter.circle_filled(pos, 4.0, ok_color);
+        }
+    }
+    paint_bolt_endpoints(
+        &painter,
+        rect,
+        view,
+        origin,
+        draft.point1,
+        draft.point2,
+        planes,
+        palette,
+    );
+}
+
+/// Paints the start handle (`Point 1`) at its projected screen spot.
+pub(super) fn paint_bolt_start_marker(painter: &egui::Painter, pos: egui::Pos2) {
+    let square = egui::Rect::from_center_size(pos, egui::Vec2::splat(8.0));
+    painter.add(egui::epaint::RectShape::new(
+        square,
+        1.0,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.5, crate::theme::BRAND),
+        egui::StrokeKind::Outside,
+    ));
+}
+
+/// Paints the authored start (`1`, filled square) and end (`2`, hollow square) points of a bolt
+/// group together with the soft reference line between them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_bolt_endpoints(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &View,
+    origin: [f64; 3],
+    point1: [f64; 3],
+    point2: [f64; 3],
+    planes: &[ClipPlane],
+    palette: crate::theme::Palette,
+) {
+    let visible = |point: [f64; 3]| planes.iter().all(|plane| plane.distance(point) >= 0.0);
+    let p1 = visible(point1)
+        .then(|| crate::grid::project(point1, rect, view, origin))
+        .flatten();
+    let p2 = visible(point2)
+        .then(|| crate::grid::project(point2, rect, view, origin))
+        .flatten();
+    if let (Some(a), Some(b)) = (p1, p2) {
+        painter.line_segment(
+            [a, b],
+            egui::Stroke::new(1.5, palette.link.gamma_multiply(0.6)),
+        );
+    }
+    let (off1, off2) = match (p1, p2) {
+        (Some(a), Some(b)) if (b - a).length() > 1.0 => {
+            let dir = (b - a).normalized();
+            (-dir * 13.0, dir * 13.0)
+        }
+        _ => (egui::vec2(-11.0, -11.0), egui::vec2(11.0, -11.0)),
+    };
+    let font = egui::FontId::proportional(11.5);
+    if let Some(a) = p1 {
+        paint_bolt_start_marker(painter, a);
+        painter.text(
+            a + off1,
+            egui::Align2::CENTER_CENTER,
+            "1",
+            font.clone(),
+            palette.link,
+        );
+    }
+    if let Some(b) = p2 {
+        let square = egui::Rect::from_center_size(b, egui::Vec2::splat(8.0));
+        painter.add(egui::epaint::RectShape::new(
+            square,
+            1.0,
+            palette.surface,
+            egui::Stroke::new(2.0, palette.link),
+            egui::StrokeKind::Outside,
+        ));
+        painter.text(
+            b + off2,
+            egui::Align2::CENTER_CENTER,
+            "2",
+            font,
+            palette.link,
+        );
     }
 }
 
@@ -1210,15 +1685,41 @@ pub(super) fn paint_bolt_centres(
 impl App {
     pub(super) fn bolt_picking_point(&self) -> bool {
         self.bench == super::workbench::Bench::Bolt
+            && self.bolt.edit_target.is_none()
             && self.bolt.parts_done
             && self.bolt.point2.is_none()
     }
 
-    /// Resolves a placement click on the viewport: pick parts until confirmed, then pick the
-    /// points on the work plane.
-    /// With an active model view only what the view shows can be picked (V12), as selection does.
+    /// Short guidance for the status bar while creating a new bolt or hole group on the Bolt bench.
+    pub(super) fn bolt_creation_prompt(&self) -> &'static str {
+        match (
+            self.bolt.parts_done,
+            self.bolt.parts.len(),
+            self.bolt.point1.is_some(),
+            self.bolt.point2.is_some(),
+        ) {
+            (false, 0, _, _) => "Click the main part in the model view.",
+            (false, _, _, _) => {
+                "Click another part to include it, or middle-click / Enter to finish picking parts."
+            }
+            (_, _, false, _) => "Click the first point on the work plane.",
+            (_, _, true, false) => "Pick the second point, or aim, type a length and press Enter.",
+            _ if self.bolt.hole_only_tool || self.bolt.holes == Holes::Only => {
+                "Click Create holes to place the group, or Clear picks to re-pick."
+            }
+            _ => "Click Create bolts to place the group, or Clear picks to re-pick.",
+        }
+    }
+
+    /// Resolves a placement click on the viewport during creation: pick parts until confirmed,
+    /// then pick the two points on the work plane. Once both points are picked (or while editing
+    /// an existing group), viewport clicks never overwrite the line.
     pub(crate) fn bolt_click(&mut self, ray: Ray) {
-        if self.other_command_running() || self.bolt.busy() {
+        if self.other_command_running()
+            || self.bolt.busy()
+            || self.bolt.edit_target.is_some()
+            || self.bolt.point2.is_some()
+        {
             return;
         }
         let Some(loaded) = &self.loaded else {
@@ -1356,16 +1857,14 @@ impl App {
         input
     }
 
-    /// Finishes part picking (the middle click): the bench then picks the two points. Needs the
-    /// main part and at least one secondary part. Returns whether the click was consumed.
+    /// Finishes part picking (middle-click or Enter): the bench then picks the two points. Needs
+    /// at least one picked part. Returns whether the gesture was consumed.
     pub(crate) fn finish_bolt_parts(&mut self) -> bool {
         if self.bench != super::workbench::Bench::Bolt || self.bolt.parts_done {
             return false;
         }
-        if self.bolt.parts.len() < 2 {
-            self.bolt.note = Some(Err(
-                "Pick the main part and at least one secondary part first.".into(),
-            ));
+        if self.bolt.parts.is_empty() {
+            self.bolt.note = Some(Err("Pick at least one part first.".into()));
             return true;
         }
         self.bolt.parts_done = true;
@@ -1453,9 +1952,9 @@ impl App {
         }
     }
 
-    /// Starts the listing of placed groups when the operation lane is free.
+    /// Starts the listing of placed groups when no listing is already running.
     pub(crate) fn bolt_load(&mut self) {
-        if self.other_command_running() || self.bolt.groups_job.is_some() {
+        if self.source.read_only() || self.bolt.groups_job.is_some() {
             return;
         }
         let store = self.source.store.clone();
@@ -1486,11 +1985,9 @@ impl App {
         })
     }
 
-    /// Starts a definition fetch for the preview. Tracks the pair so each request runs once.
+    /// Starts a definition fetch for the preview, superseding any earlier fetch for a previous
+    /// designation. Tracks the pair so each request runs once.
     pub(crate) fn start_spec_load(&mut self, pair: (String, String)) {
-        if self.other_command_running() {
-            return;
-        }
         let query = LibraryFastener {
             library: pair.0.clone(),
             designation: pair.1.clone(),
@@ -1623,6 +2120,9 @@ impl App {
                         self.editor.rename_selected(&id, name);
                     }
                     self.bolt.groups = groups;
+                    if self.props.head_stamp().is_none() {
+                        self.props.observe_head(base.clone());
+                    }
                     self.bolt.groups_base = base;
                     self.bolt.centres_for.clear();
                     self.bolt.centres.clear();
@@ -1667,8 +2167,15 @@ impl App {
                     self.bolt.clear_placement();
                 }
                 self.props.observe_head(Some(changed.revision.into()));
+                let hole_only = self.bolt.holes == Holes::Only;
                 self.bolt.note = Some(Ok(if updated {
-                    "Updated bolt group.".into()
+                    if hole_only {
+                        "Updated bolt holes.".into()
+                    } else {
+                        "Updated bolt group.".into()
+                    }
+                } else if hole_only {
+                    "Created bolt holes. Pick new parts, or press Esc to finish.".into()
                 } else {
                     "Created bolt group. Pick new parts, or press Esc to finish.".into()
                 }));
@@ -1730,6 +2237,12 @@ impl App {
             && self.bolt.form_for.as_ref().is_some_and(|(target, base)| {
                 target == id && base.as_ref() == self.props.head_stamp()
             });
+        let live_warning = ready
+            .then(|| self.previewing_selected_bolt())
+            .flatten()
+            .filter(|target| *target == id)
+            .and_then(|_| self.bolt_draft())
+            .and_then(|draft| draft.warning);
         let busy = self.bolt.busy() || self.other_command_running();
         if crate::theme::button(ui, crate::theme::Kind::Primary, "Apply", ready && !busy).clicked()
         {
@@ -1739,11 +2252,22 @@ impl App {
             match &self.bolt.note {
                 Some(Err(message)) => {
                     ui.colored_label(super::RED, message);
+                    if let Some(warning) = &live_warning {
+                        ui.colored_label(super::RED, warning);
+                    }
                 }
                 Some(Ok(message)) => {
-                    ui.label(message);
+                    if let Some(warning) = &live_warning {
+                        ui.colored_label(super::RED, warning);
+                    } else {
+                        ui.label(message);
+                    }
                 }
-                None => {}
+                None => {
+                    if let Some(warning) = &live_warning {
+                        ui.colored_label(super::RED, warning);
+                    }
+                }
             }
         }
     }
@@ -1829,78 +2353,583 @@ impl App {
         }
     }
 
-    /// The preview the Bolt bench draws for the form as filled: the row and the holes the
-    /// engine decides over the parts the snapshot shows. `None` draws nothing — a command
-    /// running, an incomplete form, a definition the form has not fetched yet, a part the
-    /// snapshot does not show, or an engine refusal. Display only: the commit still asks the
-    /// engine, like the member ghost.
+    /// Whether the single selected bolt group on the Select bench has unapplied edits or a
+    /// failed commit, so the viewport overlays its live preview (including invalid red holes).
+    pub(super) fn previewing_selected_bolt(&self) -> Option<&str> {
+        if self.bench != super::workbench::Bench::Select || self.selection_ids().len() != 1 {
+            return None;
+        }
+        let id = self.props.selected()?;
+        if self.bolt.edit_target.as_deref() != Some(id)
+            || !self.bolt.form_for.as_ref().is_some_and(|(target, base)| {
+                target == id && base.as_ref() == self.props.head_stamp()
+            })
+        {
+            return None;
+        }
+        (matches!(self.bolt.note, Some(Err(_))) || self.bolt_form_dirty(id)).then_some(id)
+    }
+
+    fn bolt_form_dirty(&self, id: &str) -> bool {
+        if self.bolt.grip_drag.is_some() {
+            return true;
+        }
+        let Some(listed) = self.bolt.group(id) else {
+            return false;
+        };
+        if self.bolt.name.trim() != listed.name {
+            return true;
+        }
+        if self.bolt.fastener_touched
+            && self.bolt.pinned_designation.as_deref() != Some(self.bolt.designation.as_str())
+        {
+            return true;
+        }
+        let Ok((_, input)) = group_input(&self.bolt, self.bolt_plane_normal()) else {
+            return true;
+        };
+        let spec = &listed.spec;
+        let diff = |a: f64, b: f64| (a - b).abs() > 1e-6;
+        let diff_pt =
+            |a: [f64; 3], b: [f64; 3]| diff(a[0], b[0]) || diff(a[1], b[1]) || diff(a[2], b[2]);
+        diff_pt(input.point1_mm, spec.point1_mm)
+            || diff_pt(input.point2_mm, spec.point2_mm)
+            || diff(input.offset_start_mm, spec.offset_start_mm)
+            || diff(input.on_plane_mm, spec.on_plane_mm)
+            || diff(input.rotation_rad, spec.rotation_rad)
+            || diff(input.depth_mm, spec.depth_mm)
+            || input.washer_under_head != Some(spec.washer_under_head)
+            || input.washer_under_nut != Some(spec.washer_under_nut)
+            || input.hole_mode != HoleMode::from_token(&spec.hole_mode)
+            || match (input.hole_clearance_mm, spec.hole_clearance_mm) {
+                (Some(a), Some(b)) => diff(a, b),
+                (None, None) => false,
+                _ => true,
+            }
+            || input.row_spacings_mm.as_deref() != Some(spec.row_spacings_mm.as_slice())
+            || input.spacing != spec.spacing()
+    }
+
+    /// Static warning message for the status bar when the active Bolt bench draft is invalid.
+    pub(super) fn bolt_draft_warning(&self) -> Option<&'static str> {
+        let draft = self.bolt_draft()?;
+        let text = draft.warning.as_deref()?;
+        if text.contains("no bolt crosses") {
+            Some("Red preview: no bolt crosses every picked part.")
+        } else if text.contains("60°") {
+            Some("Red preview: bolt axis is more than 60° off a plate normal.")
+        } else if text.contains("outside") && text.contains("overlap") {
+            Some("Red preview: some holes extend outside the plate and some overlap.")
+        } else if text.contains("overlap") {
+            Some("Red preview: bolt holes overlap.")
+        } else if text.contains("outside") {
+            Some("Red preview: bolts or holes extend outside the plate.")
+        } else {
+            Some("Preview: check bolt spacing and offsets.")
+        }
+    }
+
+    fn bolt_drag_target(
+        &self,
+        listed: &BoltGroupView,
+        end: BoltEnd,
+        view: &View,
+        rect: egui::Rect,
+        origin: [f64; 3],
+        pointer: egui::Pos2,
+    ) -> Option<([f64; 3], Option<SnapKind>)> {
+        let (original, other) = match end {
+            BoltEnd::Point1 => (listed.spec.point1_mm, listed.spec.point2_mm),
+            BoltEnd::Point2 => (listed.spec.point2_mm, listed.spec.point1_mm),
+        };
+        let ndc = crate::edit::ndc_of(
+            [pointer.x, pointer.y],
+            [rect.min.x, rect.min.y],
+            [rect.width(), rect.height()],
+        )?;
+        let ray = crate::edit::ray_through(view, ndc, origin)?;
+        let n = listed.spec.plane_normal_mm;
+        let denom = ray.direction[0] * n[0] + ray.direction[1] * n[1] + ray.direction[2] * n[2];
+        if !denom.is_finite() || denom.abs() <= 1e-9 {
+            return None;
+        }
+        let d = [
+            original[0] - ray.origin[0],
+            original[1] - ray.origin[1],
+            original[2] - ray.origin[2],
+        ];
+        let t = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / denom;
+        let raw = [
+            ray.origin[0] + t * ray.direction[0],
+            ray.origin[1] + t * ray.direction[1],
+            ray.origin[2] + t * ray.direction[2],
+        ];
+        if !raw.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (to, snap) = self
+            .snap_target(
+                ray,
+                raw,
+                self.flat_pick_plane(),
+                view,
+                rect.height(),
+                super::creation_panel::SnapGesture::DragPoint {
+                    from: Some(other),
+                    exclude: Some(listed.id),
+                },
+            )
+            .unwrap_or((raw, None));
+        let span_sq =
+            (to[0] - other[0]).powi(2) + (to[1] - other[1]).powi(2) + (to[2] - other[2]).powi(2);
+        (to.iter().all(|v| v.is_finite()) && span_sq > 1.0).then_some((to, snap))
+    }
+
+    /// Handles dragging the start (`1`) or end (`2`) endpoint grip of a selected bolt group on
+    /// the Select bench, committing one `update-bolt-group` edit on release.
+    pub(super) fn bolt_grip_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        view: &View,
+    ) -> bool {
+        const GRIP_RADIUS: f32 = 8.0;
+        let live = self.bench == super::workbench::Bench::Select
+            && !self.source.read_only()
+            && !self.beam_mode
+            && !self.plate_mode
+            && self.views.picking.is_none()
+            && self.two_point.is_none()
+            && self.selection_ids().len() == 1;
+        if !live {
+            self.bolt.grip_drag = None;
+            return false;
+        }
+        let Some(id) = self.props.selected().map(str::to_owned) else {
+            self.bolt.grip_drag = None;
+            return false;
+        };
+        let Some(origin) = self.loaded.as_ref().and_then(|loaded| {
+            self.bolt
+                .has_revision(&loaded.snapshot)
+                .then_some(loaded.summary.origin_mm)
+        }) else {
+            self.bolt.grip_drag = None;
+            return false;
+        };
+        let Some(listed) = self.bolt.group(&id).cloned() else {
+            self.bolt.grip_drag = None;
+            return false;
+        };
+        let rect = response.rect;
+
+        if let Some(drag) = self.bolt.grip_drag {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                match drag.end {
+                    BoltEnd::Point1 => self.bolt.point1 = Some(drag.original),
+                    BoltEnd::Point2 => self.bolt.point2 = Some(drag.original),
+                }
+                self.bolt.grip_drag = None;
+                ui.ctx().request_repaint();
+                return true;
+            }
+            let next = response
+                .interact_pointer_pos()
+                .and_then(|pos| self.bolt_drag_target(&listed, drag.end, view, rect, origin, pos))
+                .map(|(to, snap)| BoltGripDrag {
+                    end: drag.end,
+                    original: drag.original,
+                    to,
+                    snap,
+                })
+                .unwrap_or(drag);
+            match next.end {
+                BoltEnd::Point1 => self.bolt.point1 = Some(next.to),
+                BoltEnd::Point2 => self.bolt.point2 = Some(next.to),
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                self.bolt.grip_drag = None;
+                let moved = next
+                    .to
+                    .iter()
+                    .zip(next.original)
+                    .any(|(a, b)| (a - b).abs() > 1e-6);
+                if moved {
+                    self.start_bolt_commit();
+                }
+                ui.ctx().request_repaint();
+                return true;
+            }
+            if next != drag {
+                self.bolt.grip_drag = Some(next);
+                ui.ctx().request_repaint();
+            }
+            return true;
+        }
+
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && !self.other_command_running()
+            && !self.bolt.busy()
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        {
+            let candidates = [
+                (BoltEnd::Point1, listed.spec.point1_mm),
+                (BoltEnd::Point2, listed.spec.point2_mm),
+            ];
+            let hit = candidates
+                .into_iter()
+                .filter_map(|(end, world)| {
+                    let screen = crate::grid::project(world, rect, view, origin)?;
+                    let dist = screen.distance(press);
+                    (dist <= GRIP_RADIUS).then_some((end, world, dist))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some((end, original, _)) = hit {
+                let key = (id.clone(), self.bolt.groups_base.clone());
+                if self.bolt.form_for.as_ref() != Some(&key)
+                    || self.bolt.edit_target.as_deref() != Some(id.as_str())
+                {
+                    self.bolt.load_group(&listed);
+                    self.bolt.form_for = Some(key);
+                }
+                let (to, snap) = response
+                    .interact_pointer_pos()
+                    .and_then(|pos| self.bolt_drag_target(&listed, end, view, rect, origin, pos))
+                    .unwrap_or((original, None));
+                match end {
+                    BoltEnd::Point1 => self.bolt.point1 = Some(to),
+                    BoltEnd::Point2 => self.bolt.point2 = Some(to),
+                }
+                self.bolt.grip_drag = Some(BoltGripDrag {
+                    end,
+                    original,
+                    to,
+                    snap,
+                });
+                ui.ctx().request_repaint();
+                return true;
+            }
+        }
+        false
+    }
+
+    fn preview_fastener(&self) -> Option<PinnedFastener> {
+        let library = self.bolt.library.trim();
+        let designation = self.bolt.designation.trim();
+        if self
+            .bolt
+            .spec_for
+            .as_ref()
+            .is_some_and(|(listed_lib, listed_des)| {
+                listed_lib == library && listed_des == designation
+            })
+            && let Some(pinned) = self.bolt.spec.as_ref()
+        {
+            return Some(pinned.clone());
+        }
+        if !library.is_empty() {
+            return None;
+        }
+        let entry = self
+            .bolt
+            .catalogue
+            .iter()
+            .find(|e| !designation.is_empty() && e.designation == designation)
+            .or_else(|| {
+                let digest = self.bolt.pinned_digest.as_deref()?;
+                self.bolt
+                    .catalogue
+                    .iter()
+                    .find(|e| e.digest.as_deref() == Some(digest))
+            })?;
+        let d = entry.nominal_diameter_mm;
+        if !d.is_finite() || d <= 0.0 {
+            return None;
+        }
+        let clearance = if d >= 27.0 { 3.0 } else { 2.0 };
+        let digest = beamcraft_model::digest::Sha256::digest(entry.designation.as_bytes()).ok()?;
+        Some(PinnedFastener {
+            digest,
+            spec: steel::model::fastener::FastenerSpec {
+                designation: Some(entry.designation.clone()),
+                standard: entry.standard.clone(),
+                grade: entry.grade.clone(),
+                display_name: None,
+                kind: steel::model::fastener::FastenerKind::Bolt,
+                head_kind: steel::model::fastener::HeadKind::Hex,
+                nominal_diameter_mm: d,
+                head_across_flats_mm: d * 1.5,
+                head_height_mm: d * 0.65,
+                nut_across_flats_mm: Some(d * 1.5),
+                nut_height_mm: Some(d * 0.8),
+                washer: Some(steel::model::fastener::WasherSpec {
+                    inner_diameter_mm: d + 1.0,
+                    outer_diameter_mm: d * 1.8,
+                    thickness_mm: 3.0,
+                }),
+                hole_clearance_mm: clearance,
+                lengths_mm: vec![100.0],
+                thread_protrusion_mm: 5.0,
+                mass_each_kg: None,
+                washer_under_head: true,
+                washer_under_nut: true,
+                hole_mode: HoleMode::Generate,
+            },
+        })
+    }
+
+    /// The preview the Bolt bench and the bolt properties form draw for the form as filled: the
+    /// row and the holes over the parts the snapshot shows, including out-of-bounds or
+    /// overlapping holes flagged in red so the user can see which setting caused a refusal.
     pub(crate) fn bolt_draft(&self) -> Option<BoltDraft> {
         if self.bolt.busy() || self.other_command_running() {
             return None;
         }
         let loaded = self.loaded.as_ref()?;
-        let library = self.bolt.library.trim().to_owned();
-        let designation = self.bolt.designation.trim().to_owned();
-        if !self
-            .bolt
-            .spec_for
-            .as_ref()
-            .is_some_and(|(listed_library, listed_designation)| {
-                listed_library == library.as_str() && listed_designation == designation.as_str()
-            })
+        let fastener = self.preview_fastener()?;
+        let (_, input) = group_input(&self.bolt, self.bolt_plane_normal()).ok()?;
+        let input = self.seat_bolt_input(input);
+        let inputs = input.bind(fastener, None);
+        let row = match steel::engine::bolt::preview_row(&inputs) {
+            Ok(row) => row,
+            Err(error) => {
+                return Some(BoltDraft {
+                    point1: inputs.point1_mm,
+                    point2: inputs.point2_mm,
+                    bearings_mm: Vec::new(),
+                    invalid_bearings: Vec::new(),
+                    holes_mm: Vec::new(),
+                    invalid_holes: Vec::new(),
+                    warning: Some(format!("Preview: {}.", error.message)),
+                });
+            }
+        };
+        // The display budget: a preview past this many candidate holes is noise, and the
+        // commit's own caps still govern the real group.
+        if row
+            .bearings_mm
+            .len()
+            .saturating_mul(inputs.parts.len().max(1))
+            > MAX_PREVIEW_HOLES
         {
             return None;
         }
-        let fastener = self.bolt.spec.as_ref()?;
-        let (_, input) = group_input(&self.bolt, self.bolt_plane_normal()).ok()?;
-        let input = self.seat_bolt_input(input);
-        let inputs = input.bind(fastener.clone(), None);
-        let row = steel::engine::bolt::preview_row(&inputs).ok()?;
-        // The display budget: a preview past this many candidate holes is noise, and the
-        // commit's own caps still govern the real group.
-        if row.bearings_mm.len().saturating_mul(inputs.parts.len()) > MAX_PREVIEW_HOLES {
-            return None;
-        }
         let geometry = preview_geometry(&loaded.snapshot, &inputs.parts);
-        // The row and its bearings still draw over a ruled-loft plate; only its holes, which
-        // the commit decides in a box the snapshot does not carry, are left out.
-        let mut decided = inputs.clone();
-        decided
-            .parts
-            .retain(|part| !geometry.undecided.contains(part));
-        let holes = steel::engine::bolt::generate_holes(
-            &decided,
-            &row,
-            &geometry.slabs,
-            &geometry.placements,
-            &geometry.members,
-        )
-        .ok()?;
-        let holes_mm = hole_world_rings(&holes, &geometry.placements, &geometry.slabs);
+        let mut invalid_bearings = vec![false; row.bearings_mm.len()];
+        let mut bearing_crossed_any = vec![false; row.bearings_mm.len()];
+        let mut part_crossed = vec![false; inputs.parts.len()];
+        for (b_idx, &bearing) in row.bearings_mm.iter().enumerate() {
+            for (p_idx, part) in inputs.parts.iter().enumerate() {
+                let crosses = if !geometry.members.contains(part)
+                    && !geometry.undecided.contains(part)
+                    && let (Some(slab), Some(placement)) =
+                        (geometry.slabs.get(part), geometry.placements.get(part))
+                {
+                    let local = local_point(placement, bearing);
+                    let axis = local_vector(placement, row.z);
+                    ray_crosses_box(&local, &axis, slab)
+                } else if let Some(bounds) = geometry.world_bounds.get(part) {
+                    ray_crosses_box(&bearing, &row.z, bounds)
+                } else {
+                    false
+                };
+                if crosses {
+                    if let Some(flag) = bearing_crossed_any.get_mut(b_idx) {
+                        *flag = true;
+                    }
+                    if let Some(flag) = part_crossed.get_mut(p_idx) {
+                        *flag = true;
+                    }
+                }
+            }
+        }
+        let mut outside_parts = 0usize;
+        for (b_idx, &crossed) in bearing_crossed_any.iter().enumerate() {
+            if !crossed {
+                if let Some(flag) = invalid_bearings.get_mut(b_idx) {
+                    *flag = true;
+                }
+                outside_parts = outside_parts.saturating_add(1);
+            }
+        }
+        let missed_part = inputs.parts.iter().enumerate().any(|(idx, part)| {
+            loaded.snapshot.element(part).is_some()
+                && !part_crossed.get(idx).copied().unwrap_or(false)
+        });
+        if missed_part {
+            invalid_bearings.fill(true);
+        }
+
+        let mut holes_mm = Vec::new();
+        let mut invalid_holes = Vec::new();
+        let mut outside_holes = 0usize;
+        let mut overlap_pairs = 0usize;
+        let mut steep_angle = false;
+
+        if inputs.resolved_hole_mode() != HoleMode::None {
+            let diameter =
+                inputs.fastener.nominal_diameter_mm + inputs.resolved_hole_clearance_mm();
+            let first_flat = inputs
+                .parts
+                .iter()
+                .find(|part| {
+                    !geometry.members.contains(part)
+                        && !geometry.undecided.contains(part)
+                        && geometry.slabs.contains_key(part)
+                        && geometry.placements.contains_key(part)
+                })
+                .copied();
+
+            struct Candidate {
+                hole_idx: usize,
+                bearing_idx: usize,
+                centre: [f64; 2],
+                polygon: Vec<[f64; 2]>,
+            }
+
+            for part in &inputs.parts {
+                if geometry.members.contains(part) || geometry.undecided.contains(part) {
+                    continue;
+                }
+                let (Some(slab), Some(placement)) =
+                    (geometry.slabs.get(part), geometry.placements.get(part))
+                else {
+                    continue;
+                };
+                let axis = local_vector(placement, row.z);
+                if axis[2].abs() < 0.5 {
+                    steep_angle = true;
+                    invalid_bearings.fill(true);
+                    continue;
+                }
+                let mid_z = (slab[0][2] + slab[1][2]) / 2.0;
+                let mut candidates: Vec<Candidate> = Vec::new();
+                for (b_idx, &bearing) in row.bearings_mm.iter().enumerate() {
+                    let local = local_point(placement, bearing);
+                    let crosses_this = ray_crosses_box(&local, &axis, slab);
+                    let diagnostic_off_plate =
+                        !bearing_crossed_any.get(b_idx).copied().unwrap_or(false)
+                            && first_flat == Some(*part);
+                    if !crosses_this && !diagnostic_off_plate {
+                        continue;
+                    }
+                    let along = (mid_z - local[2]) / axis[2];
+                    let centre = [local[0] + axis[0] * along, local[1] + axis[1] * along];
+                    let Ok(polygon) = (steel::model::command::HoleSpec::Round {
+                        centre_mm: centre,
+                        diameter_mm: diameter,
+                    })
+                    .polygon() else {
+                        continue;
+                    };
+                    let fits = crosses_this
+                        && geometry
+                            .outlines
+                            .get(part)
+                            .is_none_or(|outer| hole_fits_plate(&polygon, outer));
+                    let rings = hole_world_rings(
+                        &[GeneratedHole {
+                            part: *part,
+                            polygon_mm: polygon.clone(),
+                        }],
+                        &geometry.placements,
+                        &geometry.slabs,
+                    );
+                    let Some(ring) = rings.into_iter().next() else {
+                        continue;
+                    };
+                    let hole_idx = holes_mm.len();
+                    holes_mm.push(ring);
+                    invalid_holes.push(!fits);
+                    if !fits {
+                        if let Some(flag) = invalid_bearings.get_mut(b_idx) {
+                            *flag = true;
+                        }
+                        outside_holes = outside_holes.saturating_add(1);
+                    }
+                    candidates.push(Candidate {
+                        hole_idx,
+                        bearing_idx: b_idx,
+                        centre,
+                        polygon,
+                    });
+                }
+
+                for (i, left) in candidates.iter().enumerate() {
+                    for right in candidates.iter().skip(i + 1) {
+                        let dist = (left.centre[0] - right.centre[0])
+                            .hypot(left.centre[1] - right.centre[1]);
+                        if dist <= diameter + 1e-4
+                            || polygons_overlap_2d(&left.polygon, &right.polygon)
+                        {
+                            if let Some(flag) = invalid_holes.get_mut(left.hole_idx) {
+                                *flag = true;
+                            }
+                            if let Some(flag) = invalid_holes.get_mut(right.hole_idx) {
+                                *flag = true;
+                            }
+                            if let Some(flag) = invalid_bearings.get_mut(left.bearing_idx) {
+                                *flag = true;
+                            }
+                            if let Some(flag) = invalid_bearings.get_mut(right.bearing_idx) {
+                                *flag = true;
+                            }
+                            overlap_pairs = overlap_pairs.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        let warning = if missed_part {
+            Some(
+                "Red preview: no bolt crosses every picked part — check On plane, Offset start, Depth or the picked points."
+                    .into(),
+            )
+        } else if steep_angle {
+            Some(
+                "Red preview: bolt axis is more than 60° off a plate normal — check Rotation or the work plane."
+                    .into(),
+            )
+        } else if (outside_holes > 0 || outside_parts > 0) && overlap_pairs > 0 {
+            Some(
+                "Red preview: some holes extend outside the plate and some overlap — check Bolt dist X/Y, Offset start, On plane and Clearance."
+                    .into(),
+            )
+        } else if overlap_pairs > 0 {
+            Some(
+                "Red preview: bolt holes overlap — increase Bolt dist X/Y or reduce Diameter / Clearance."
+                    .into(),
+            )
+        } else if outside_holes > 0 || outside_parts > 0 {
+            Some(
+                "Red preview: bolts or holes extend outside the plate — check Bolt dist X/Y, Offset start, On plane or Clearance."
+                    .into(),
+            )
+        } else {
+            None
+        };
+
         Some(BoltDraft {
             point1: inputs.point1_mm,
             point2: inputs.point2_mm,
             bearings_mm: row.bearings_mm,
+            invalid_bearings,
             holes_mm,
+            invalid_holes,
+            warning,
         })
     }
 
-    /// The inspector panel of the Bolt bench.
-    /// The bolt editor's action bar, pinned under the form by the inspector.
+    /// The bolt creation action bar, pinned under the form by the inspector.
     pub(crate) fn bolt_actions(&mut self, ui: &mut egui::Ui) {
         let busy = self.bolt.busy() || self.other_command_running();
-        let editing = self.bolt.edit_target.is_some();
-        let done = crate::kit::actions(
-            ui,
-            if editing {
-                "Update group"
-            } else {
-                "Create bolts"
-            },
-            true,
-            "Cancel",
-            busy,
-        );
+        let primary = if self.bolt.hole_only_tool || self.bolt.holes == Holes::Only {
+            "Create holes"
+        } else {
+            "Create bolts"
+        };
+        let done = crate::kit::actions(ui, primary, true, "Cancel", busy);
         if done.primary {
             self.start_bolt_commit();
         }
@@ -1916,11 +2945,11 @@ impl App {
         self.bolt_form(ui, false);
     }
 
-    /// The bolt group form: the bench's (`in_properties` false: the group list, the picks and
-    /// their hints) or a selected group's properties (the same values, no picking).
+    /// The bolt group form: creation on the Bolt bench (`in_properties` false) or a selected
+    /// bolt group's properties on the Select bench (`in_properties` true). Explanatory guidance
+    /// lives in hover tooltips rather than inline prose rows.
     pub(crate) fn bolt_form(&mut self, ui: &mut egui::Ui, in_properties: bool) {
         use crate::kit;
-        let palette = crate::theme::Palette::current(ui);
         ui.set_max_width(ui.available_width());
         // The catalogue of the open project is listed once per project.
         if self.bolt.library.trim().is_empty()
@@ -1930,136 +2959,106 @@ impl App {
         {
             self.start_catalogue_load();
         }
-        let editing = self.bolt.edit_target.is_some();
+        if let Some(pair) = self.bolt.spec_query() {
+            self.start_spec_load(pair);
+        }
+        let editing = in_properties && self.bolt.edit_target.is_some();
+        let hole_only_mode =
+            self.bolt.holes == Holes::Only || (!editing && self.bolt.hole_only_tool);
         kit::type_box(
             ui,
-            crate::theme::Icon::Bolt,
-            if editing {
-                "Bolt group"
+            if hole_only_mode {
+                crate::theme::Icon::Hole
             } else {
-                "New bolt group"
+                crate::theme::Icon::Bolt
+            },
+            match (editing, hole_only_mode) {
+                (true, true) => "Bolt hole group",
+                (true, false) => "Bolt group",
+                (false, true) => "New bolt holes",
+                (false, false) => "New bolt group",
             },
         );
-        // The listing is shown from a local copy: picking a row mutates the panel mid-loop.
-        let listed_groups = self.bolt.groups.clone();
-        let loaded_id = self
-            .bolt
-            .edit_target
-            .as_deref()
-            .and_then(|id| ElementId::parse(id).ok());
+        let tip_text = |ui: &mut egui::Ui, label: &str, value: &mut String, tip: &'static str| {
+            kit::mark_next_tooltip(ui, tip);
+            kit::prop_text(ui, label, value).on_hover_text(tip);
+        };
+        let tip_check = |ui: &mut egui::Ui, label: &str, value: &mut bool, tip: &'static str| {
+            kit::mark_next_tooltip(ui, tip);
+            kit::prop_check(ui, label, value).on_hover_text(tip);
+        };
         kit::section(ui, "bolt", "Group", true, |ui| {
-            if !in_properties {
-                kit::prop_row(ui, "Groups", |ui| {
-                    let loaded = listed_groups
-                        .iter()
-                        .find(|listed| Some(listed.id) == loaded_id);
-                    egui::ComboBox::from_id_salt("bolt-groups")
-                        .width((ui.available_width() - kit::SPACE_XS).max(60.0))
-                        .truncate()
-                        .selected_text(match loaded {
-                            Some(listed) => listed.name.as_str(),
-                            None if listed_groups.is_empty() => "None in the model yet",
-                            None => "Pick a group to edit",
-                        })
-                        .show_ui(ui, |ui| {
-                            for listed in &listed_groups {
-                                let label = format!(
-                                    "{} · {}",
-                                    listed.name,
-                                    listed.spec.spacings_mm.len() + 1
-                                );
-                                if ui
-                                    .selectable_label(
-                                        loaded.is_some_and(|l| l.id == listed.id),
-                                        label,
-                                    )
-                                    .clicked()
-                                {
-                                    let loaded = listed.clone();
-                                    self.bolt.load_group(&loaded);
-                                }
-                            }
-                        });
-                });
-                if editing {
-                    kit::prop_row(ui, "", |ui| {
-                        if ui.button("New group").clicked() {
-                            self.bolt.exit_edit();
-                        }
-                    });
-                }
-            }
-            kit::prop_text(ui, "Name", &mut self.bolt.name);
+            tip_text(
+                ui,
+                "Name",
+                &mut self.bolt.name,
+                "Display name of the bolt group.",
+            );
         });
         kit::section(ui, "bolt", "Parts and points", true, |ui| {
             let parts = self.bolt.parts.clone();
             for (index, part) in parts.iter().enumerate() {
                 let label = self.part_label(part);
-                let title = if index == 0 {
-                    "Main part".to_owned()
+                let (title, tip) = if index == 0 {
+                    (
+                        "Main part".to_owned(),
+                        "Primary part joined by the bolt group.",
+                    )
                 } else {
-                    format!("Secondary {index}")
+                    (format!("Secondary {index}"), "Connected secondary part.")
                 };
+                kit::mark_next_tooltip(ui, tip);
                 kit::prop_info(ui, &title, Some(&label), "");
             }
-            if !self.bolt.parts_done {
+            if !in_properties && !self.bolt.parts_done {
                 let (title, hint) = if parts.is_empty() {
                     ("Main part".to_owned(), "Click a part")
                 } else {
                     (format!("Secondary {}", parts.len()), "Click a part")
                 };
+                kit::mark_next_tooltip(
+                    ui,
+                    "Click connected parts in the model view, then middle-click to pick Point 1 and Point 2.",
+                );
                 kit::prop_info(ui, &title, None, hint);
             }
             let point1 = self.bolt.point1.map(|p| PointText(p).to_string());
             let point2 = self.bolt.point2.map(|p| PointText(p).to_string());
+            kit::mark_next_tooltip(
+                ui,
+                "Start point (1) of the bolt group axis; drag handle 1 in the view to move it.",
+            );
             kit::prop_info(ui, "Point 1", point1.as_deref(), "Click a point");
+            kit::mark_next_tooltip(
+                ui,
+                "End point (2) setting the bolt group X direction; drag handle 2 in the view to move it.",
+            );
             kit::prop_info(ui, "Point 2", point2.as_deref(), "Click a point");
-            if in_properties {
-                return;
+            if !in_properties {
+                kit::prop_row(ui, "", |ui| {
+                    if ui
+                        .add_enabled(
+                            !self.bolt.parts.is_empty()
+                                || self.bolt.point1.is_some()
+                                || self.bolt.point2.is_some(),
+                            egui::Button::new("Clear picks"),
+                        )
+                        .on_hover_text("Clear picked parts and points to pick them again.")
+                        .clicked()
+                    {
+                        self.bolt.clear_placement();
+                        self.ctrl_reference = None;
+                        self.distance_input.clear();
+                        self.distance_aim = None;
+                        self.tool_note = None;
+                    }
+                });
             }
-            kit::prop_row(ui, "", |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        match (
-                            self.bolt.parts_done,
-                            self.bolt.parts.len(),
-                            self.bolt.point1.is_some(),
-                            self.bolt.point2.is_some(),
-                        ) {
-                            (false, 0, _, _) => "Click the main part in the model view.",
-                            (false, 1, _, _) => "Click a secondary part in the model view.",
-                            (false, _, _, _) => {
-                                "Click more secondary parts, or middle-click to go on to the points."
-                            }
-                            (_, _, false, _) => "Click the first point on the work plane.",
-                            (_, _, true, false) => "Pick the second point, or aim, type a length and press Enter.",
-                            _ => "Parts and points are picked.",
-                        },
-                    )
-                    .size(11.0)
-                    .color(palette.muted),
-                );
-            });
-            kit::prop_row(ui, "", |ui| {
-                if ui
-                    .add_enabled(
-                        !self.bolt.parts.is_empty()
-                            || self.bolt.point1.is_some()
-                            || self.bolt.point2.is_some(),
-                        egui::Button::new("Clear picks"),
-                    )
-                    .clicked()
-                {
-                    self.bolt.clear_placement();
-                    self.ctrl_reference = None;
-                    self.distance_input.clear();
-                    self.distance_aim = None;
-                    self.tool_note = None;
-                }
-            });
         });
         kit::section(ui, "bolt", "Fastener", true, |ui| {
             let standards = self.bolt.standards();
+            let std_tip = "Fastener standard from the project catalogue.";
+            kit::mark_next_tooltip(ui, std_tip);
             kit::prop_row(ui, "Standard", |ui| {
                 let mut picked = None;
                 egui::ComboBox::from_id_salt("bolt-standard")
@@ -2083,7 +3082,9 @@ impl App {
                                 picked = Some(standard.clone());
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(std_tip);
                 if let Some(standard) = picked {
                     self.bolt.fastener_touched = true;
                     self.bolt.standard = standard;
@@ -2107,6 +3108,8 @@ impl App {
                 .iter()
                 .map(|e| (e.designation.clone(), size_label(e)))
                 .collect();
+            let size_tip = "Nominal bolt diameter and grade.";
+            kit::mark_next_tooltip(ui, size_tip);
             kit::prop_row(ui, "Diameter", |ui| {
                 egui::ComboBox::from_id_salt("bolt-designation")
                     .width((ui.available_width() - kit::SPACE_XS).max(60.0))
@@ -2127,31 +3130,89 @@ impl App {
                                 self.bolt.designation = designation.clone();
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(size_tip);
             });
         });
-        kit::section(ui, "bolt", "Holes and washers", true, |ui| {
-            kit::prop_choice(
-                ui,
-                "bolt-holes",
-                "Holes",
-                &mut self.bolt.holes,
-                &[
-                    (Holes::Generate, Holes::Generate.label()),
-                    (Holes::Quiet, Holes::Quiet.label()),
-                ],
-            );
-            kit::prop_text(ui, "Clearance, mm", &mut self.bolt.clearance);
-            kit::prop_check(ui, "Washer under head", &mut self.bolt.washer_head);
-            kit::prop_check(ui, "Washer under nut", &mut self.bolt.washer_nut);
-        });
+        kit::section(
+            ui,
+            "bolt",
+            if self.bolt.holes == Holes::Only {
+                "Holes"
+            } else {
+                "Holes and washers"
+            },
+            true,
+            |ui| {
+                let holes_tip = "Whether the group cuts holes with bolts, cuts holes only (no bolts), or places bolts without cutting holes.";
+                kit::mark_next_tooltip(ui, holes_tip);
+                kit::prop_choice(
+                    ui,
+                    "bolt-holes",
+                    "Holes",
+                    &mut self.bolt.holes,
+                    &[
+                        (Holes::Generate, Holes::Generate.label()),
+                        (Holes::Only, Holes::Only.label()),
+                        (Holes::Quiet, Holes::Quiet.label()),
+                    ],
+                )
+                .on_hover_text(holes_tip);
+                if self.bolt.holes != Holes::Quiet {
+                    tip_text(
+                        ui,
+                        "Clearance, mm",
+                        &mut self.bolt.clearance,
+                        "Extra hole diameter above nominal diameter (leave empty for the standard default).",
+                    );
+                }
+                if self.bolt.holes != Holes::Only {
+                    tip_check(
+                        ui,
+                        "Washer under head",
+                        &mut self.bolt.washer_head,
+                        "Place a washer under the bolt head.",
+                    );
+                    tip_check(
+                        ui,
+                        "Washer under nut",
+                        &mut self.bolt.washer_nut,
+                        "Place a washer under the nut.",
+                    );
+                }
+            },
+        );
         kit::section(ui, "bolt", "Position", true, |ui| {
-            kit::prop_text(ui, "On plane, mm", &mut self.bolt.on_plane);
-            kit::prop_text(ui, "Rotation, °", &mut self.bolt.rotation);
-            kit::prop_text(ui, "Depth, mm", &mut self.bolt.depth);
-            kit::prop_text(ui, "Offset start, mm", &mut self.bolt.offset_start);
+            tip_text(
+                ui,
+                "On plane, mm",
+                &mut self.bolt.on_plane,
+                "Sideways offset in the reference plane, perpendicular to the Point 1 -> Point 2 line.",
+            );
+            tip_text(
+                ui,
+                "Rotation, °",
+                &mut self.bolt.rotation,
+                "Rotation of the bolt shank axis around the Point 1 -> Point 2 line.",
+            );
+            tip_text(
+                ui,
+                "Depth, mm",
+                &mut self.bolt.depth,
+                "Offset along the bolt shank axis from the seated face.",
+            );
+            tip_text(
+                ui,
+                "Offset start, mm",
+                &mut self.bolt.offset_start,
+                "Distance along the line from Point 1 to the first bolt row.",
+            );
         });
         kit::section(ui, "bolt", "Spacing", true, |ui| {
+            let spacing_tip =
+                "How bolt positions along X (from Point 1 towards Point 2) are specified.";
+            kit::mark_next_tooltip(ui, spacing_tip);
             kit::prop_choice(
                 ui,
                 "bolt-spacing",
@@ -2162,34 +3223,138 @@ impl App {
                     (Spacing::Pitch, Spacing::Pitch.label()),
                     (Spacing::OffsetEnd, Spacing::OffsetEnd.label()),
                 ],
-            );
+            )
+            .on_hover_text(spacing_tip);
             match self.bolt.spacing {
                 Spacing::List => {
-                    kit::prop_text(ui, "Bolt dist X, mm", &mut self.bolt.spacings);
+                    tip_text(
+                        ui,
+                        "Bolt dist X, mm",
+                        &mut self.bolt.spacings,
+                        "Distances between bolts along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150).",
+                    );
                 }
                 Spacing::Pitch => {
-                    kit::prop_text(ui, "Pitch, mm", &mut self.bolt.pitch);
+                    tip_text(
+                        ui,
+                        "Pitch, mm",
+                        &mut self.bolt.pitch,
+                        "Uniform step between consecutive bolts along the Point 1 -> Point 2 line.",
+                    );
                 }
                 Spacing::OffsetEnd => {
-                    kit::prop_text(ui, "Offset end, mm", &mut self.bolt.offset_end);
+                    tip_text(
+                        ui,
+                        "Offset end, mm",
+                        &mut self.bolt.offset_end,
+                        "Distance left before Point 2; intermediate pitches are divided evenly across Count bolts.",
+                    );
                 }
             }
             if self.bolt.spacing != Spacing::List {
-                kit::prop_text(ui, "Count", &mut self.bolt.count);
-            }
-            kit::prop_text(ui, "Bolt dist Y, mm", &mut self.bolt.row_spacings);
-            kit::prop_row(ui, "", |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "X runs along the line from point 1 to point 2; Y across it, rows \
-                         centred on the line. Type 3*100 150 for repeated distances.",
-                    )
-                    .size(11.0)
-                    .color(palette.muted),
+                tip_text(
+                    ui,
+                    "Count",
+                    &mut self.bolt.count,
+                    "Number of bolts per row along the Point 1 -> Point 2 line.",
                 );
-            });
+            }
+            tip_text(
+                ui,
+                "Bolt dist Y, mm",
+                &mut self.bolt.row_spacings,
+                "Distances between rows across the Point 1 -> Point 2 line, centred on the line (0 or empty = single row; e.g. 2*80).",
+            );
         });
-        // Its outcome is told in the status bar (`App::status_note`).
+    }
+
+    /// Draws subtle centre crosshairs for unselected `hole_mode == "only"` groups so they remain
+    /// discoverable and clickable in the 3D viewport despite having no 3D fastener solid.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_hole_only_groups(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        view: &View,
+        origin: [f64; 3],
+        selected_ids: &[String],
+        planes: &[ClipPlane],
+        palette: crate::theme::Palette,
+    ) {
+        let stroke = egui::Stroke::new(
+            1.25,
+            egui::Color32::from_rgba_unmultiplied(
+                palette.link.r(),
+                palette.link.g(),
+                palette.link.b(),
+                175,
+            ),
+        );
+        for group in &self.bolt.groups {
+            if group.spec.hole_mode != "only" {
+                continue;
+            }
+            let gid = group.id.to_string();
+            if selected_ids.iter().any(|s| s == &gid) {
+                continue;
+            }
+            let Ok(placed) = group.spec.placed() else {
+                continue;
+            };
+            for &point in &placed.bearings_mm {
+                if !planes.iter().all(|plane| plane.distance(point) >= 0.0) {
+                    continue;
+                }
+                if let Some(at) = crate::grid::project(point, rect, view, origin) {
+                    let arm = 4.0;
+                    painter.line_segment(
+                        [at - egui::vec2(arm, 0.0), at + egui::vec2(arm, 0.0)],
+                        stroke,
+                    );
+                    painter.line_segment(
+                        [at - egui::vec2(0.0, arm), at + egui::vec2(0.0, arm)],
+                        stroke,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Hit-tests `hole_mode == "only"` group centre crosshairs on the Select bench so clicking a
+    /// hole-group crosshair selects the hole group directly in 3D.
+    pub(super) fn hit_hole_only_group(
+        &self,
+        rect: egui::Rect,
+        view: &View,
+        origin: [f64; 3],
+        pointer: egui::Pos2,
+    ) -> Option<(String, String)> {
+        use beamcraft_engine::query::pick::SelectionClass;
+        if !self.selection.is_on(SelectionClass::Holes)
+            && !self.selection.is_on(SelectionClass::Bolts)
+        {
+            return None;
+        }
+        const HIT_RADIUS: f32 = 9.0;
+        let mut best: Option<(f32, String, String)> = None;
+        for group in &self.bolt.groups {
+            if group.spec.hole_mode != "only" {
+                continue;
+            }
+            let Ok(placed) = group.spec.placed() else {
+                continue;
+            };
+            for &point in &placed.bearings_mm {
+                let Some(screen) = crate::grid::project(point, rect, view, origin) else {
+                    continue;
+                };
+                let dist = screen.distance(pointer);
+                if dist <= HIT_RADIUS && best.as_ref().is_none_or(|b| dist < b.0) {
+                    best = Some((dist, group.id.to_string(), group.name.clone()));
+                }
+            }
+        }
+        best.map(|(_, id, name)| (id, name))
     }
 }
 
@@ -2247,6 +3412,47 @@ mod tests {
         for bad in ["0*100", "a", "3*", "1e999", "600*1"] {
             assert!(spacings(bad).is_err(), "{bad}");
         }
+        assert_eq!(format_distances(&[]), "");
+        assert_eq!(format_distances(&[80.0]), "80");
+        assert_eq!(format_distances(&[80.0, 80.0]), "2*80");
+        assert_eq!(format_distances(&[100.0, 100.0, 100.0, 150.0]), "3*100 150");
+        assert_eq!(format_distances(&[50.0, 80.0, 80.0, 50.0]), "50 2*80 50");
+        assert_eq!(
+            format_distances(&[100.0, 100.0, 75.5, 75.5]),
+            "2*100 2*75.5"
+        );
+
+        let mut panel = Panel::empty();
+        panel.load_group(&BoltGroupView {
+            id: ElementId::parse(MAIN).unwrap(),
+            name: "G1".into(),
+            parts: vec![
+                ElementId::parse(MAIN).unwrap(),
+                ElementId::parse(OTHER).unwrap(),
+            ],
+            spec: beamcraft_commands::bolt::GroupSpec {
+                fastener: beamcraft_model::digest::Sha256::digest(b"fastener").unwrap(),
+                point1_mm: [0.0, 0.0, 0.0],
+                point2_mm: [300.0, 0.0, 0.0],
+                plane_normal_mm: [0.0, 0.0, 1.0],
+                rotation_rad: 0.0,
+                on_plane_mm: 0.0,
+                depth_mm: 0.0,
+                offset_start_mm: 50.0,
+                spacing_mode: "spacings".into(),
+                spacing_value_mm: 0.0,
+                spacings_mm: vec![80.0, 80.0],
+                row_spacings_mm: vec![80.0, 80.0],
+                length_mode: "auto".into(),
+                length_mm: 50.0,
+                washer_under_head: true,
+                washer_under_nut: true,
+                hole_mode: "generate".into(),
+                hole_clearance_mm: None,
+            },
+        });
+        assert_eq!(panel.spacings, "2*80");
+        assert_eq!(panel.row_spacings, "2*80");
     }
 
     const MAIN: &str = "0197aabb-ccdd-7ebb-9beb-59df63a5fc11";
@@ -2326,7 +3532,13 @@ mod tests {
         assert!(refused(&|p| p.name = "  ".into()).contains("Name"));
         assert!(refused(&|p| p.name = "x".repeat(MAX_TEXT + 1)).contains("Name"));
         assert!(refused(&|p| p.parts.clear()).contains("Pick the main part"));
-        assert!(refused(&|p| p.parts.truncate(1)).contains("Pick the main part"));
+        // One part is admitted for single-part bolt or hole groups.
+        let mut single = form();
+        single.parts.truncate(1);
+        single.holes = Holes::Only;
+        let single_req = edit_request(&single, [0.0, 0.0, 1.0], PathBuf::from("S"), None).unwrap();
+        assert_eq!(single_req.input.parts.len(), 1);
+        assert_eq!(single_req.input.hole_mode, Some(HoleMode::Only));
         assert!(
             refused(&|p| p.parts = vec![MAIN.to_owned(), MAIN.to_owned()])
                 .contains("distinct parts")
@@ -2575,7 +3787,10 @@ mod tests {
             point1: [0.0, 0.0, 0.0],
             point2: [100.0, 0.0, 0.0],
             bearings_mm: vec![[25.0, 0.0, 0.0], [75.0, 0.0, 0.0]],
+            invalid_bearings: vec![false, false],
             holes_mm: vec![vec![[20.0, 5.0, 0.0], [30.0, 5.0, 0.0], [25.0, -4.0, 0.0]]],
+            invalid_holes: vec![false],
+            warning: None,
         };
         let view = crate::camera::Camera::new([50.0, 0.0, 0.0], 200.0, 268.0 / 184.0)
             .unwrap()
@@ -2588,6 +3803,8 @@ mod tests {
         });
         let mut segments = 0;
         let mut dots = 0;
+        let mut handles = 0;
+        let mut labels = 0;
         let mut rings = 0;
         for shape in &output.shapes {
             match &shape.shape {
@@ -2595,12 +3812,69 @@ mod tests {
                 egui::Shape::Circle(circle) if circle.fill != egui::Color32::TRANSPARENT => {
                     dots += 1
                 }
+                egui::Shape::Rect(_) => handles += 1,
+                egui::Shape::Text(_) => labels += 1,
                 egui::Shape::Path(_) => rings += 1,
                 _ => {}
             }
         }
         output.drop_without_applying_deltas();
-        // The soft row line, one dot per bearing, the closed hole ring.
-        assert_eq!((segments, dots, rings), (1, 2, 1));
+        // The soft row line, one dot per bearing, the two start/end handles and labels, the closed hole ring.
+        assert_eq!((segments, dots, handles, labels, rings), (1, 2, 2, 2, 1));
+
+        let bad_draft = BoltDraft {
+            invalid_bearings: vec![false, true],
+            invalid_holes: vec![true],
+            warning: Some("Red preview".into()),
+            ..draft
+        };
+        let bad_output = context.run_ui(Default::default(), |ui| {
+            paint_bolt_draft(ui, rect, &view, [0.0; 3], &bad_draft);
+        });
+        let err_color = crate::theme::Palette::of(context.theme()).error;
+        assert!(
+            bad_output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Circle(c) if c.fill == err_color)
+            }),
+            "invalid bearings paint in error red"
+        );
+        assert!(
+            bad_output.shapes.iter().any(|shape| {
+                matches!(
+                    &shape.shape,
+                    egui::Shape::Path(p)
+                        if p.stroke.color == egui::epaint::ColorMode::Solid(err_color)
+                )
+            }),
+            "invalid hole rings paint in error red"
+        );
+        bad_output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn plate_outline_checks_detect_protruding_and_overlapping_holes() {
+        let outer = vec![
+            [[0.0, 0.0], [200.0, 0.0]],
+            [[200.0, 0.0], [200.0, 200.0]],
+            [[200.0, 200.0], [0.0, 200.0]],
+            [[0.0, 200.0], [0.0, 0.0]],
+        ];
+        let hole = |cx: f64, cy: f64| {
+            (steel::model::command::HoleSpec::Round {
+                centre_mm: [cx, cy],
+                diameter_mm: 18.0,
+            })
+            .polygon()
+            .unwrap()
+        };
+        let inside = hole(50.0, 100.0);
+        let protruding = hole(195.0, 100.0);
+        let outside = hole(230.0, 100.0);
+        let overlapping = hole(60.0, 100.0);
+        assert!(hole_fits_plate(&inside, &outer));
+        assert!(!hole_fits_plate(&protruding, &outer));
+        assert!(!hole_fits_plate(&outside, &outer));
+        assert!(polygons_overlap_2d(&inside, &overlapping));
+        assert!(!polygons_overlap_2d(&inside, &hole(100.0, 100.0)));
     }
 }

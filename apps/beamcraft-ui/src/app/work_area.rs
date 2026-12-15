@@ -1022,7 +1022,8 @@ impl App {
         // trackpad's primary drag would otherwise orbit while the grip is being dragged.
         let grip_holds_pointer = self.contour.holds_pointer()
             || self.member_grips.holds_pointer()
-            || self.point_selection.holds_pointer();
+            || self.point_selection.holds_pointer()
+            || self.bolt.holds_pointer();
         let (orbit, pan) = if grip_holds_pointer {
             ([0.0; 2], [0.0; 2])
         } else {
@@ -1315,6 +1316,7 @@ impl App {
                 }
             }
         }
+        let mut need_bolt_load = false;
         if let Some(l) = &self.loaded {
             // A view that hides the grid kind hides its lines and bubbles too, like it hides
             // beams (issue 569 item 13): `pane.grids` is only the pane's guides switch.
@@ -1419,28 +1421,92 @@ impl App {
                     } else {
                         ids.as_slice()
                     };
+                    if !self.bolt.has_revision(&l.snapshot)
+                        && bolt_ids.iter().any(|id| {
+                            beamcraft_model::id::ElementId::parse(id)
+                                .ok()
+                                .is_some_and(|wanted| {
+                                    self.bolt.groups.iter().any(|g| g.id == wanted)
+                                        || l.snapshot.element(&wanted).is_some_and(|entry| {
+                                            entry.kind == beamcraft_engine::ElementKind::Connection
+                                        })
+                                })
+                        })
+                    {
+                        need_bolt_load = true;
+                    }
+                    let planes = cut
+                        .as_ref()
+                        .and_then(|clip| clip.effective().ok())
+                        .unwrap_or_default();
+                    let live_edit =
+                        self.previewing_selected_bolt()
+                            .map(str::to_owned)
+                            .and_then(|id| {
+                                let wanted = beamcraft_model::id::ElementId::parse(&id).ok()?;
+                                view_overlay
+                                    .as_ref()
+                                    .is_none_or(|(_, overlay)| !overlay.hides(wanted))
+                                    .then(|| self.bolt_draft().map(|draft| (wanted, draft)))
+                                    .flatten()
+                            });
+                    let suppressed = live_edit.as_ref().map(|(id, _)| *id);
                     let centres = self.bolt.selected_centres(bolt_ids, &l.snapshot);
                     if !centres.is_empty() {
-                        let planes = cut
-                            .as_ref()
-                            .and_then(|clip| clip.effective().ok())
-                            .unwrap_or_default();
-                        let color = theme::Palette::current(ui).link;
-                        for (id, bearings) in centres {
-                            if view_overlay
-                                .as_ref()
-                                .is_none_or(|(_, overlay)| !overlay.hides(*id))
+                        let palette = theme::Palette::current(ui);
+                        let color = palette.link;
+                        for group in centres {
+                            if Some(group.id) != suppressed
+                                && view_overlay
+                                    .as_ref()
+                                    .is_none_or(|(_, overlay)| !overlay.hides(group.id))
                             {
                                 super::bolt_panel::paint_bolt_centres(
                                     &painter,
                                     response.rect,
                                     &view,
                                     l.summary.origin_mm,
-                                    bearings,
+                                    &group.bearings_mm,
                                     &planes,
                                     color,
                                 );
+                                super::bolt_panel::paint_bolt_endpoints(
+                                    &painter,
+                                    response.rect,
+                                    &view,
+                                    l.summary.origin_mm,
+                                    group.point1_mm,
+                                    group.point2_mm,
+                                    &planes,
+                                    palette,
+                                );
                             }
+                        }
+                    }
+                    if let Some((_, draft)) = &live_edit {
+                        super::bolt_panel::paint_bolt_draft_clipped(
+                            ui,
+                            response.rect,
+                            &view,
+                            l.summary.origin_mm,
+                            draft,
+                            &planes,
+                        );
+                        if let Some(drag) = self.bolt.grip_drag
+                            && let Some(snap) = drag.snap
+                            && let Some(at) = crate::grid::project(
+                                drag.to,
+                                response.rect,
+                                &view,
+                                l.summary.origin_mm,
+                            )
+                        {
+                            super::creation_panel::paint_snap_marker(
+                                &painter,
+                                at,
+                                snap,
+                                theme::BRAND_LIGHT,
+                            );
                         }
                     }
                 }
@@ -1473,6 +1539,23 @@ impl App {
             } else {
                 self.selection_edges = Default::default();
             }
+            if hidden.is_visible(beamcraft_engine::ElementKind::Connection) {
+                let planes = cut
+                    .as_ref()
+                    .and_then(|clip| clip.effective().ok())
+                    .unwrap_or_default();
+                let painter = ui.painter_at(response.rect);
+                let palette = crate::theme::Palette::current(ui);
+                self.paint_hole_only_groups(
+                    &painter,
+                    response.rect,
+                    &view,
+                    l.summary.origin_mm,
+                    &ids,
+                    &planes,
+                    palette,
+                );
+            }
             // Draw the assembly MAIN badge last (after all selection edges and grips) offset
             // cleanly with a leader line so wireframe lines never cross through the label.
             if ids.len() > 1
@@ -1504,6 +1587,9 @@ impl App {
                 painter.rect_stroke(badge, 3, Stroke::new(1.5, theme::BRAND), StrokeKind::Inside);
                 painter.galley(badge.min + vec2(5.0, 2.5), galley, palette.text);
             }
+        }
+        if need_bolt_load {
+            self.bolt_load();
         }
         if let Some(point) = rotation_point {
             paint_pivot(ui, response.rect, &view, display_origin, point);
@@ -1541,7 +1627,8 @@ impl App {
         let grip_hold = point_hold
             || (!swallow
                 && (self.member_grip_input(ui, response, view)
-                    | self.contour_input(ui, response, view)));
+                    | self.contour_input(ui, response, view)
+                    | self.bolt_grip_input(ui, response, view)));
         // Tab steps through the snap candidates under a resting pointer while a point is being
         // placed; moving the pointer returns to the strongest one.
         if response.hovered() {
@@ -1710,7 +1797,18 @@ impl App {
                     .and_then(|(pt, _)| crate::grid::project(pt, response.rect, view, origin_mm))
                     .or_else(|| response.hover_pos());
                 let painter = ui.painter_at(response.rect);
-                painter.circle_filled(start, 4.0, theme::BRAND);
+                if self.bolt_picking_point() {
+                    super::bolt_panel::paint_bolt_start_marker(&painter, start);
+                    painter.text(
+                        start + vec2(-11.0, -11.0),
+                        egui::Align2::CENTER_CENTER,
+                        "1",
+                        egui::FontId::proportional(11.5),
+                        theme::Palette::current(ui).link,
+                    );
+                } else {
+                    painter.circle_filled(start, 4.0, theme::BRAND);
+                }
                 if let Some(end_px) = target_px
                     && !hover_hit.is_some_and(|(point, _)| {
                         self.ctrl_reference.is_none()
@@ -1932,6 +2030,17 @@ impl App {
                 } else {
                     self.select_level(&id);
                 }
+                return;
+            }
+            if !ctrl
+                && let Some((id, name)) = self.hit_hole_only_group(
+                    draw.response.rect,
+                    &draw.view,
+                    self.view_origin(),
+                    pos,
+                )
+            {
+                self.select_bolt_group(&id, &name);
                 return;
             }
         }

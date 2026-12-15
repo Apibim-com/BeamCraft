@@ -75,17 +75,21 @@ pub enum HoleMode {
     Generate,
     /// No hole is cut and no part is changed.
     None,
+    /// A round through hole is cut in every part the shank crosses, and no fastener hardware is
+    /// placed. Group-only: a standard fastener definition carries `generate` or `none`.
+    Only,
 }
 
 impl HoleMode {
     /// Every mode, in token order.
-    pub const ALL: [Self; 2] = [Self::Generate, Self::None];
+    pub const ALL: [Self; 3] = [Self::Generate, Self::None, Self::Only];
 
     /// Stable schema token.
     pub const fn token(self) -> &'static str {
         match self {
             Self::Generate => "generate",
             Self::None => "none",
+            Self::Only => "only",
         }
     }
 
@@ -413,6 +417,12 @@ impl FastenerSpec {
                     "declared mass must be greater than zero",
                 ));
             }
+        }
+        if self.hole_mode == HoleMode::Only {
+            return Err(invalid(
+                "hole_mode",
+                "a fastener definition carries generate or none; only is a group mode",
+            ));
         }
         Ok(())
     }

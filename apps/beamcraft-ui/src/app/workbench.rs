@@ -511,6 +511,7 @@ impl App {
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.clear_placement(),
             Bench::Bolt => {
                 self.tool_note = None;
+                self.bolt.enter_create(self.bolt.hole_only_tool);
                 self.bolt_load();
             }
             Bench::Assembly => self.assembly_load(),
@@ -819,10 +820,39 @@ impl App {
                         }
                     });
                     group(ui, "Connect", &mut |ui| {
-                        if tool_button(ui, Icon::Bolt, "Bolts", bench == Bench::Bolt, store_free)
-                            .clicked()
+                        if tool_button(
+                            ui,
+                            Icon::Bolt,
+                            "Bolts",
+                            bench == Bench::Bolt && !self.bolt.hole_only_tool,
+                            store_free,
+                        )
+                        .on_hover_text("Create a bolt group across one or more parts")
+                        .clicked()
                         {
-                            pick = Some(Bench::Bolt);
+                            self.bolt.hole_only_tool = false;
+                            if bench == Bench::Bolt {
+                                self.bolt.enter_create(false);
+                            } else {
+                                pick = Some(Bench::Bolt);
+                            }
+                        }
+                        if tool_button(
+                            ui,
+                            Icon::Hole,
+                            "Bolt holes",
+                            bench == Bench::Bolt && self.bolt.hole_only_tool,
+                            store_free,
+                        )
+                        .on_hover_text("Create a bolt-hole pattern across one or more parts without bolts")
+                        .clicked()
+                        {
+                            self.bolt.hole_only_tool = true;
+                            if bench == Bench::Bolt {
+                                self.bolt.enter_create(true);
+                            } else {
+                                pick = Some(Bench::Bolt);
+                            }
                         }
                         if tool_button(ui, Icon::Weld, "Weld", bench == Bench::Weld, store_free)
                             .clicked()
@@ -1357,8 +1387,17 @@ impl App {
             Bench::CutPlane => self.cut_note.as_ref(),
             Bench::Colour => None,
         };
-        bench_note
-            .or(self.edit_note.as_ref())
+        if let Some(note) = bench_note {
+            return Some(note.as_ref().map(String::as_str).map_err(String::as_str));
+        }
+        if self.bench == Bench::Bolt {
+            if let Some(warning) = self.bolt_draft_warning() {
+                return Some(Err(warning));
+            }
+            return Some(Ok(self.bolt_creation_prompt()));
+        }
+        self.edit_note
+            .as_ref()
             .or(self.views.note.as_ref())
             .or(self.publisher.note.as_ref())
             .map(|note| note.as_ref().map(String::as_str).map_err(String::as_str))
@@ -1646,6 +1685,7 @@ impl App {
             ("Cut part", Bench::Cut),
             ("Hole", Bench::Hole),
             ("Bolts", Bench::Bolt),
+            ("Bolt holes", Bench::Bolt),
             ("Numbering", Bench::Numbering),
             ("References", Bench::Reference),
             ("Move", Bench::Move),
@@ -1668,6 +1708,11 @@ impl App {
                 if bench == Bench::Delete && self.grid_edit.is_some() {
                     self.delete_selection();
                 } else {
+                    if label == "Bolt holes" {
+                        self.bolt.hole_only_tool = true;
+                    } else if label == "Bolts" {
+                        self.bolt.hole_only_tool = false;
+                    }
                     self.set_bench(bench);
                 }
                 return true;

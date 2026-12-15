@@ -176,8 +176,9 @@ fn spec_fields(view: &BoltGroupView) -> Vec<(&'static str, Json)> {
 fn hole_mode(text: &str) -> Run<HoleMode> {
     match text {
         "generate" => Ok(HoleMode::Generate),
+        "only" => Ok(HoleMode::Only),
         "none" => Ok(HoleMode::None),
-        _ => Err(invalid("--hole-mode is generate or none")),
+        _ => Err(invalid("--hole-mode is generate, only or none")),
     }
 }
 
@@ -497,14 +498,14 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
     let parts = |options: &BTreeMap<&str, &str>| -> Run<Vec<ElementId>> {
         let text = options
             .get("--parts")
-            .ok_or_else(|| invalid("--parts is two or more comma-separated part identities"))?;
+            .ok_or_else(|| invalid("--parts is one or more comma-separated part identities"))?;
         let parsed = text
             .split(',')
             .map(|p| ElementId::parse(p.trim()).map_err(id_error))
             .collect::<Run<Vec<_>>>()?;
-        if parsed.len() < 2 {
+        if parsed.is_empty() {
             return Err(invalid(
-                "--parts is two or more comma-separated part identities",
+                "--parts is one or more comma-separated part identities",
             ));
         }
         Ok(parsed)

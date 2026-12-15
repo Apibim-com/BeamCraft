@@ -166,8 +166,10 @@ impl App {
         }
         let finish_click = response.clicked_by(egui::PointerButton::Secondary)
             || response.clicked_by(egui::PointerButton::Middle);
+        let enter_finish = !response.ctx.egui_wants_keyboard_input()
+            && response.ctx.input(|i| i.key_pressed(egui::Key::Enter));
         if self.bench == Bench::Bolt
-            && response.clicked_by(egui::PointerButton::Middle)
+            && (response.clicked_by(egui::PointerButton::Middle) || enter_finish)
             && self.finish_bolt_parts()
         {
             return true;

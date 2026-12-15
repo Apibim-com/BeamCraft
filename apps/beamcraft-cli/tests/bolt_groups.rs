@@ -747,7 +747,7 @@ fn wrong_rows_and_parts_are_refused_with_nothing_written() {
         "INVALID_ARGUMENT"
     );
 
-    // An assembly part, one part alone, a taken identity, and exclusive spacing forms.
+    // An assembly part, a repeated part, a taken identity, and exclusive spacing forms.
     let assembly = f.ok(&owned("create-assembly", &["--name", "Frame"]));
     let assembly = text(&assembly, "element_id");
     let args = f.group_args(
@@ -762,7 +762,7 @@ fn wrong_rows_and_parts_are_refused_with_nothing_written() {
     );
     let args = f.group_args(
         GROUP2,
-        &[parts[0].clone()],
+        &[parts[0].clone(), parts[0].clone()],
         WASHERED,
         &["--spacings", "150"],
     );
@@ -1456,4 +1456,119 @@ fn a_framed_plate_in_a_bolt_group_refuses_instead_of_reading_a_wrong_slab() {
         )),
         "UNSUPPORTED_GEOMETRY"
     );
+}
+
+#[test]
+fn a_hole_only_group_drills_one_or_more_parts_without_placing_fastener_hardware() {
+    let f = Fixture::new();
+    let single = f.plate("019a7bf0-0000-7000-8000-0000007100e1", "0");
+    let args = f.group_args(
+        GROUP,
+        std::slice::from_ref(&single),
+        WASHERED,
+        &[
+            "--spacings",
+            "150",
+            "--hole-mode",
+            "only",
+            "--hole-clearance",
+            "2",
+        ],
+    );
+    let created = f.ok(&strs("create-bolt-group", &args));
+    assert_eq!(text(&created, "outcome"), "bolt_group_committed");
+    let listed = created.get("bolt_groups").unwrap().array().unwrap();
+    assert_eq!(text(&listed[0], "hole_mode"), "only");
+    assert_eq!(holes_of(&f, &single).len(), 2);
+
+    // No 3D bolt hardware is emitted into the model view for a hole-only group.
+    let view =
+        beamcraft_commands::view::inspect_store(f.shared.root.join("store").to_str().unwrap())
+            .unwrap();
+    assert!(
+        view.snapshot
+            .elements()
+            .iter()
+            .all(|e| e.id.to_string() != GROUP),
+        "hole-only group must emit no 3D fastener mesh"
+    );
+
+    // Deleting the hole-only group removes its generated holes from the single plate.
+    f.ok(&owned("delete-element", &["--id", GROUP]));
+    assert!(holes_of(&f, &single).is_empty());
+}
+
+#[test]
+fn copying_parts_carries_dependent_bolt_groups_only_when_all_parts_are_copied() {
+    let mut f = Fixture::new();
+    let parts = f.parts();
+    let (p1, p2) = (parts[0].clone(), parts[1].clone());
+    f.group(GROUP, &parts);
+    assert_eq!(holes_of(&f, &p1).len(), 2);
+    assert_eq!(holes_of(&f, &p2).len(), 2);
+
+    // Copying one plate alone copies only that plate, without bolt-owned holes or the bolt group.
+    let solo = f.ok(&owned(
+        "copy-element",
+        &["--id", &p1, "--offset", "0,700,0"],
+    ));
+    assert!(solo.get("bolt_groups").is_err());
+    let solo_id = text(at(&solo, &["element"]), "element_id");
+    assert!(
+        holes_of(&f, &solo_id).is_empty(),
+        "uncopied bolt group's holes must not remain as orphan holes on a solo plate copy"
+    );
+    assert_eq!(f.groups().len(), 1);
+
+    // Copying both connected plates together copies both plates AND the bolt group + its holes
+    // as one atomic revision and one undo step.
+    let pair_ids = format!("{p1},{p2}");
+    let copied = f.ok(&owned(
+        "copy-element",
+        &[
+            "--id",
+            &pair_ids,
+            "--offset",
+            "0,1400,0",
+            "--op-id",
+            "019a7bf0-0000-7000-8000-0000007100e9",
+        ],
+    ));
+    let copied_elements = copied.get("elements").unwrap().array().unwrap();
+    assert_eq!(copied_elements.len(), 2);
+    let c1 = text(&copied_elements[0], "element_id");
+    let c2 = text(&copied_elements[1], "element_id");
+    let copied_groups = copied.get("bolt_groups").unwrap().array().unwrap();
+    assert_eq!(copied_groups.len(), 1);
+    let g_copy = copied_groups[0].string().unwrap().to_owned();
+    assert_ne!(g_copy, GROUP);
+    assert_eq!(f.groups().len(), 2);
+    for (part, expected_owner) in [(&c1, &g_copy), (&c2, &g_copy)] {
+        let holes = holes_of(&f, part);
+        assert_eq!(holes.len(), 2);
+        assert!(
+            holes
+                .iter()
+                .all(|h| text(h, "generated_by") == *expected_owner)
+        );
+    }
+
+    // Replaying the same `--op-id` is idempotent.
+    let replayed = f.ok(&owned(
+        "copy-element",
+        &[
+            "--id",
+            &pair_ids,
+            "--offset",
+            "0,1400,0",
+            "--op-id",
+            "019a7bf0-0000-7000-8000-0000007100e9",
+        ],
+    ));
+    assert_eq!(text(&replayed, "outcome"), "element_copy_replayed");
+    assert_eq!(f.groups().len(), 2);
+
+    // One undo removes both copied plates and the copied bolt group together.
+    f.undo();
+    assert_eq!(f.groups().len(), 1);
 }

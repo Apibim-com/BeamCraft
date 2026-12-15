@@ -129,7 +129,7 @@ impl GroupInput {
             .hole_mode
             .or_else(|| stored.and_then(|s| HoleMode::from_token(&s.hole_mode)));
         let hole_clearance_mm = self.hole_clearance_mm.or_else(|| {
-            if hole_mode == Some(HoleMode::Generate) {
+            if matches!(hole_mode, Some(HoleMode::Generate | HoleMode::Only)) {
                 stored.and_then(|s| s.hole_clearance_mm)
             } else {
                 None
@@ -244,6 +244,7 @@ enum HeadWire {
 enum ModeWire {
     Generate,
     None,
+    Only,
 }
 
 #[derive(Serialize, Deserialize)]

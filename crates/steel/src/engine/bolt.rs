@@ -613,8 +613,17 @@ pub fn place_bolt_group(
 ) -> Result<BoltGroupPlaced, CommandError> {
     inputs.validate_arguments()?;
     let spec = &inputs.fastener;
-    let washer_under_head = inputs.washer_under_head.unwrap_or(spec.washer_under_head);
-    let washer_under_nut = inputs.washer_under_nut.unwrap_or(spec.washer_under_nut);
+    let hole_only = inputs.resolved_hole_mode() == HoleMode::Only;
+    let washer_under_head = if hole_only {
+        false
+    } else {
+        inputs.washer_under_head.unwrap_or(spec.washer_under_head)
+    };
+    let washer_under_nut = if hole_only {
+        false
+    } else {
+        inputs.washer_under_nut.unwrap_or(spec.washer_under_nut)
+    };
     if washer_under_head && spec.washer.is_none() {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
@@ -724,6 +733,7 @@ pub fn place_bolt_group(
             .lengths_mm
             .iter()
             .find(|l| **l >= required)
+            .or_else(|| hole_only.then(|| spec.lengths_mm.last()).flatten())
             .copied()
             .ok_or_else(|| {
                 CommandError::new(
@@ -732,7 +742,7 @@ pub fn place_bolt_group(
                     "no standard length covers the grip, the nut and the protrusion",
                 )
             })?,
-        BoltLength::Fixed(length) if length >= required => length,
+        BoltLength::Fixed(length) if hole_only || length >= required => length,
         BoltLength::Fixed(_) => {
             return Err(CommandError::new(
                 ErrorCode::UnsupportedGeometry,
