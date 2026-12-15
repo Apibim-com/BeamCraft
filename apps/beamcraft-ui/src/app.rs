@@ -8491,7 +8491,25 @@ pub(crate) mod tests {
         app.bolt.designation.clear();
         app.bolt.hole_diameter = "18".into();
         app.bolt.spacings = "150".into();
-        let create_holes = frame(&mut app, vec![])
+        // The hole form lists hole properties only: no fastener, washers or bolt wording.
+        let shown = frame(&mut app, vec![]);
+        for wanted in ["New holes", "Diameter, mm", "Hole type", "Hole dist X, mm"] {
+            assert!(shown.iter().any(|(text, _)| text == wanted), "{wanted}");
+        }
+        for unwanted in [
+            "Fastener",
+            "Standard",
+            "Clearance, mm",
+            "Washer under head",
+            "Bolt dist X, mm",
+            "Create bolts",
+        ] {
+            assert!(
+                !shown.iter().any(|(text, _)| text == unwanted),
+                "{unwanted}"
+            );
+        }
+        let create_holes = shown
             .iter()
             .find(|(text, _)| text == "Create holes")
             .map(|(_, pos)| *pos)

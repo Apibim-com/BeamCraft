@@ -72,9 +72,10 @@ pub(crate) enum Spacing {
 }
 
 impl Spacing {
-    /// The form label.
-    pub(crate) const fn label(self) -> &'static str {
+    /// The form label; `holes` names the distances of a hole group.
+    pub(crate) const fn label(self, holes: bool) -> &'static str {
         match self {
+            Self::List if holes => "Hole dist X",
             Self::List => "Bolt dist X",
             Self::Pitch => "Pitch",
             Self::OffsetEnd => "Offset end",
@@ -282,6 +283,8 @@ struct MultipleGroups {
     count: String,
     /// Every listed group pins a fastener, so the fastener can be changed.
     bolts: bool,
+    /// Every selected group is a hole group.
+    holes: bool,
     repin: bool,
     library: String,
     designation: String,
@@ -463,6 +466,7 @@ impl MultipleGroups {
                 String::new()
             },
             bolts,
+            holes: hole_groups,
             repin: false,
             library: String::new(),
             designation: String::new(),
@@ -508,17 +512,22 @@ impl MultipleGroups {
         crate::kit::prop_row(ui, "Spacing pattern", |ui| {
             egui::ComboBox::from_id_salt("multi-bolt-spacing")
                 .width(ui.available_width())
-                .selected_text(self.pattern.map_or("Mixed", Spacing::label))
+                .selected_text(self.pattern.map_or("Mixed", |s| s.label(self.holes)))
                 .show_ui(ui, |ui| {
                     for spacing in [Spacing::List, Spacing::Pitch, Spacing::OffsetEnd] {
                         self.pattern_edited |= ui
-                            .selectable_value(&mut self.pattern, Some(spacing), spacing.label())
+                            .selectable_value(
+                                &mut self.pattern,
+                                Some(spacing),
+                                spacing.label(self.holes),
+                            )
                             .changed();
                     }
                 });
         });
         if let Some(pattern) = self.pattern {
             let (label, value) = match pattern {
+                Spacing::List if self.holes => ("Hole dist X, mm", &mut self.spacings),
                 Spacing::List => ("Bolt dist X, mm", &mut self.spacings),
                 Spacing::Pitch => ("Pitch, mm", &mut self.pitch),
                 Spacing::OffsetEnd => ("Offset end, mm", &mut self.end),
@@ -645,9 +654,10 @@ impl MultipleGroups {
                 }
             };
             input.spacing = match pattern {
-                Spacing::List => {
-                    BoltSpacing::Spacings(spacings(&keep(&self.spacings, &panel.spacings)?)?)
-                }
+                Spacing::List => BoltSpacing::Spacings(spacings(
+                    &keep(&self.spacings, &panel.spacings)?,
+                    self.holes,
+                )?),
                 Spacing::Pitch => BoltSpacing::Pitch {
                     pitch_mm: number("Pitch", &keep(&self.pitch, &panel.pitch)?)?,
                     count: count("Count", &keep(&self.count, &panel.count)?)?,
@@ -863,7 +873,7 @@ impl Panel {
         self.hole_only_tool = hole_only;
         if hole_only {
             self.holes = Holes::Only;
-            self.name = "Bolt holes".into();
+            self.name = "Holes".into();
         } else {
             self.holes = Holes::Generate;
             self.name = "Bolt group".into();
@@ -1096,18 +1106,23 @@ fn distances(label: &str, value: &str) -> Result<Vec<f64>, String> {
     Ok(parsed)
 }
 
-/// The distances along the row line (Bolt dist X): at least one.
-fn spacings(value: &str) -> Result<Vec<f64>, String> {
-    let parsed = distances("Bolt dist X", value)?;
+/// The distances along the row line (Bolt or Hole dist X, as `holes` says): at least one.
+fn spacings(value: &str, holes: bool) -> Result<Vec<f64>, String> {
+    let parsed = distances(if holes { "Hole dist X" } else { "Bolt dist X" }, value)?;
     if parsed.is_empty() {
-        return Err("Bolt dist X: enter the distances between the bolts, like 3*100".into());
+        return Err(if holes {
+            "Hole dist X: enter the distances between the holes, like 3*100".into()
+        } else {
+            "Bolt dist X: enter the distances between the bolts, like 3*100".into()
+        });
     }
     Ok(parsed)
 }
 
-/// The distances between the rows across the line (Bolt dist Y): empty or 0 is one row.
-fn row_spacings(value: &str) -> Result<Vec<f64>, String> {
-    let parsed = distances("Bolt dist Y", value)?;
+/// The distances between the rows across the line (Bolt or Hole dist Y): empty or 0 is one
+/// row.
+fn row_spacings(value: &str, holes: bool) -> Result<Vec<f64>, String> {
+    let parsed = distances(if holes { "Hole dist Y" } else { "Bolt dist Y" }, value)?;
     Ok(if parsed == [0.0] { Vec::new() } else { parsed })
 }
 
@@ -1205,7 +1220,7 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
         HoleType::Round
     };
     let spacing = match panel.spacing {
-        Spacing::List => BoltSpacing::Spacings(spacings(&panel.spacings)?),
+        Spacing::List => BoltSpacing::Spacings(spacings(&panel.spacings, hole_group)?),
         Spacing::Pitch => BoltSpacing::Pitch {
             pitch_mm: number("Pitch", &panel.pitch)?,
             count: count("Count", &panel.count)?,
@@ -1227,7 +1242,7 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
             depth_mm,
             offset_start_mm,
             spacing,
-            row_spacings_mm: Some(row_spacings(&panel.row_spacings)?),
+            row_spacings_mm: Some(row_spacings(&panel.row_spacings, hole_group)?),
             washer_under_head: Some(panel.washer_head),
             washer_under_nut: Some(panel.washer_nut),
             length: None,
@@ -2287,12 +2302,12 @@ impl App {
                 let hole_only = self.bolt.holes == Holes::Only;
                 self.bolt.note = Some(Ok(if updated {
                     if hole_only {
-                        "Updated bolt holes.".into()
+                        "Updated hole group.".into()
                     } else {
                         "Updated bolt group.".into()
                     }
                 } else if hole_only {
-                    "Created bolt holes. Pick new parts, or press Esc to finish.".into()
+                    "Created hole group. Pick new parts, or press Esc to finish.".into()
                 } else {
                     "Created bolt group. Pick new parts, or press Esc to finish.".into()
                 }));
@@ -2398,7 +2413,15 @@ impl App {
         crate::kit::type_box(
             ui,
             crate::theme::Icon::Bolt,
-            &format!("{} bolt groups selected", ids.len()),
+            &format!(
+                "{} {} selected",
+                ids.len(),
+                if self.bolt.multiple.as_ref().is_some_and(|m| m.holes) {
+                    "hole groups"
+                } else {
+                    "bolt groups"
+                }
+            ),
         );
         if self.props.head_stamp().is_none()
             || self.bolt.groups_base.as_ref() != self.props.head_stamp()
@@ -2531,19 +2554,30 @@ impl App {
     pub(super) fn bolt_draft_warning(&self) -> Option<&'static str> {
         let draft = self.bolt_draft()?;
         let text = draft.warning.as_deref()?;
-        if text.contains("no bolt crosses") {
-            Some("Red preview: no bolt crosses every picked part.")
+        let holes = self.bolt.holes == Holes::Only;
+        Some(if text.contains("no hole crosses") {
+            "Red preview: no hole crosses every picked part."
+        } else if text.contains("no bolt crosses") {
+            "Red preview: no bolt crosses every picked part."
+        } else if text.contains("60°") && holes {
+            "Red preview: hole axis is more than 60° off a plate normal."
         } else if text.contains("60°") {
-            Some("Red preview: bolt axis is more than 60° off a plate normal.")
+            "Red preview: bolt axis is more than 60° off a plate normal."
         } else if text.contains("outside") && text.contains("overlap") {
-            Some("Red preview: some holes extend outside the plate and some overlap.")
+            "Red preview: some holes extend outside the plate and some overlap."
+        } else if text.contains("overlap") && holes {
+            "Red preview: holes overlap."
         } else if text.contains("overlap") {
-            Some("Red preview: bolt holes overlap.")
+            "Red preview: bolt holes overlap."
+        } else if text.contains("outside") && holes {
+            "Red preview: holes extend outside the plate."
         } else if text.contains("outside") {
-            Some("Red preview: bolts or holes extend outside the plate.")
+            "Red preview: bolts or holes extend outside the plate."
+        } else if holes {
+            "Preview: check hole spacing and offsets."
         } else {
-            Some("Preview: check bolt spacing and offsets.")
-        }
+            "Preview: check bolt spacing and offsets."
+        })
     }
 
     fn bolt_drag_target(
@@ -3001,14 +3035,40 @@ impl App {
             }
         }
 
-        let warning = if missed_part {
+        let holes = self.bolt.holes == Holes::Only;
+        let warning = if missed_part && holes {
+            Some(
+                "Red preview: no hole crosses every picked part — check On plane, Offset start, Depth or the picked points."
+                    .into(),
+            )
+        } else if missed_part {
             Some(
                 "Red preview: no bolt crosses every picked part — check On plane, Offset start, Depth or the picked points."
+                    .into(),
+            )
+        } else if steep_angle && holes {
+            Some(
+                "Red preview: hole axis is more than 60° off a plate normal — check Rotation or the work plane."
                     .into(),
             )
         } else if steep_angle {
             Some(
                 "Red preview: bolt axis is more than 60° off a plate normal — check Rotation or the work plane."
+                    .into(),
+            )
+        } else if holes && (outside_holes > 0 || outside_parts > 0) && overlap_pairs > 0 {
+            Some(
+                "Red preview: some holes extend outside the plate and some overlap — check Hole dist X/Y, Offset start, On plane and Diameter."
+                    .into(),
+            )
+        } else if holes && overlap_pairs > 0 {
+            Some(
+                "Red preview: holes overlap — increase Hole dist X/Y or reduce Diameter or Slot length."
+                    .into(),
+            )
+        } else if holes && (outside_holes > 0 || outside_parts > 0) {
+            Some(
+                "Red preview: holes extend outside the plate — check Hole dist X/Y, Offset start, On plane or Diameter."
                     .into(),
             )
         } else if (outside_holes > 0 || outside_parts > 0) && overlap_pairs > 0 {
@@ -3065,12 +3125,53 @@ impl App {
         self.bolt_form(ui, false);
     }
 
-    /// The bolt group form: creation on the Bolt bench (`in_properties` false) or a selected
-    /// bolt group's properties on the Select bench (`in_properties` true). Explanatory guidance
+    /// The group form: creation on the Bolt bench (`in_properties` false) or a selected group's
+    /// properties on the Select bench (`in_properties` true). A hole group gets a form of its own
+    /// that lists hole properties only; a bolt group gets the fastener form. Explanatory guidance
     /// lives in hover tooltips rather than inline prose rows.
     pub(crate) fn bolt_form(&mut self, ui: &mut egui::Ui, in_properties: bool) {
-        use crate::kit;
         ui.set_max_width(ui.available_width());
+        let editing = in_properties && self.bolt.edit_target.is_some();
+        if self.bolt.holes == Holes::Only || (!editing && self.bolt.hole_only_tool) {
+            self.hole_group_form(ui, in_properties, editing);
+        } else {
+            self.bolt_group_form(ui, in_properties, editing);
+        }
+    }
+
+    /// The form of a hole group: holes of their own diameter, without any fastener.
+    fn hole_group_form(&mut self, ui: &mut egui::Ui, in_properties: bool, editing: bool) {
+        use crate::kit;
+        kit::type_box(
+            ui,
+            crate::theme::Icon::Hole,
+            if editing { "Hole group" } else { "New holes" },
+        );
+        kit::section(ui, "bolt", "Group", true, |ui| {
+            form_text(
+                ui,
+                "Name",
+                &mut self.bolt.name,
+                "Display name of the hole group.",
+            );
+        });
+        self.group_parts_section(ui, in_properties, true);
+        kit::section(ui, "bolt", "Holes", true, |ui| {
+            form_text(
+                ui,
+                "Diameter, mm",
+                &mut self.bolt.hole_diameter,
+                "Diameter of every hole; the width of a slotted hole.",
+            );
+            self.hole_type_rows(ui);
+        });
+        self.group_position_section(ui, true);
+        self.group_spacing_section(ui, true);
+    }
+
+    /// The form of a bolt group: the fastener, its holes and washers.
+    fn bolt_group_form(&mut self, ui: &mut egui::Ui, in_properties: bool, editing: bool) {
+        use crate::kit;
         // The catalogue of the open project is listed once per project.
         if self.bolt.library.trim().is_empty()
             && self.bolt.catalogue_job.is_none()
@@ -3082,76 +3183,224 @@ impl App {
         if let Some(pair) = self.bolt.spec_query() {
             self.start_spec_load(pair);
         }
-        let editing = in_properties && self.bolt.edit_target.is_some();
-        let hole_only_mode =
-            self.bolt.holes == Holes::Only || (!editing && self.bolt.hole_only_tool);
         kit::type_box(
             ui,
-            if hole_only_mode {
-                crate::theme::Icon::Hole
+            crate::theme::Icon::Bolt,
+            if editing {
+                "Bolt group"
             } else {
-                crate::theme::Icon::Bolt
-            },
-            match (editing, hole_only_mode) {
-                (true, true) => "Bolt hole group",
-                (true, false) => "Bolt group",
-                (false, true) => "New bolt holes",
-                (false, false) => "New bolt group",
+                "New bolt group"
             },
         );
-        let tip_text = |ui: &mut egui::Ui, label: &str, value: &mut String, tip: &'static str| {
-            kit::mark_next_tooltip(ui, tip);
-            kit::prop_text(ui, label, value).on_hover_text(tip);
-        };
-        let tip_check = |ui: &mut egui::Ui, label: &str, value: &mut bool, tip: &'static str| {
-            kit::mark_next_tooltip(ui, tip);
-            kit::prop_check(ui, label, value).on_hover_text(tip);
-        };
         kit::section(ui, "bolt", "Group", true, |ui| {
-            tip_text(
+            form_text(
                 ui,
                 "Name",
                 &mut self.bolt.name,
                 "Display name of the bolt group.",
             );
         });
+        self.group_parts_section(ui, in_properties, false);
+        kit::section(ui, "bolt", "Fastener", true, |ui| {
+            let standards = self.bolt.standards();
+            let std_tip = "Fastener standard from the project catalogue.";
+            kit::mark_next_tooltip(ui, std_tip);
+            kit::prop_row(ui, "Standard", |ui| {
+                let mut picked = None;
+                egui::ComboBox::from_id_salt("bolt-standard")
+                    .width((ui.available_width() - kit::SPACE_XS).max(60.0))
+                    .truncate()
+                    .selected_text(if self.bolt.standard.is_empty() {
+                        if editing && self.bolt.catalogue_job.is_none() {
+                            "Not in the catalogue"
+                        } else {
+                            "Listing the catalogue…"
+                        }
+                    } else {
+                        self.bolt.standard.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        for standard in &standards {
+                            if ui
+                                .selectable_label(self.bolt.standard == *standard, standard)
+                                .clicked()
+                            {
+                                picked = Some(standard.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(std_tip);
+                if let Some(standard) = picked {
+                    self.bolt.fastener_touched = true;
+                    self.bolt.standard = standard;
+                    // The size follows the standard: keep it when it offers the same designation,
+                    // else the smallest size.
+                    let first = self.bolt.sizes().first().map(|e| e.designation.clone());
+                    if !self
+                        .bolt
+                        .sizes()
+                        .iter()
+                        .any(|e| e.designation == self.bolt.designation)
+                        && let Some(first) = first
+                    {
+                        self.bolt.designation = first;
+                    }
+                }
+            });
+            let sizes: Vec<(String, String)> = self
+                .bolt
+                .sizes()
+                .iter()
+                .map(|e| (e.designation.clone(), size_label(e)))
+                .collect();
+            let size_tip = "Nominal bolt diameter and grade.";
+            kit::mark_next_tooltip(ui, size_tip);
+            kit::prop_row(ui, "Diameter", |ui| {
+                egui::ComboBox::from_id_salt("bolt-designation")
+                    .width((ui.available_width() - kit::SPACE_XS).max(60.0))
+                    .truncate()
+                    .selected_text(
+                        sizes
+                            .iter()
+                            .find(|(designation, _)| *designation == self.bolt.designation)
+                            .map_or("–", |(_, label)| label.as_str()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (designation, label) in &sizes {
+                            if ui
+                                .selectable_label(self.bolt.designation == *designation, label)
+                                .clicked()
+                            {
+                                self.bolt.fastener_touched = true;
+                                self.bolt.designation = designation.clone();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(size_tip);
+            });
+        });
+        kit::section(ui, "bolt", "Holes and washers", true, |ui| {
+            let holes_tip =
+                "Whether the bolts cut holes in the parts or are placed without cutting holes.";
+            kit::mark_next_tooltip(ui, holes_tip);
+            kit::prop_choice(
+                ui,
+                "bolt-holes",
+                "Holes",
+                &mut self.bolt.holes,
+                &[
+                    (Holes::Generate, Holes::Generate.label()),
+                    (Holes::Quiet, Holes::Quiet.label()),
+                ],
+            )
+            .on_hover_text(holes_tip);
+            if self.bolt.holes == Holes::Generate {
+                form_text(
+                    ui,
+                    "Clearance, mm",
+                    &mut self.bolt.clearance,
+                    "Extra hole diameter above nominal diameter (leave empty for the standard default).",
+                );
+                self.hole_type_rows(ui);
+            }
+            form_check(
+                ui,
+                "Washer under head",
+                &mut self.bolt.washer_head,
+                "Place a washer under the bolt head.",
+            );
+            form_check(
+                ui,
+                "Washer under nut",
+                &mut self.bolt.washer_nut,
+                "Place a washer under the nut.",
+            );
+        });
+        self.group_position_section(ui, false);
+        self.group_spacing_section(ui, false);
+    }
+
+    /// The hole type rows shared by both forms: round or slotted, and the slot's size and
+    /// direction.
+    fn hole_type_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::kit;
+        let type_tip = "Round holes, or slotted holes elongated along or across the row.";
+        kit::mark_next_tooltip(ui, type_tip);
+        kit::prop_choice(
+            ui,
+            "bolt-hole-type",
+            "Hole type",
+            &mut self.bolt.slotted,
+            &[(false, "Round"), (true, "Slotted")],
+        )
+        .on_hover_text(type_tip);
+        if self.bolt.slotted {
+            form_text(
+                ui,
+                "Slot length, mm",
+                &mut self.bolt.slot_length,
+                "Overall length of each slot, end to end; longer than the hole diameter.",
+            );
+            let axis_tip =
+                "Elongate the slots along the Point 1 -> Point 2 line (X) or across it (Y).";
+            kit::mark_next_tooltip(ui, axis_tip);
+            kit::prop_choice(
+                ui,
+                "bolt-slot-axis",
+                "Slot direction",
+                &mut self.bolt.slot_axis,
+                &[
+                    (SlotAxis::X, "Along the row (X)"),
+                    (SlotAxis::Y, "Across the row (Y)"),
+                ],
+            )
+            .on_hover_text(axis_tip);
+        }
+    }
+
+    /// The picked parts and the two points of the group's line.
+    fn group_parts_section(&mut self, ui: &mut egui::Ui, in_properties: bool, holes: bool) {
+        use crate::kit;
         kit::section(ui, "bolt", "Parts and points", true, |ui| {
             let parts = self.bolt.parts.clone();
             for (index, part) in parts.iter().enumerate() {
                 let label = self.part_label(part);
-                let (title, tip) = if index == 0 {
-                    (
+                let (title, tip) = match (index, holes) {
+                    (0, true) => ("Main part".to_owned(), "Primary part the holes cut."),
+                    (0, false) => (
                         "Main part".to_owned(),
                         "Primary part joined by the bolt group.",
-                    )
-                } else {
-                    (format!("Secondary {index}"), "Connected secondary part.")
+                    ),
+                    (_, true) => (format!("Secondary {index}"), "Another part the holes cut."),
+                    (_, false) => (format!("Secondary {index}"), "Connected secondary part."),
                 };
                 kit::mark_next_tooltip(ui, tip);
                 kit::prop_info(ui, &title, Some(&label), "");
             }
             if !in_properties && !self.bolt.parts_done {
-                let (title, hint) = if parts.is_empty() {
-                    ("Main part".to_owned(), "Click a part")
+                let title = if parts.is_empty() {
+                    "Main part".to_owned()
                 } else {
-                    (format!("Secondary {}", parts.len()), "Click a part")
+                    format!("Secondary {}", parts.len())
                 };
                 kit::mark_next_tooltip(
                     ui,
-                    "Click connected parts in the model view, then middle-click to pick Point 1 and Point 2.",
+                    "Click parts in the model view, then middle-click to pick Point 1 and Point 2.",
                 );
-                kit::prop_info(ui, &title, None, hint);
+                kit::prop_info(ui, &title, None, "Click a part");
             }
             let point1 = self.bolt.point1.map(|p| PointText(p).to_string());
             let point2 = self.bolt.point2.map(|p| PointText(p).to_string());
             kit::mark_next_tooltip(
                 ui,
-                "Start point (1) of the bolt group axis; drag handle 1 in the view to move it.",
+                "Start point (1) of the group axis; drag handle 1 in the view to move it.",
             );
             kit::prop_info(ui, "Point 1", point1.as_deref(), "Click a point");
             kit::mark_next_tooltip(
                 ui,
-                "End point (2) setting the bolt group X direction; drag handle 2 in the view to move it.",
+                "End point (2) setting the group X direction; drag handle 2 in the view to move it.",
             );
             kit::prop_info(ui, "Point 2", point2.as_deref(), "Click a point");
             if !in_properties {
@@ -3175,207 +3424,60 @@ impl App {
                 });
             }
         });
-        if !hole_only_mode {
-            kit::section(ui, "bolt", "Fastener", true, |ui| {
-                let standards = self.bolt.standards();
-                let std_tip = "Fastener standard from the project catalogue.";
-                kit::mark_next_tooltip(ui, std_tip);
-                kit::prop_row(ui, "Standard", |ui| {
-                    let mut picked = None;
-                    egui::ComboBox::from_id_salt("bolt-standard")
-                        .width((ui.available_width() - kit::SPACE_XS).max(60.0))
-                        .truncate()
-                        .selected_text(if self.bolt.standard.is_empty() {
-                            if editing && self.bolt.catalogue_job.is_none() {
-                                "Not in the catalogue"
-                            } else {
-                                "Listing the catalogue…"
-                            }
-                        } else {
-                            self.bolt.standard.as_str()
-                        })
-                        .show_ui(ui, |ui| {
-                            for standard in &standards {
-                                if ui
-                                    .selectable_label(self.bolt.standard == *standard, standard)
-                                    .clicked()
-                                {
-                                    picked = Some(standard.clone());
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(std_tip);
-                    if let Some(standard) = picked {
-                        self.bolt.fastener_touched = true;
-                        self.bolt.standard = standard;
-                        // The size follows the standard: keep it when it offers the same designation,
-                        // else the smallest size.
-                        let first = self.bolt.sizes().first().map(|e| e.designation.clone());
-                        if !self
-                            .bolt
-                            .sizes()
-                            .iter()
-                            .any(|e| e.designation == self.bolt.designation)
-                            && let Some(first) = first
-                        {
-                            self.bolt.designation = first;
-                        }
-                    }
-                });
-                let sizes: Vec<(String, String)> = self
-                    .bolt
-                    .sizes()
-                    .iter()
-                    .map(|e| (e.designation.clone(), size_label(e)))
-                    .collect();
-                let size_tip = "Nominal bolt diameter and grade.";
-                kit::mark_next_tooltip(ui, size_tip);
-                kit::prop_row(ui, "Diameter", |ui| {
-                    egui::ComboBox::from_id_salt("bolt-designation")
-                        .width((ui.available_width() - kit::SPACE_XS).max(60.0))
-                        .truncate()
-                        .selected_text(
-                            sizes
-                                .iter()
-                                .find(|(designation, _)| *designation == self.bolt.designation)
-                                .map_or("–", |(_, label)| label.as_str()),
-                        )
-                        .show_ui(ui, |ui| {
-                            for (designation, label) in &sizes {
-                                if ui
-                                    .selectable_label(self.bolt.designation == *designation, label)
-                                    .clicked()
-                                {
-                                    self.bolt.fastener_touched = true;
-                                    self.bolt.designation = designation.clone();
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(size_tip);
-                });
-            });
-        }
-        kit::section(
-            ui,
-            "bolt",
-            if hole_only_mode {
-                "Holes"
-            } else {
-                "Holes and washers"
-            },
-            true,
-            |ui| {
-                if hole_only_mode {
-                    tip_text(
-                        ui,
-                        "Diameter, mm",
-                        &mut self.bolt.hole_diameter,
-                        "Diameter of every hole; the width of a slotted hole.",
-                    );
-                } else {
-                    let holes_tip = "Whether the bolts cut holes in the parts or are placed without cutting holes.";
-                    kit::mark_next_tooltip(ui, holes_tip);
-                    kit::prop_choice(
-                        ui,
-                        "bolt-holes",
-                        "Holes",
-                        &mut self.bolt.holes,
-                        &[
-                            (Holes::Generate, Holes::Generate.label()),
-                            (Holes::Quiet, Holes::Quiet.label()),
-                        ],
-                    )
-                    .on_hover_text(holes_tip);
-                    if self.bolt.holes == Holes::Generate {
-                        tip_text(
-                            ui,
-                            "Clearance, mm",
-                            &mut self.bolt.clearance,
-                            "Extra hole diameter above nominal diameter (leave empty for the standard default).",
-                        );
-                    }
-                }
-                if self.bolt.holes != Holes::Quiet {
-                    let type_tip =
-                        "Round holes, or slotted holes elongated along or across the row.";
-                    kit::mark_next_tooltip(ui, type_tip);
-                    kit::prop_choice(
-                        ui,
-                        "bolt-hole-type",
-                        "Hole type",
-                        &mut self.bolt.slotted,
-                        &[(false, "Round"), (true, "Slotted")],
-                    )
-                    .on_hover_text(type_tip);
-                    if self.bolt.slotted {
-                        tip_text(
-                            ui,
-                            "Slot length, mm",
-                            &mut self.bolt.slot_length,
-                            "Overall length of each slot, end to end; longer than the hole diameter.",
-                        );
-                        let axis_tip = "Elongate the slots along the Point 1 -> Point 2 line (X) or across it (Y).";
-                        kit::mark_next_tooltip(ui, axis_tip);
-                        kit::prop_choice(
-                            ui,
-                            "bolt-slot-axis",
-                            "Slot direction",
-                            &mut self.bolt.slot_axis,
-                            &[
-                                (SlotAxis::X, "Along the row (X)"),
-                                (SlotAxis::Y, "Across the row (Y)"),
-                            ],
-                        )
-                        .on_hover_text(axis_tip);
-                    }
-                }
-                if !hole_only_mode {
-                    tip_check(
-                        ui,
-                        "Washer under head",
-                        &mut self.bolt.washer_head,
-                        "Place a washer under the bolt head.",
-                    );
-                    tip_check(
-                        ui,
-                        "Washer under nut",
-                        &mut self.bolt.washer_nut,
-                        "Place a washer under the nut.",
-                    );
-                }
-            },
-        );
+    }
+
+    /// Where the group sits relative to its line.
+    fn group_position_section(&mut self, ui: &mut egui::Ui, holes: bool) {
+        use crate::kit;
         kit::section(ui, "bolt", "Position", true, |ui| {
-            tip_text(
+            form_text(
                 ui,
                 "On plane, mm",
                 &mut self.bolt.on_plane,
                 "Sideways offset in the reference plane, perpendicular to the Point 1 -> Point 2 line.",
             );
-            tip_text(
+            form_text(
                 ui,
                 "Rotation, °",
                 &mut self.bolt.rotation,
-                "Rotation of the bolt shank axis around the Point 1 -> Point 2 line.",
+                if holes {
+                    "Rotation of the hole axis around the Point 1 -> Point 2 line."
+                } else {
+                    "Rotation of the bolt shank axis around the Point 1 -> Point 2 line."
+                },
             );
-            tip_text(
+            form_text(
                 ui,
                 "Depth, mm",
                 &mut self.bolt.depth,
-                "Offset along the bolt shank axis from the seated face.",
+                if holes {
+                    "Offset along the hole axis from the picked face."
+                } else {
+                    "Offset along the bolt shank axis from the seated face."
+                },
             );
-            tip_text(
+            form_text(
                 ui,
                 "Offset start, mm",
                 &mut self.bolt.offset_start,
-                "Distance along the line from Point 1 to the first bolt row.",
+                if holes {
+                    "Distance along the line from Point 1 to the first hole."
+                } else {
+                    "Distance along the line from Point 1 to the first bolt row."
+                },
             );
         });
+    }
+
+    /// How the positions repeat along and across the line.
+    fn group_spacing_section(&mut self, ui: &mut egui::Ui, holes: bool) {
+        use crate::kit;
         kit::section(ui, "bolt", "Spacing", true, |ui| {
-            let spacing_tip =
-                "How bolt positions along X (from Point 1 towards Point 2) are specified.";
+            let spacing_tip = if holes {
+                "How hole positions along X (from Point 1 towards Point 2) are specified."
+            } else {
+                "How bolt positions along X (from Point 1 towards Point 2) are specified."
+            };
             kit::mark_next_tooltip(ui, spacing_tip);
             kit::prop_choice(
                 ui,
@@ -3383,49 +3485,67 @@ impl App {
                 "Spacing",
                 &mut self.bolt.spacing,
                 &[
-                    (Spacing::List, Spacing::List.label()),
-                    (Spacing::Pitch, Spacing::Pitch.label()),
-                    (Spacing::OffsetEnd, Spacing::OffsetEnd.label()),
+                    (Spacing::List, Spacing::List.label(holes)),
+                    (Spacing::Pitch, Spacing::Pitch.label(holes)),
+                    (Spacing::OffsetEnd, Spacing::OffsetEnd.label(holes)),
                 ],
             )
             .on_hover_text(spacing_tip);
             match self.bolt.spacing {
-                Spacing::List => {
-                    tip_text(
-                        ui,
-                        "Bolt dist X, mm",
-                        &mut self.bolt.spacings,
-                        "Distances between bolts along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150).",
-                    );
-                }
-                Spacing::Pitch => {
-                    tip_text(
-                        ui,
-                        "Pitch, mm",
-                        &mut self.bolt.pitch,
-                        "Uniform step between consecutive bolts along the Point 1 -> Point 2 line.",
-                    );
-                }
-                Spacing::OffsetEnd => {
-                    tip_text(
-                        ui,
-                        "Offset end, mm",
-                        &mut self.bolt.offset_end,
-                        "Distance left before Point 2; intermediate pitches are divided evenly across Count bolts.",
-                    );
-                }
+                Spacing::List => form_text(
+                    ui,
+                    if holes {
+                        "Hole dist X, mm"
+                    } else {
+                        "Bolt dist X, mm"
+                    },
+                    &mut self.bolt.spacings,
+                    if holes {
+                        "Distances between holes along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150)."
+                    } else {
+                        "Distances between bolts along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150)."
+                    },
+                ),
+                Spacing::Pitch => form_text(
+                    ui,
+                    "Pitch, mm",
+                    &mut self.bolt.pitch,
+                    if holes {
+                        "Uniform step between consecutive holes along the Point 1 -> Point 2 line."
+                    } else {
+                        "Uniform step between consecutive bolts along the Point 1 -> Point 2 line."
+                    },
+                ),
+                Spacing::OffsetEnd => form_text(
+                    ui,
+                    "Offset end, mm",
+                    &mut self.bolt.offset_end,
+                    if holes {
+                        "Distance left before Point 2; intermediate pitches are divided evenly across Count holes."
+                    } else {
+                        "Distance left before Point 2; intermediate pitches are divided evenly across Count bolts."
+                    },
+                ),
             }
             if self.bolt.spacing != Spacing::List {
-                tip_text(
+                form_text(
                     ui,
                     "Count",
                     &mut self.bolt.count,
-                    "Number of bolts per row along the Point 1 -> Point 2 line.",
+                    if holes {
+                        "Number of holes per row along the Point 1 -> Point 2 line."
+                    } else {
+                        "Number of bolts per row along the Point 1 -> Point 2 line."
+                    },
                 );
             }
-            tip_text(
+            form_text(
                 ui,
-                "Bolt dist Y, mm",
+                if holes {
+                    "Hole dist Y, mm"
+                } else {
+                    "Bolt dist Y, mm"
+                },
                 &mut self.bolt.row_spacings,
                 "Distances between rows across the Point 1 -> Point 2 line, centred on the line (0 or empty = single row; e.g. 2*80).",
             );
@@ -3522,6 +3642,18 @@ impl App {
     }
 }
 
+/// A text row with its hover tip.
+fn form_text(ui: &mut egui::Ui, label: &str, value: &mut String, tip: &'static str) {
+    crate::kit::mark_next_tooltip(ui, tip);
+    crate::kit::prop_text(ui, label, value).on_hover_text(tip);
+}
+
+/// A checkbox row with its hover tip.
+fn form_check(ui: &mut egui::Ui, label: &str, value: &mut bool, tip: &'static str) {
+    crate::kit::mark_next_tooltip(ui, tip);
+    crate::kit::prop_check(ui, label, value).on_hover_text(tip);
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -3566,15 +3698,15 @@ mod tests {
     #[test]
     fn distances_read_as_detailers_type_them() {
         assert_eq!(
-            spacings("3*100 150").unwrap(),
+            spacings("3*100 150", false).unwrap(),
             vec![100.0, 100.0, 100.0, 150.0]
         );
-        assert_eq!(spacings("80, 90").unwrap(), vec![80.0, 90.0]);
-        assert_eq!(row_spacings("").unwrap(), Vec::<f64>::new());
-        assert_eq!(row_spacings("0").unwrap(), Vec::<f64>::new());
-        assert_eq!(row_spacings("2*60").unwrap(), vec![60.0, 60.0]);
+        assert_eq!(spacings("80, 90", true).unwrap(), vec![80.0, 90.0]);
+        assert_eq!(row_spacings("", false).unwrap(), Vec::<f64>::new());
+        assert_eq!(row_spacings("0", false).unwrap(), Vec::<f64>::new());
+        assert_eq!(row_spacings("2*60", false).unwrap(), vec![60.0, 60.0]);
         for bad in ["0*100", "a", "3*", "1e999", "600*1"] {
-            assert!(spacings(bad).is_err(), "{bad}");
+            assert!(spacings(bad, false).is_err(), "{bad}");
         }
         assert_eq!(format_distances(&[]), "");
         assert_eq!(format_distances(&[80.0]), "80");
