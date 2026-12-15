@@ -93,7 +93,7 @@ and the spacings.
 | `on_plane` | Offset of the whole group along `y` (in the rotated frame), default `0` |
 | `depth` | Offset of the whole group along `z`, default `0`. The bearing face of the head (under the head washer if there is one) lies at `point1 + on_plane * y + depth * z`, and the shank runs along `+z` towards the nut |
 | `offset_start` | Distance along `x` from `point1` to the first fastener |
-| `spacings` | The distances between neighbouring fasteners, a list; unequal values are allowed. `n = len(spacings) + 1` |
+| `spacings` | The distances between neighbouring fasteners, a list; unequal values are allowed. `n = len(spacings) + 1`, so an empty list is one fastener per row |
 | generators | Kept for editing and expanded to `spacings`, which stay authoritative: `count` + `pitch` (equal spacing); or `count` + `offset_end` (equal spacing so that the last fastener lies `offset_end` before `point2`, re-expanded when the points move) |
 
 The axis is therefore not a separate input: it follows from the reference plane, the rotation and

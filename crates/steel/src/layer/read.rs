@@ -774,8 +774,8 @@ pub(super) fn bolt_group_values(b: &BoltGroup) -> Result<(), Diagnostic> {
     if !(0.0..=1e6).contains(&b.offset_start_mm) || !(0.0..=1e6).contains(&b.length_mm) {
         return Err(invalid());
     }
-    // The authoritative spacings give 2 to 512 fasteners, positive and capped.
-    if b.spacings_mm.is_empty() || b.spacings_mm.len() >= 512 {
+    // The authoritative spacings give 1 to 512 fasteners (none is one), positive and capped.
+    if b.spacings_mm.len() >= 512 {
         return Err(invalid());
     }
     finite(b.spacings_mm.iter().copied())?;

@@ -1106,17 +1106,11 @@ fn distances(label: &str, value: &str) -> Result<Vec<f64>, String> {
     Ok(parsed)
 }
 
-/// The distances along the row line (Bolt or Hole dist X, as `holes` says): at least one.
+/// The distances along the row line (Bolt or Hole dist X, as `holes` says): empty or 0 is
+/// one fastener or hole per row.
 fn spacings(value: &str, holes: bool) -> Result<Vec<f64>, String> {
     let parsed = distances(if holes { "Hole dist X" } else { "Bolt dist X" }, value)?;
-    if parsed.is_empty() {
-        return Err(if holes {
-            "Hole dist X: enter the distances between the holes, like 3*100".into()
-        } else {
-            "Bolt dist X: enter the distances between the bolts, like 3*100".into()
-        });
-    }
-    Ok(parsed)
+    Ok(if parsed == [0.0] { Vec::new() } else { parsed })
 }
 
 /// The distances between the rows across the line (Bolt or Hole dist Y): empty or 0 is one
@@ -3501,9 +3495,9 @@ impl App {
                     },
                     &mut self.bolt.spacings,
                     if holes {
-                        "Distances between holes along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150)."
+                        "Distances between holes along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150; 0 or empty = one hole per row)."
                     } else {
-                        "Distances between bolts along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150)."
+                        "Distances between bolts along the Point 1 -> Point 2 line (e.g. 2*80 or 3*100 150; 0 or empty = one bolt per row)."
                     },
                 ),
                 Spacing::Pitch => form_text(
@@ -3702,6 +3696,9 @@ mod tests {
             vec![100.0, 100.0, 100.0, 150.0]
         );
         assert_eq!(spacings("80, 90", true).unwrap(), vec![80.0, 90.0]);
+        // Empty or 0 along the row is one hole or bolt per row.
+        assert_eq!(spacings("0", true).unwrap(), Vec::<f64>::new());
+        assert_eq!(spacings("", false).unwrap(), Vec::<f64>::new());
         assert_eq!(row_spacings("", false).unwrap(), Vec::<f64>::new());
         assert_eq!(row_spacings("0", false).unwrap(), Vec::<f64>::new());
         assert_eq!(row_spacings("2*60", false).unwrap(), vec![60.0, 60.0]);
@@ -3888,7 +3885,6 @@ mod tests {
         assert!(refused(&|p| p.depth = "wide".into()).contains("Depth"));
         assert!(refused(&|p| p.clearance = "wide".into()).contains("Clearance"));
         assert!(refused(&|p| p.spacings = "150,x".into()).contains("Bolt dist X"));
-        assert!(refused(&|p| p.spacings = String::new()).contains("Bolt dist X"));
         assert!(refused(&|p| p.row_spacings = "2*".into()).contains("Bolt dist Y"));
         let pitched = |change: &dyn Fn(&mut Panel)| {
             let mut panel = form();

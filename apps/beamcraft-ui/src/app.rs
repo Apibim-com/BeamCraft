@@ -8374,7 +8374,8 @@ pub(crate) mod tests {
         assert!(app.finish_bolt_parts());
         app.bolt_click(ray(150.0, 250.0));
         app.bolt_click(ray(400.0, 250.0));
-        app.bolt.spacings = "0".into();
+        // A lone 0 is one bolt per row; a zero inside a list is refused.
+        app.bolt.spacings = "0 80".into();
         let create_now = frame(&mut app, vec![])
             .iter()
             .find(|(text, _)| text == "Create bolts")

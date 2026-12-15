@@ -3690,11 +3690,12 @@ impl BoltGroupInputs {
         }
         match &self.spacing {
             BoltSpacing::Spacings(spacings) => {
-                if spacings.is_empty() || spacings.len() >= MAX_BOLT_GROUP_SIZE {
+                // An empty list is one fastener per row.
+                if spacings.len() >= MAX_BOLT_GROUP_SIZE {
                     return Err(CommandError::new(
                         ErrorCode::InvalidArgument,
                         "spacings_mm",
-                        "the spacings give 2 to 512 fasteners",
+                        "the spacings give 1 to 512 fasteners",
                     ));
                 }
                 for spacing in spacings {
@@ -6865,10 +6866,6 @@ mod tests {
             field(&|v| v.offset_start_mm = -1.0),
             "offset_start_mm",
             "the offset start is a distance"
-        );
-        assert_eq!(
-            field(&|v| v.spacing = BoltSpacing::Spacings(vec![])),
-            "spacings_mm"
         );
         assert_eq!(
             field(&|v| v.spacing = BoltSpacing::Spacings(vec![0.0])),

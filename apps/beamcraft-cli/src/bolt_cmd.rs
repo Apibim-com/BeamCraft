@@ -583,10 +583,14 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
             options.get("--pitch"),
             options.get("--offset-end"),
         ) {
-            (Some(text), None, None) => Ok(BoltSpacing::Spacings(f64_list(
-                text,
-                "--spacings is a comma-separated list of positive numbers",
-            )?)),
+            (Some(text), None, None) => Ok(BoltSpacing::Spacings(if text.trim() == "none" {
+                Vec::new()
+            } else {
+                f64_list(
+                    text,
+                    "--spacings is none or a comma-separated list of positive numbers",
+                )?
+            })),
             (None, Some(pitch), None) => Ok(BoltSpacing::Pitch {
                 count: count(options)?,
                 pitch_mm: pitch

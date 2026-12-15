@@ -1578,6 +1578,29 @@ fn a_hole_group_drills_its_own_diameter_and_slots_without_any_fastener() {
         "INVALID_ARGUMENT"
     );
 
+    // `--spacings none` is one hole per row.
+    let one = f.ok(&owned(
+        "update-bolt-group",
+        &[
+            "--target",
+            GROUP,
+            "--spacings",
+            "none",
+            "--hole-type",
+            "round",
+        ],
+    ));
+    let listed = one.get("bolt_groups").unwrap().array().unwrap();
+    assert!(
+        listed[0]
+            .get("spacings_mm")
+            .unwrap()
+            .array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(holes_of(&f, &single).len(), 1);
+
     // Deleting the hole group removes its generated holes from the single plate.
     f.ok(&owned("delete-element", &["--id", GROUP]));
     assert!(holes_of(&f, &single).is_empty());
