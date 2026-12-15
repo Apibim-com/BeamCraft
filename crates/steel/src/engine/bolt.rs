@@ -732,9 +732,9 @@ pub fn place_bolt_group(
     };
     let nut_height = spec.nut_height_mm.unwrap_or(0.0);
     // The prototype stacks the head assembly on the outside of the joint, below the bearing
-    // plane, and the shank starts inside the head (issue 562 item 5): the shank's course
-    // through the joint loses the head height before the grip begins, so the length must
-    // cover it on top of the grip, the nut washer, the nut and the protrusion — otherwise
+    // plane, and the length runs from the head's far face to the thread tip (issue 562 item 5):
+    // the head height is spent before the grip begins, so the length must cover it on top of
+    // the grip, the nut washer, the nut and the protrusion — otherwise
     // the nut lands short of the far plate and floats on bare shank.
     let required = max_grip
         + near_washer

@@ -72,7 +72,8 @@ beamcraft bolts --store ROOT        # A05 groups as annotations, A14.3 groups wi
   The length rule reads "plus the washers" as every washer the shank passes through, and the
   length requirement adds the head height (EN 15048-1 / EN 1993-1-8 3.6 clamp length): the
   bearing plane is the joint face, the head washer and the head stack outside the joint below
-  it, the shank starts inside the head and runs through it into the joint, and the nut stack
+  it, the length runs from the head's far face to the thread tip (the shank solid itself starts
+  at the head's joint face), and the nut stack
   hangs downward from the thread tip, so a length covering grip + head + head washer + nut
   washer (each when placed) + nut + protrusion seats the nut washer exactly on the far plate.
   `auto` is the smallest listed length covering that requirement (issue 555 audit item 9; the
