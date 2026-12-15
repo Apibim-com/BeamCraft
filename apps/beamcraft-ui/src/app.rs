@@ -14258,6 +14258,113 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_face_on_view_snaps_to_midpoints_at_any_depth() {
+        // The PR 958 remark: in a saved orthographic view the bolt tool found no midpoint on a
+        // plate edge. A face-on view searched edges at any depth but vertices and midpoints
+        // only on its own plane, so a plan above the plate, or a view plane through the
+        // origin, offered none. They now snap like the edge and land on the view plane.
+        use beamcraft_engine::query::pick::SnapKind;
+        let Some(mut app) = headless() else { return };
+        let cli = super::tests::workspace_cli();
+        assert!(cli.is_file(), "build beamcraft-cli before native tests");
+        let root = std::env::temp_dir().join(format!(
+            "bc-958-face-on-snap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = root.to_str().unwrap().to_owned();
+        let views_file = format!("{store}.views.usda");
+        let run = |command: &str, args: &[&str]| {
+            let out = std::process::Command::new(&cli)
+                .arg(command)
+                .args(["--store", &store])
+                .args(args)
+                .env(
+                    "BEAMCRAFT_CONFIG_DIR",
+                    std::env::temp_dir().join("bc-958-cli-config"),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        run(
+            "create-plate",
+            &[
+                "--contour",
+                "0,0;2000,0;2000,1000;0,1000",
+                "--thickness",
+                "20",
+                "--name",
+                "PL",
+            ],
+        );
+        for (name, plane) in [
+            ("Plan above", &["--parallel", "xy", "--offset", "3000"][..]),
+            ("Face on", &["--yaw", "-0.9", "--pitch", "0.6"][..]),
+        ] {
+            let mut args = vec![
+                "--file",
+                &views_file,
+                "--name",
+                name,
+                "--span",
+                "4000",
+                "--projection",
+                "orthographic",
+            ];
+            args.extend_from_slice(plane);
+            run("save-view", &args);
+        }
+        app.source.store = root.clone();
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
+        deliver(&mut app, reloaded);
+        let book = crate::views::load(&root).unwrap();
+        app.views.baseline = book.clone();
+        app.views.book = book;
+        app.set_bench(super::workbench::Bench::Bolt);
+        for kind in SnapKind::ALL {
+            app.selection.set_snap(kind, true);
+        }
+        let views: Vec<_> = app.views.book.views().to_vec();
+        for view in views {
+            app.browser_action(super::view_panel::BrowserAction::Activate(view.id));
+            let origin = app.view_origin();
+            let camera = app
+                .views
+                .active_pane()
+                .unwrap()
+                .camera
+                .view(app.aspect())
+                .unwrap();
+            // The middle of the plate's top front edge.
+            let local = std::array::from_fn(|i| ([1000.0, 0.0, 20.0][i] - origin[i]) as f32);
+            let [x, y, _] = camera.project(local);
+            let ray = crate::edit::ray_through(&camera, [x, y], origin).unwrap();
+            let (point, kind) = app.creation_hit(ray, false).unwrap();
+            assert_eq!(
+                kind,
+                Some(SnapKind::Midpoint),
+                "{}: snapped {kind:?} at {point:?}",
+                view.name
+            );
+            assert!(
+                view.plane.to_local(point).unwrap()[2].abs() < 1e-6,
+                "{}: the midpoint lands on the view plane, got {point:?}",
+                view.name
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_grid_crossing_snapped_in_a_3d_view_lies_on_the_grid() {
         // The 584 recheck on master: the 3D view "Show grid" (saved by --yaw/--pitch, its plane
         // through the origin) became the work plane on a double click, and the Beam tool's

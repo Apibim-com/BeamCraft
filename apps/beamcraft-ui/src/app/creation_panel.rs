@@ -642,8 +642,9 @@ impl App {
                 SnapGesture::DragPoint { from, exclude } => (from, exclude),
             };
             let dragging = matches!(gesture, SnapGesture::DragPoint { .. });
-            let drawing_on_view = (matches!(gesture, SnapGesture::PlaceContour) || self.plate_mode)
-                && plane == self.flat_pick_plane();
+            // A face-on view draws on its own plane (a plan installs it as the work plane): what
+            // it shows snaps at any depth and lands on that plane, as its edges always did.
+            let drawing_on_view = plane.is_some() && plane == self.flat_pick_plane();
             let line_projection = plane.filter(|plane| {
                 orthographic
                     && (dragging || drawing_on_view || self.tools.plane.is_none())
