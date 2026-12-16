@@ -92,19 +92,17 @@ impl App {
         let standard = standard_name(entry);
         let editing = self.bench == Bench::Select
             && self.selection_ids().len() == 1
-            && self.bolt.holes != Holes::Only
             && self
                 .bolt
                 .edit_target
                 .as_deref()
                 .is_some_and(|id| self.props.selected() == Some(id));
-        if !editing {
-            if self.bench != Bench::Bolt {
-                self.bolt.hole_only_tool = false;
-                self.set_bench(Bench::Bolt);
-            } else if self.bolt.hole_only_tool || self.bolt.holes == Holes::Only {
-                self.bolt.enter_create(false);
-            }
+        if !editing && self.bench != Bench::Bolt {
+            self.bolt.hole_only_tool = false;
+            self.set_bench(Bench::Bolt);
+        }
+        if self.bolt.holes == Holes::Only {
+            self.change_bolt_mode(Holes::Generate);
         }
         self.bolt.library.clear();
         self.bolt.standard = standard;

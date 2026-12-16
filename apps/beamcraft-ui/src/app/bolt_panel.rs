@@ -52,9 +52,9 @@ impl Holes {
     /// The form label.
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Generate => "Generate holes",
+            Self::Generate => "Bolts with holes",
             Self::Only => "Holes only",
-            Self::Quiet => "No holes",
+            Self::Quiet => "Bolts only",
         }
     }
 }
@@ -925,6 +925,12 @@ impl Panel {
         self.edit_target = Some(listing.id.to_string());
         self.parts = listing.parts.iter().map(ToString::to_string).collect();
         self.parts_done = true;
+        self.pinned_designation = None;
+        self.library.clear();
+        if spec.fastener.is_none() {
+            self.standard.clear();
+            self.designation.clear();
+        }
         self.pinned_digest = spec.fastener.map(|digest| digest.to_string());
         self.fastener_touched = false;
         self.repin = false;
@@ -2535,6 +2541,8 @@ impl App {
             || input.washer_under_head != Some(spec.washer_under_head)
             || input.washer_under_nut != Some(spec.washer_under_nut)
             || input.hole_mode != HoleMode::from_token(&spec.hole_mode)
+            || input.hole_diameter_mm != spec.hole_diameter_mm
+            || input.hole_type != Some(spec.hole_type())
             || match (input.hole_clearance_mm, spec.hole_clearance_mm) {
                 (Some(a), Some(b)) => diff(a, b),
                 (None, None) => false,
@@ -2759,6 +2767,12 @@ impl App {
     }
 
     fn preview_fastener(&self) -> Option<PinnedFastener> {
+        if !self.bolt.fastener_touched
+            && let Some(id) = self.bolt.edit_target.as_deref()
+            && let Some(pinned) = self.bolt.group(id).and_then(|g| g.pinned.as_ref())
+        {
+            return Some(pinned.clone());
+        }
         let library = self.bolt.library.trim();
         let designation = self.bolt.designation.trim();
         if self
@@ -3093,29 +3107,73 @@ impl App {
     pub(crate) fn bolt_form(&mut self, ui: &mut egui::Ui, in_properties: bool) {
         ui.set_max_width(ui.available_width());
         let editing = in_properties && self.bolt.edit_target.is_some();
-        if self.bolt.holes == Holes::Only || (!editing && self.bolt.hole_only_tool) {
-            self.hole_group_form(ui, in_properties, editing);
+        let (icon, title) = match (self.bolt.holes == Holes::Only, editing) {
+            (true, true) => (crate::theme::Icon::Hole, "Hole group"),
+            (true, false) => (crate::theme::Icon::Hole, "New holes"),
+            (false, true) => (crate::theme::Icon::Bolt, "Bolt group"),
+            (false, false) => (crate::theme::Icon::Bolt, "New bolt group"),
+        };
+        crate::kit::type_box(ui, icon, title);
+        crate::kit::section(ui, "bolt", "Group", true, |ui| {
+            form_text(
+                ui,
+                "Name",
+                &mut self.bolt.name,
+                "Display name of the group.",
+            );
+            let mut mode = self.bolt.holes;
+            crate::kit::prop_choice(
+                ui,
+                "bolt-group-type",
+                "Type",
+                &mut mode,
+                &[
+                    (Holes::Generate, Holes::Generate.label()),
+                    (Holes::Only, Holes::Only.label()),
+                    (Holes::Quiet, Holes::Quiet.label()),
+                ],
+            );
+            if mode != self.bolt.holes {
+                self.change_bolt_mode(mode);
+            }
+        });
+        if self.bolt.holes == Holes::Only {
+            self.hole_group_form(ui, in_properties);
         } else {
             self.bolt_group_form(ui, in_properties, editing);
         }
     }
 
-    /// The form of a hole group: holes of their own diameter, without any fastener.
-    fn hole_group_form(&mut self, ui: &mut egui::Ui, in_properties: bool, editing: bool) {
+    /// Change only the draft. Apply updates the original group in one revision.
+    pub(super) fn change_bolt_mode(&mut self, mode: Holes) {
+        if mode == Holes::Only {
+            if let Some(def) = self.preview_fastener() {
+                let clearance = self
+                    .bolt
+                    .clearance
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(def.spec.hole_clearance_mm);
+                self.bolt.hole_diameter = clean(def.spec.nominal_diameter_mm + clearance);
+            } else {
+                self.bolt.hole_diameter.clear();
+            }
+        } else if self.bolt.holes == Holes::Only
+            && self.bolt.edit_target.is_some()
+            && self.bolt.pinned_digest.is_none()
+        {
+            // A stored hole group cannot supply a fastener. Require an explicit choice.
+            self.bolt.repin = true;
+        }
+        if self.bolt.edit_target.is_none() {
+            self.bolt.hole_only_tool = mode == Holes::Only;
+        }
+        self.bolt.holes = mode;
+        self.bolt.note = None;
+    }
+
+    fn hole_group_form(&mut self, ui: &mut egui::Ui, in_properties: bool) {
         use crate::kit;
-        kit::type_box(
-            ui,
-            crate::theme::Icon::Hole,
-            if editing { "Hole group" } else { "New holes" },
-        );
-        kit::section(ui, "bolt", "Group", true, |ui| {
-            form_text(
-                ui,
-                "Name",
-                &mut self.bolt.name,
-                "Display name of the hole group.",
-            );
-        });
         self.group_parts_section(ui, in_properties, true);
         kit::section(ui, "bolt", "Holes", true, |ui| {
             form_text(
@@ -3144,39 +3202,38 @@ impl App {
         if let Some(pair) = self.bolt.spec_query() {
             self.start_spec_load(pair);
         }
-        kit::type_box(
-            ui,
-            crate::theme::Icon::Bolt,
-            if editing {
-                "Bolt group"
-            } else {
-                "New bolt group"
-            },
-        );
-        kit::section(ui, "bolt", "Group", true, |ui| {
-            form_text(
-                ui,
-                "Name",
-                &mut self.bolt.name,
-                "Display name of the bolt group.",
-            );
-        });
         self.group_parts_section(ui, in_properties, false);
         kit::section(ui, "bolt", "Fastener", true, |ui| {
-            if ui.button("Open Bolt Catalogue…").clicked() {
-                self.open_bolt_catalog();
-            }
+            let stored = self
+                .bolt
+                .edit_target
+                .as_deref()
+                .and_then(|id| self.bolt.group(id))
+                .and_then(|group| group.pinned.as_ref())
+                .filter(|_| !self.bolt.fastener_touched && self.bolt.designation.is_empty());
+            let stored_standard = stored.and_then(|def| def.spec.standard.clone());
+            let stored_size = stored.map(|def| {
+                format!(
+                    "{} mm · {}",
+                    clean(def.spec.nominal_diameter_mm),
+                    def.spec.designation.as_deref().unwrap_or("Model")
+                )
+            });
             let standards = self.bolt.standards();
             let std_tip = "Fastener standard from the project catalogue.";
             kit::mark_next_tooltip(ui, std_tip);
-            kit::prop_row(ui, "Standard", |ui| {
+            let open = super::catalog_row(ui, "Standard", "Open Bolt Catalogue", |ui, width| {
                 let mut picked = None;
                 egui::ComboBox::from_id_salt("bolt-standard")
-                    .width((ui.available_width() - kit::SPACE_XS).max(60.0))
+                    .width(width)
                     .truncate()
                     .selected_text(if self.bolt.standard.is_empty() {
                         if editing && self.bolt.catalogue_job.is_none() {
-                            "Not in the catalogue"
+                            if self.bolt.pinned_digest.is_none() {
+                                "Choose…"
+                            } else {
+                                stored_standard.as_deref().unwrap_or("Model")
+                            }
                         } else {
                             "Listing the catalogue…"
                         }
@@ -3212,6 +3269,9 @@ impl App {
                     }
                 }
             });
+            if open {
+                self.open_bolt_catalog();
+            }
             let sizes: Vec<(String, String)> = self
                 .bolt
                 .sizes()
@@ -3228,7 +3288,10 @@ impl App {
                         sizes
                             .iter()
                             .find(|(designation, _)| *designation == self.bolt.designation)
-                            .map_or("–", |(_, label)| label.as_str()),
+                            .map_or_else(
+                                || stored_size.as_deref().unwrap_or("–"),
+                                |(_, label)| label.as_str(),
+                            ),
                     )
                     .show_ui(ui, |ui| {
                         for (designation, label) in &sizes {
@@ -3246,20 +3309,6 @@ impl App {
             });
         });
         kit::section(ui, "bolt", "Holes and washers", true, |ui| {
-            let holes_tip =
-                "Whether the bolts cut holes in the parts or are placed without cutting holes.";
-            kit::mark_next_tooltip(ui, holes_tip);
-            kit::prop_choice(
-                ui,
-                "bolt-holes",
-                "Holes",
-                &mut self.bolt.holes,
-                &[
-                    (Holes::Generate, Holes::Generate.label()),
-                    (Holes::Quiet, Holes::Quiet.label()),
-                ],
-            )
-            .on_hover_text(holes_tip);
             if self.bolt.holes == Holes::Generate {
                 form_text(
                     ui,
@@ -3689,6 +3738,7 @@ mod tests {
 
         let mut panel = Panel::empty();
         panel.load_group(&BoltGroupView {
+            pinned: None,
             id: ElementId::parse(MAIN).unwrap(),
             name: "G1".into(),
             parts: vec![

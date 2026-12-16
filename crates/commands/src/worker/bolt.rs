@@ -249,6 +249,18 @@ pub(super) fn list_groups(store: &Path) -> Result<(Reply, Vec<u8>), Refusal> {
     };
     let revision = stamp(&store)?;
     let mut groups = bolt_groups(&store)?;
+    groups.truncate(LIST_LIMIT);
+    if groups.iter().any(|group| group.spec.fastener.is_some()) {
+        let definitions = crate::definition::head_definitions(&store)?;
+        for group in &mut groups {
+            group.pinned = group
+                .spec
+                .fastener
+                .and_then(|digest| definitions.get(&digest))
+                .map(PinnedFastener::from_record)
+                .transpose()?;
+        }
+    }
     let key = |revision: &Option<crate::catalog::Revision>| {
         revision.as_ref().map(|r| (r.manifest.clone(), r.sequence))
     };
@@ -258,7 +270,6 @@ pub(super) fn list_groups(store: &Path) -> Result<(Reply, Vec<u8>), Refusal> {
             "the model changed; reload the properties",
         ));
     }
-    groups.truncate(LIST_LIMIT);
     Ok((
         Reply::BoltGroups(BoltGroupListing { groups, revision }),
         Vec::new(),

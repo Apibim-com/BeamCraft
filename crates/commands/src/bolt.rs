@@ -341,6 +341,9 @@ impl GroupSpec {
 /// One A14.3 bolt group of the head.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoltGroupView {
+    /// Resolved from the model for property editing, even when the library has changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<PinnedFastener>,
     /// Identity.
     #[serde(with = "crate::view::identity")]
     pub id: ElementId,
@@ -410,6 +413,7 @@ pub(crate) fn bolt_group_of(
     let part = |path: &String| by_path.get(path.as_str()).copied().ok_or_else(damaged);
     let parts = targets.iter().map(part).collect::<Result<Vec<_>, _>>()?;
     Ok(BoltGroupView {
+        pinned: None,
         id,
         name: property(prim, "bim:name")
             .and_then(text)

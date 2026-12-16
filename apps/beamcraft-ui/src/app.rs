@@ -668,7 +668,6 @@ pub(super) fn profile_row(
     choices: &[Choice],
     required: bool,
 ) -> bool {
-    let mut open_catalog = false;
     let selected = current
         .as_ref()
         .map(|digest| {
@@ -681,12 +680,13 @@ pub(super) fn profile_row(
             )
         })
         .unwrap_or_else(|| if required { "choose…" } else { "none" }.to_owned());
-    crate::kit::prop_row(ui, "Profile", |ui| {
-        ui.horizontal(|ui| {
-            let button_width = 26.0;
-            let bounds = ui.available_width() - button_width - ui.spacing().item_spacing.x;
+    catalog_row(
+        ui,
+        "Profile",
+        "Open Profile Catalogue (browse, preview & create profiles)",
+        |ui, width| {
             egui::ComboBox::from_id_salt(id)
-                .width(bounds.max(0.0))
+                .width(width)
                 .truncate()
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
@@ -701,12 +701,29 @@ pub(super) fn profile_row(
                         );
                     }
                 });
+        },
+    )
+}
+
+/// Shared property picker with the same catalogue button and spacing for every definition.
+fn catalog_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    picker: impl FnOnce(&mut egui::Ui, f32),
+) -> bool {
+    let mut open_catalog = false;
+    crate::kit::prop_row(ui, label, |ui| {
+        ui.horizontal(|ui| {
+            let button_width = 26.0;
+            let bounds = ui.available_width() - button_width - ui.spacing().item_spacing.x;
+            picker(ui, bounds.max(0.0));
             if ui
                 .add_sized(
                     [button_width, ui.spacing().interact_size.y],
                     egui::Button::new("…"),
                 )
-                .on_hover_text("Open Profile Catalogue (browse, preview & create profiles)")
+                .on_hover_text(tip)
                 .clicked()
             {
                 open_catalog = true;
@@ -9068,6 +9085,42 @@ pub(crate) mod tests {
             "the selected group draws distinct start and end point handles"
         );
         drawn.drop_without_applying_deltas();
+        // Convert the same two-row group in both directions. Its original synthetic
+        // fastener is absent from the project catalogue, but its pin supplies the diameter.
+        let labels = frame(&mut app, vec![]);
+        assert!(labels.iter().any(|(label, _)| label == "…"));
+        assert!(
+            !labels
+                .iter()
+                .any(|(label, _)| label.contains("Open Bolt Catalogue"))
+        );
+        app.change_bolt_mode(super::bolt_panel::Holes::Only);
+        assert_eq!(app.bolt.hole_diameter, "13.5");
+        apply(&mut app);
+        wait_for_model(&mut app);
+        frame(&mut app, vec![]);
+        assert_eq!(
+            app.bolt.holes,
+            super::bolt_panel::Holes::Only,
+            "{:?}",
+            app.bolt.note
+        );
+        assert!(app.bolt.pinned_digest.is_none());
+        assert_eq!(app.bolt.row_spacings, "70");
+        assert_eq!(group_id(&store), target);
+        app.change_bolt_mode(super::bolt_panel::Holes::Generate);
+        app.open_bolt_catalog();
+        app.select_catalog_bolt("ISO-M12");
+        assert_eq!(app.bolt.edit_target.as_deref(), Some(target.as_str()));
+        apply(&mut app);
+        wait_for_model(&mut app);
+        frame(&mut app, vec![]);
+        assert!(app.bolt.pinned_digest.is_some(), "{:?}", app.bolt.note);
+        assert_eq!(app.bolt.designation, "ISO-M12");
+        assert_eq!(app.bolt.row_spacings, "70");
+        assert_eq!(app.bolt.point1, Some([100.0, 250.0, 0.0]));
+        assert_eq!(app.bolt.parts, store_parts);
+        assert_eq!(group_id(&store), target);
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }
