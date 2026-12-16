@@ -4751,6 +4751,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.picker.show_folder(ui.ctx());
         self.poll_picker();
         let picking = self.picker.pending();
         if picking {
