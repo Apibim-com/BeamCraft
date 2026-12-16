@@ -130,6 +130,8 @@ pub struct BoltGroup {
     /// The hole diameter of a hole group (the width of a slotted hole); `Some` exactly when
     /// `hole_mode` is `only`.
     pub hole_diameter_mm: Option<f64>,
+    /// Total axial search length centred on the group plane. Absent means automatic.
+    pub cut_depth_mm: Option<f64>,
     /// `round` or `slotted`; `round` for a group that cuts no hole.
     pub hole_type: String,
     /// The overall length of a slotted hole; `Some` exactly when `hole_type` is `slotted`.
@@ -144,6 +146,7 @@ impl BoltGroup {
         match name {
             "steel:bolt:fastener" => self.fastener.is_some(),
             "steel:bolt:holeClearanceMm" => self.hole_clearance_mm.is_some(),
+            "steel:bolt:cutDepthMm" => self.cut_depth_mm.is_some(),
             "steel:bolt:holeDiameterMm" => self.hole_diameter_mm.is_some(),
             "steel:bolt:slotLengthMm" => self.slot_length_mm.is_some(),
             "steel:bolt:slotAxis" => self.slot_axis.is_some(),
@@ -190,6 +193,7 @@ pub(super) const BOLT_GROUP: &[(&str, &str)] = &[
     ("steel:bolt:holeMode", "token"),
     ("steel:bolt:holeClearanceMm", "double"),
     ("steel:bolt:rowSpacingsMm", "double[]"),
+    ("steel:bolt:cutDepthMm", "double"),
     ("steel:bolt:holeDiameterMm", "double"),
     ("steel:bolt:holeType", "token"),
     ("steel:bolt:slotLengthMm", "double"),
@@ -538,6 +542,7 @@ impl ShapeHook for BoltGroup {
                 .chain(self.spacings_mm.iter().copied())
                 .chain(self.row_spacings_mm.iter().copied())
                 .chain(self.hole_clearance_mm)
+                .chain(self.cut_depth_mm)
                 .chain(self.hole_diameter_mm)
                 .chain(self.slot_length_mm),
         )

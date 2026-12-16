@@ -225,6 +225,9 @@ pub struct GroupSpec {
     /// The hole diameter of a hole group; present exactly when `hole_mode` is `only`.
     #[serde(default)]
     pub hole_diameter_mm: Option<f64>,
+    /// Maximum reach along the axis from the seated bearing plane. Absent means automatic.
+    #[serde(default)]
+    pub cut_depth_mm: Option<f64>,
     /// `round` or `slotted`.
     #[serde(default = "round_token")]
     pub hole_type: String,
@@ -298,6 +301,7 @@ impl GroupSpec {
             },
             hole_mode: HoleMode::from_token(&self.hole_mode),
             hole_clearance_mm: self.hole_clearance_mm,
+            cut_depth_mm: self.cut_depth_mm,
             hole_diameter_mm: self.hole_diameter_mm,
             hole_type: self.hole_type(),
         })
@@ -446,6 +450,7 @@ pub(crate) fn bolt_group_of(
             washer_under_nut: flag("steel:bolt:washerUnderNut")?,
             hole_mode: token("steel:bolt:holeMode")?,
             hole_clearance_mm: optional_number("steel:bolt:holeClearanceMm")?,
+            cut_depth_mm: optional_number("steel:bolt:cutDepthMm")?,
             hole_diameter_mm: optional_number("steel:bolt:holeDiameterMm")?,
             hole_type: token("steel:bolt:holeType")?,
             slot_length_mm: optional_number("steel:bolt:slotLengthMm")?,
@@ -534,17 +539,19 @@ pub(crate) fn attach_bolt_scene(
             .spec
             .hole_clearance_mm
             .unwrap_or(spec.hole_clearance_mm);
-        let placed = view.spec.placed()?;
+        let mut placed = view.spec.placed()?;
         let far = geometry
             .as_ref()
-            .map(|(bounds, faces, ..)| {
-                steel::engine::bolt::far_faces(
-                    &placed,
+            .map(|(bounds, faces, _, _, _, members)| {
+                steel::engine::bolt::far_faces_with_members(
+                    &mut placed,
                     &spec,
                     clearance,
                     &view.parts,
                     bounds,
                     faces,
+                    members,
+                    view.spec.cut_depth_mm,
                 )
             })
             .unwrap_or_default();
@@ -670,6 +677,23 @@ fn world_geometry_for(
         let min = expand(corner, -1.0);
         let max = expand(opposite, 1.0);
         bounds.insert(authored.id, [min, max]);
+        // Measure the stack before bolt drilling. Otherwise a ray down an existing
+        // bore sees the opposite flange on redraw or edit. Retain independent cuts
+        // and holes. The final replay still checks collisions with other groups.
+        let restored;
+        let mesh = if authored
+            .hole_records
+            .iter()
+            .any(|hole| hole.owner.is_some())
+        {
+            let mut stock = authored.clone();
+            stock.hole_records.retain(|hole| hole.owner.is_none());
+            let body = evaluate_member(&stock, profiles(&stock.profile)?)?;
+            restored = Some(crate::plate::kernel_mesh(&body.solid)?);
+            &restored
+        } else {
+            mesh
+        };
         if let Some(part_faces) = part_faces(mesh, &placement) {
             faces.insert(authored.id, part_faces);
         }
@@ -876,6 +900,7 @@ fn expected_spec(
             HoleMode::Generate => inputs.resolved_hole_clearance_mm(),
             HoleMode::None | HoleMode::Only => None,
         },
+        cut_depth_mm: inputs.cut_depth_mm,
         hole_diameter_mm: match inputs.fastener {
             None => inputs.hole_diameter_mm,
             Some(_) => None,
@@ -1243,6 +1268,7 @@ fn layer_group(
         washer_under_nut: spec.washer_under_nut,
         hole_mode: spec.hole_mode,
         hole_clearance_mm: spec.hole_clearance_mm,
+        cut_depth_mm: spec.cut_depth_mm,
         hole_diameter_mm: spec.hole_diameter_mm,
         hole_type: spec.hole_type,
         slot_length_mm: spec.slot_length_mm,
@@ -1282,9 +1308,14 @@ pub fn create_bolt_group(
     // The replay comparison needs the placement; a request that no longer places (its parts
     // moved away) is not a replay of anything, so a failure here just means "not the same".
     let expected = || {
-        steel::engine::bolt::place_bolt_group(&command.inputs, &model.bounds, &model.faces)
-            .map(|placed| expected_spec(&command.inputs, &placed))
-            .ok()
+        steel::engine::bolt::place_bolt_group_with_members(
+            &command.inputs,
+            &model.bounds,
+            &model.faces,
+            &model.member_inputs,
+        )
+        .map(|placed| expected_spec(&command.inputs, &placed))
+        .ok()
     };
     let accepted = match (&prior, &recorded) {
         (PriorOp::Accepted { .. }, Some((_, sequence, _))) => {
@@ -1319,10 +1350,12 @@ pub fn create_bolt_group(
         }
         PriorOp::Unseen => {}
     }
-    let (placed, footprint) =
-        model
-            .parts
-            .create_bolt_group(command, &model.bounds, &model.faces)?;
+    let (placed, footprint) = model.parts.create_bolt_group_with_members(
+        command,
+        &model.bounds,
+        &model.faces,
+        &model.member_inputs,
+    )?;
     // The hole decision shares the transaction: generate writes one record per crossing
     // fastener on every plate and on every member whose stack a fastener crosses, none
     // writes no part (A14.4, the F06 member-hole amendment).
@@ -1454,9 +1487,14 @@ pub fn update_bolt_group(
     })?;
     // A request that no longer places is not a replay of anything (see the create).
     let expected = || {
-        steel::engine::bolt::place_bolt_group(&command.inputs, &model.bounds, &model.faces)
-            .map(|placed| expected_spec(&command.inputs, &placed))
-            .ok()
+        steel::engine::bolt::place_bolt_group_with_members(
+            &command.inputs,
+            &model.bounds,
+            &model.faces,
+            &model.member_inputs,
+        )
+        .map(|placed| expected_spec(&command.inputs, &placed))
+        .ok()
     };
     let accepted = match (&prior, &recorded) {
         (PriorOp::Accepted { .. }, Some((_, sequence, _))) => {
@@ -1495,10 +1533,12 @@ pub fn update_bolt_group(
         }
         PriorOp::Unseen => {}
     }
-    let (placed, footprint) =
-        model
-            .parts
-            .update_bolt_group(command, &model.bounds, &model.faces)?;
+    let (placed, footprint) = model.parts.update_bolt_group_with_members(
+        command,
+        &model.bounds,
+        &model.faces,
+        &model.member_inputs,
+    )?;
     // Editing regenerates the holes (bolt amendment section 6): the new decision replaces the
     // group's old records in the same transaction, and turning generate off removes them. A
     // group that never generated and stays quiet touches no part.
@@ -1838,10 +1878,12 @@ pub(crate) fn follow_moved_part(
             name: None,
             inputs,
         };
-        let (placed, group_footprint) =
-            model
-                .parts
-                .update_bolt_group(&command, &model.bounds, &model.faces)?;
+        let (placed, group_footprint) = model.parts.update_bolt_group_with_members(
+            &command,
+            &model.bounds,
+            &model.faces,
+            &model.member_inputs,
+        )?;
         footprint = footprint.union(group_footprint)?;
         let holes = steel::engine::bolt::generate_holes(
             &command.inputs,

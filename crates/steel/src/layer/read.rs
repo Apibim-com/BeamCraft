@@ -636,6 +636,7 @@ pub(super) fn bolt_properties(p: &Prim) -> Result<(), Diagnostic> {
                 | "steel:bolt:planeNormalMm"
                 | "steel:bolt:rotationRad"
                 | "steel:bolt:onPlaneMm"
+                | "steel:bolt:cutDepthMm"
                 | "steel:bolt:depthMm"
                 | "steel:bolt:offsetStartMm"
                 | "steel:bolt:spacingMode"
@@ -771,6 +772,13 @@ pub(super) fn bolt_group_values(b: &BoltGroup) -> Result<(), Diagnostic> {
     }
     finite([b.rotation_rad, b.on_plane_mm, b.depth_mm, b.offset_start_mm])?;
     cap([b.on_plane_mm, b.depth_mm], 1e6)?;
+    if let Some(depth) = b.cut_depth_mm {
+        finite([depth])?;
+        cap([depth], 1e6)?;
+        if depth <= 0.0 {
+            return Err(invalid());
+        }
+    }
     if !(0.0..=1e6).contains(&b.offset_start_mm) || !(0.0..=1e6).contains(&b.length_mm) {
         return Err(invalid());
     }
@@ -1007,6 +1015,7 @@ pub(super) fn bolt_group_properties(p: &Prim, prims: &[Prim]) -> Result<(), Diag
         washer_under_nut,
         hole_mode,
         hole_clearance_mm,
+        cut_depth_mm: optional_number(p, "steel:bolt:cutDepthMm")?,
         hole_diameter_mm,
         hole_type,
         slot_length_mm,

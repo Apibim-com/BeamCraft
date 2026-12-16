@@ -139,6 +139,7 @@ fn spec_fields(view: &BoltGroupView) -> Vec<(&'static str, Json)> {
             Json::text(view.spec.rotation_rad.to_string()),
         ),
         ("on_plane_mm", Json::text(view.spec.on_plane_mm.to_string())),
+        ("cut_depth_mm", optional(view.spec.cut_depth_mm)),
         ("depth_mm", Json::text(view.spec.depth_mm.to_string())),
         (
             "offset_start_mm",
@@ -399,6 +400,7 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
         "--rotation-deg",
         "--on-plane",
         "--depth",
+        "--cut-depth",
         "--offset-start",
         "--spacings",
         "--row-spacings",
@@ -677,6 +679,10 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
                 plane_normal_mm: normal,
                 rotation_rad: rotation,
                 on_plane_mm: on_plane,
+                cut_depth_mm: match given("--cut-depth") {
+                    Some("auto") => None,
+                    _ => optional_number("--cut-depth")?,
+                },
                 depth_mm: depth,
                 offset_start_mm: offset_start,
                 spacing: spacing(&options)?,
@@ -873,6 +879,11 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
             plane_normal_mm: normal,
             rotation_rad: rotation,
             on_plane_mm: on_plane,
+            cut_depth_mm: match given("--cut-depth") {
+                None => stored.and_then(|s| s.cut_depth_mm),
+                Some("auto") => None,
+                Some(_) => optional_number("--cut-depth")?,
+            },
             depth_mm: depth,
             offset_start_mm: offset_start,
             spacing,

@@ -3520,6 +3520,8 @@ pub struct BoltGroupInputs {
     /// The hole diameter of a hole group in millimetres (the width of a slotted hole); required
     /// without a fastener and refused with one, whose holes are `nominal + clearance`.
     pub hole_diameter_mm: Option<f64>,
+    /// Total axial search length centred on the group plane. Absent means automatic.
+    pub cut_depth_mm: Option<f64>,
     /// The shape of the generated holes: round, or slotted along or across the row.
     pub hole_type: crate::model::fastener::HoleType,
 }
@@ -3656,6 +3658,16 @@ impl BoltGroupInputs {
                 "the rotation is not finite",
             )
             .with_rule("DV-ATTR-003"));
+        }
+        if self
+            .cut_depth_mm
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > DIMENSION_CAP_MM)
+        {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "cut_depth_mm",
+                "cut depth must be positive and within the dimension limit",
+            ));
         }
         for (value, field) in [
             (&self.on_plane_mm, "on_plane_mm"),
@@ -4025,6 +4037,10 @@ impl BoltGroupInputs {
         bytes.extend_from_slice(&(self.row_spacings_mm.len() as u64).to_le_bytes());
         for spacing in &self.row_spacings_mm {
             bytes.extend_from_slice(&canonical_f64_bytes(*spacing).map_err(|_| bad())?);
+        }
+        if let Some(depth) = self.cut_depth_mm {
+            bytes.extend_from_slice(b"cut-depth");
+            bytes.extend_from_slice(&canonical_f64_bytes(depth).map_err(|_| bad())?);
         }
         match self.hole_diameter_mm {
             None => bytes.push(0),
@@ -6727,6 +6743,7 @@ mod tests {
                 digest: ContentDigest::from_bytes([7u8; 32]),
                 spec: fastener,
             }),
+            cut_depth_mm: None,
             hole_diameter_mm: None,
             hole_type: crate::model::fastener::HoleType::Round,
             point1_mm: [0.0, 0.0, 0.0],

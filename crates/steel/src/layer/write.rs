@@ -218,6 +218,7 @@ pub(super) fn author_bolt_group(
     // group and the slot only with a slotted hole; the others remove the attribute.
     for (name, value) in [
         ("steel:bolt:holeClearanceMm", b.hole_clearance_mm),
+        ("steel:bolt:cutDepthMm", b.cut_depth_mm),
         ("steel:bolt:holeDiameterMm", b.hole_diameter_mm),
         ("steel:bolt:slotLengthMm", b.slot_length_mm),
     ] {

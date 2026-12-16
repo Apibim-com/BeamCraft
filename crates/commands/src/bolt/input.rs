@@ -128,6 +128,9 @@ pub struct GroupInput {
     /// The hole diameter of a hole group when explicitly set; an edit keeps the stored one.
     #[serde(default)]
     pub hole_diameter_mm: Option<f64>,
+    /// Total axial search length centred on the group plane. Absent means automatic.
+    #[serde(default)]
+    pub cut_depth_mm: Option<f64>,
     /// The hole shape when explicitly set; an edit keeps the stored one, a creation is round.
     #[serde(default, with = "hole_type_wire")]
     pub hole_type: Option<HoleType>,
@@ -216,6 +219,7 @@ impl GroupInput {
             length: if hole_group { BoltLength::Auto } else { length },
             hole_mode,
             hole_clearance_mm,
+            cut_depth_mm: self.cut_depth_mm,
             hole_diameter_mm,
             hole_type,
         }

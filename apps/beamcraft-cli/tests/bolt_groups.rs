@@ -443,6 +443,34 @@ fn f_args_edit(id: &str, values: &[&str], op: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
+fn cut_depth_limits_complete_walls_and_round_trips_independently_of_depth() {
+    let mut f = Fixture::new();
+    let parts = f.parts();
+    let create = |depth: &str| {
+        strs(
+            "create-bolt-group",
+            &f.group_args(
+                GROUP,
+                &parts,
+                WASHERED,
+                &["--spacings", "150", "--cut-depth", depth],
+            ),
+        )
+    };
+    let base = f.head();
+    for limit in ["0", "-1", "39"] {
+        assert_eq!(f.rejected(&create(limit)), "INVALID_ARGUMENT");
+        assert_eq!(f.head(), base);
+    }
+    f.ok(&create("40"));
+    assert_eq!(text(&f.groups()[0], "cut_depth_mm"), "40");
+    f.ok(&f_args_edit(GROUP, &["--name", "Renamed"], &[]));
+    assert_eq!(text(&f.groups()[0], "cut_depth_mm"), "40");
+    f.ok(&f_args_edit(GROUP, &["--cut-depth", "auto"], &[]));
+    assert!(matches!(f.groups()[0].get("cut_depth_mm"), Ok(Json::Null)));
+}
+
+#[test]
 fn generators_expand_and_an_offset_end_follows_a_moved_point2() {
     let mut f = Fixture::new();
     let parts = f.parts();

@@ -121,6 +121,7 @@ pub const SCHEMA_DESCRIPTOR: &str = concat!(
     "steel:bolt:spacingsMm=double[](>0 each);steel:bolt:lengthMode=token(auto|fixed);steel:bolt:lengthMm=double(0 when holeMode only);",
     "steel:bolt:washerUnderHead=bool;steel:bolt:washerUnderNut=bool;",
     "steel:bolt:holeMode=token(generate|none|only);steel:bolt:holeClearanceMm=double(optional,present when generate);",
+    "steel:bolt:cutDepthMm=double(optional,>0,<=1000000);",
     "steel:bolt:holeDiameterMm=double(optional,present when only);steel:bolt:holeType=token(round|slotted);",
     "steel:bolt:slotLengthMm=double(optional,present when slotted);steel:bolt:slotAxis=token(x|y,optional,present when slotted);",
     "steel:bolt:rowSpacingsMm=double[](optional,>0 each,present when more than one row;rows centred on the line);",
@@ -247,7 +248,11 @@ pub fn pin_accepted(pin: &str) -> Result<bool, Diagnostic> {
     // The two new attributes default to zero on older layers.
     const BEFORE_CORNER_PROFILES: &str =
         "1adf2e03017362cb58d315db3daec11d67f0b3ed0083b7274f560c89c59e86e1";
-    Ok(pin == BEFORE_CORNER_PROFILES || pin == schema_identity()?.digest.to_string())
+    const BEFORE_CUT_DEPTH: &str =
+        "aa6731f71f8df989a83d6cef31487f6227d6845201c6e84e76d99489ec06c720";
+    Ok(pin == BEFORE_CUT_DEPTH
+        || pin == BEFORE_CORNER_PROFILES
+        || pin == schema_identity()?.digest.to_string())
 }
 
 /// Key of the D1 project record in the root layer's `customLayerData`.

@@ -180,6 +180,8 @@ pub(crate) struct Panel {
     pub(crate) rotation: String,
     /// `--depth` as typed.
     pub(crate) depth: String,
+    /// Reach from the seated face, blank for automatic.
+    pub(crate) cut_depth: String,
     /// `--offset-start` as typed.
     pub(crate) offset_start: String,
     /// Which spacing pattern the form sends.
@@ -246,6 +248,7 @@ impl Default for Panel {
             on_plane: "0".into(),
             rotation: "0".into(),
             depth: "0".into(),
+            cut_depth: String::new(),
             offset_start: "50".into(),
             spacing: Spacing::default(),
             spacings: "150".into(),
@@ -341,7 +344,7 @@ impl MultipleGroups {
                 &[],
             ));
         }
-        fields.extend::<[Field; 4]>([
+        fields.extend::<[Field; 5]>([
             (
                 "On plane, mm",
                 "--on-plane",
@@ -355,6 +358,12 @@ impl MultipleGroups {
                 &[],
             ),
             ("Depth, mm", "--depth", |row| clean(row.spec.depth_mm), &[]),
+            (
+                "Cut depth, mm",
+                "--cut-depth",
+                |row| row.spec.cut_depth_mm.map_or_else(String::new, clean),
+                &[],
+            ),
             (
                 "Offset start, mm",
                 "--offset-start",
@@ -573,6 +582,7 @@ impl MultipleGroups {
             plane_normal_mm: spec.plane_normal_mm,
             rotation_rad: spec.rotation_rad,
             on_plane_mm: spec.on_plane_mm,
+            cut_depth_mm: spec.cut_depth_mm,
             depth_mm: spec.depth_mm,
             offset_start_mm: spec.offset_start_mm,
             spacing: original_spacing.clone(),
@@ -604,6 +614,13 @@ impl MultipleGroups {
                 "--on-plane" => input.on_plane_mm = number(field.label, value)?,
                 "--rotation-deg" => input.rotation_rad = number(field.label, value)?.to_radians(),
                 "--depth" => input.depth_mm = number(field.label, value)?,
+                "--cut-depth" => {
+                    input.cut_depth_mm = if value.is_empty() {
+                        None
+                    } else {
+                        Some(number(field.label, value)?)
+                    }
+                }
                 "--offset-start" => input.offset_start_mm = number(field.label, value)?,
                 "--washer-under-head" => input.washer_under_head = Some(boolean()?),
                 "--washer-under-nut" => input.washer_under_nut = Some(boolean()?),
@@ -904,6 +921,7 @@ impl Panel {
         self.on_plane = fresh.on_plane;
         self.rotation = fresh.rotation;
         self.depth = fresh.depth;
+        self.cut_depth.clear();
         self.offset_start = fresh.offset_start;
         self.spacing = fresh.spacing;
         self.spacings = fresh.spacings;
@@ -942,6 +960,7 @@ impl Panel {
         self.rotation = clean(spec.rotation_rad.to_degrees());
         self.on_plane = clean(spec.on_plane_mm);
         self.depth = clean(spec.depth_mm);
+        self.cut_depth = spec.cut_depth_mm.map_or_else(String::new, clean);
         self.offset_start = clean(spec.offset_start_mm);
         self.count = (spec.spacings_mm.len().saturating_add(1)).to_string();
         self.spacings = format_distances(&spec.spacings_mm);
@@ -1240,6 +1259,10 @@ fn group_input(panel: &Panel, normal: [f64; 3]) -> Result<(String, GroupInput), 
             rotation_rad,
             on_plane_mm,
             depth_mm,
+            cut_depth_mm: match panel.cut_depth.trim() {
+                "" => None,
+                text => Some(number("Cut depth", text)?),
+            },
             offset_start_mm,
             spacing,
             row_spacings_mm: Some(row_spacings(&panel.row_spacings, hole_group)?),
@@ -1533,9 +1556,14 @@ fn local_point(placement: &PartPlacement, world: [f64; 3]) -> [f64; 3] {
     local_vector(placement, [world[0] - tx, world[1] - ty, world[2] - tz])
 }
 
-fn ray_crosses_box(origin: &[f64; 3], axis: &[f64; 3], bounds: &Bounds) -> bool {
+fn ray_crosses_box(
+    origin: &[f64; 3],
+    axis: &[f64; 3],
+    bounds: &Bounds,
+    cut_depth: Option<f64>,
+) -> bool {
     let [low_axis, high_axis] = *bounds;
-    let mut enter = 0.0_f64;
+    let mut enter = f64::NEG_INFINITY;
     let mut exit = f64::INFINITY;
     for ((d, at), (low, high)) in axis
         .iter()
@@ -1557,8 +1585,13 @@ fn ray_crosses_box(origin: &[f64; 3], axis: &[f64; 3], bounds: &Bounds) -> bool 
             exit = exit.min(far);
         }
     }
-    let start = enter.max(0.0);
-    exit.is_finite() && exit > start
+    exit.is_finite()
+        && match cut_depth {
+            Some(depth) => {
+                exit > enter && enter >= -depth * 0.5 - 1e-6 && exit <= depth * 0.5 + 1e-6
+            }
+            None => exit > enter.max(0.0),
+        }
 }
 
 /// Reads [`PreviewGeometry`] for the picked parts. The hole decision carries any placement
@@ -2538,6 +2571,7 @@ impl App {
             || diff(input.on_plane_mm, spec.on_plane_mm)
             || diff(input.rotation_rad, spec.rotation_rad)
             || diff(input.depth_mm, spec.depth_mm)
+            || input.cut_depth_mm != spec.cut_depth_mm
             || input.washer_under_head != Some(spec.washer_under_head)
             || input.washer_under_nut != Some(spec.washer_under_nut)
             || input.hole_mode != HoleMode::from_token(&spec.hole_mode)
@@ -2858,9 +2892,9 @@ impl App {
                 {
                     let local = local_point(placement, bearing);
                     let axis = local_vector(placement, row.z);
-                    ray_crosses_box(&local, &axis, slab)
+                    ray_crosses_box(&local, &axis, slab, inputs.cut_depth_mm)
                 } else if let Some(bounds) = geometry.world_bounds.get(part) {
-                    ray_crosses_box(&bearing, &row.z, bounds)
+                    ray_crosses_box(&bearing, &row.z, bounds, None)
                 } else {
                     false
                 };
@@ -2937,7 +2971,7 @@ impl App {
                 let mut candidates: Vec<Candidate> = Vec::new();
                 for (b_idx, &bearing) in row.bearings_mm.iter().enumerate() {
                     let local = local_point(placement, bearing);
-                    let crosses_this = ray_crosses_box(&local, &axis, slab);
+                    let crosses_this = ray_crosses_box(&local, &axis, slab, inputs.cut_depth_mm);
                     let diagnostic_off_plate =
                         !bearing_crossed_any.get(b_idx).copied().unwrap_or(false)
                             && first_flat == Some(*part);
@@ -3471,6 +3505,12 @@ impl App {
             );
             form_text(
                 ui,
+                "Cut depth, mm",
+                &mut self.bolt.cut_depth,
+                "Total search length along the bolt axis, half on each side of the group plane. Leave blank for automatic depth.",
+            );
+            form_text(
+                ui,
                 "Offset start, mm",
                 &mut self.bolt.offset_start,
                 if holes {
@@ -3764,6 +3804,7 @@ mod tests {
                 washer_under_nut: true,
                 hole_mode: "generate".into(),
                 hole_clearance_mm: Some(2.0),
+                cut_depth_mm: None,
                 hole_diameter_mm: None,
                 hole_type: "slotted".into(),
                 slot_length_mm: Some(40.0),
