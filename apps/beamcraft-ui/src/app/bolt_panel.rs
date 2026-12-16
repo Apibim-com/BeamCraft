@@ -978,7 +978,7 @@ impl Panel {
 
 /// One stored number, back as the form's text: at most six decimals, no trailing zeros.
 /// The standard an entry is listed under; an entry without one is listed as unspecified.
-fn standard_name(entry: &CatalogueFastener) -> String {
+pub(super) fn standard_name(entry: &CatalogueFastener) -> String {
     entry
         .standard
         .clone()
@@ -2787,40 +2787,7 @@ impl App {
                     .iter()
                     .find(|e| e.digest.as_deref() == Some(digest))
             })?;
-        let d = entry.nominal_diameter_mm;
-        if !d.is_finite() || d <= 0.0 {
-            return None;
-        }
-        let clearance = if d >= 27.0 { 3.0 } else { 2.0 };
-        let digest = beamcraft_model::digest::Sha256::digest(entry.designation.as_bytes()).ok()?;
-        Some(PinnedFastener {
-            digest,
-            spec: steel::model::fastener::FastenerSpec {
-                designation: Some(entry.designation.clone()),
-                standard: entry.standard.clone(),
-                grade: entry.grade.clone(),
-                display_name: None,
-                kind: steel::model::fastener::FastenerKind::Bolt,
-                head_kind: steel::model::fastener::HeadKind::Hex,
-                nominal_diameter_mm: d,
-                head_across_flats_mm: d * 1.5,
-                head_height_mm: d * 0.65,
-                nut_across_flats_mm: Some(d * 1.5),
-                nut_height_mm: Some(d * 0.8),
-                washer: Some(steel::model::fastener::WasherSpec {
-                    inner_diameter_mm: d + 1.0,
-                    outer_diameter_mm: d * 1.8,
-                    thickness_mm: 3.0,
-                }),
-                hole_clearance_mm: clearance,
-                lengths_mm: vec![100.0],
-                thread_protrusion_mm: 5.0,
-                mass_each_kg: None,
-                washer_under_head: true,
-                washer_under_nut: true,
-                hole_mode: HoleMode::Generate,
-            },
-        })
+        entry.definition.clone()
     }
 
     /// The preview the Bolt bench and the bolt properties form draw for the form as filled: the
@@ -3196,6 +3163,9 @@ impl App {
         });
         self.group_parts_section(ui, in_properties, false);
         kit::section(ui, "bolt", "Fastener", true, |ui| {
+            if ui.button("Open Bolt Catalogue…").clicked() {
+                self.open_bolt_catalog();
+            }
             let standards = self.bolt.standards();
             let std_tip = "Fastener standard from the project catalogue.";
             kit::mark_next_tooltip(ui, std_tip);
@@ -3661,6 +3631,8 @@ mod tests {
             grade: Some("8.8".into()),
             nominal_diameter_mm: diameter,
             digest: Some(digest.into()),
+            library_id: String::new(),
+            definition: None,
         };
         let mut panel = form();
         panel.edit_target = Some(OTHER.into());

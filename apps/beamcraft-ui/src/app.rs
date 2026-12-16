@@ -11,6 +11,7 @@
 pub mod annotation_panel;
 mod array_panel;
 mod assembly_panel;
+mod bolt_catalog;
 mod bolt_panel;
 mod contour_grips;
 mod creation_panel;
@@ -278,6 +279,7 @@ pub struct App {
     /// The Fit end, Cut and Hole benches: picked parts/points and running commit job.
     fit: fit_panel::Panel,
     /// The V19 Bolt bench: the picked parts and points, the form and its jobs.
+    bolt_catalog: bolt_catalog::State,
     bolt: bolt_panel::Panel,
     /// The Assemblies bench (#844).
     assembly: assembly_panel::Panel,
@@ -1299,6 +1301,7 @@ impl App {
             annotation: annotation_panel::Panel::empty(),
             weld: weld_panel::Panel::empty(),
             fit: fit_panel::Panel::empty(),
+            bolt_catalog: Default::default(),
             bolt: bolt_panel::Panel::empty(),
             assembly: assembly_panel::Panel::empty(),
             numbering: numbering_panel::Panel::empty(),
@@ -4802,7 +4805,8 @@ impl eframe::App for App {
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
             && !(wants_text
                 || self.other_command_running()
-                || self.profile_catalog.open && ui.ctx().embed_viewports())
+                || (self.profile_catalog.open || self.bolt_catalog.open)
+                    && ui.ctx().embed_viewports())
         {
             self.handle_escape();
         }
@@ -4833,6 +4837,7 @@ impl eframe::App for App {
                 self.menu_page(ui);
                 if !ctx.embed_viewports() {
                     self.show_profile_catalog(&ctx);
+                    self.show_bolt_catalog(&ctx);
                 }
                 return;
             }
@@ -4847,6 +4852,7 @@ impl eframe::App for App {
             self.details_window(&ctx);
             self.numbering_preview_window(&ctx);
             self.show_profile_catalog(&ctx);
+            self.show_bolt_catalog(&ctx);
             self.publish_dialog(&ctx);
             self.sheet_editor.window(&ctx, self.source.actor.as_deref());
             self.drawing_manager.window(
@@ -8006,6 +8012,7 @@ pub(crate) mod tests {
                     app.status_bar(ui);
                     app.inspector(ui);
                     app.project_browser(ui);
+                    app.show_bolt_catalog(ui.ctx());
                     egui::CentralPanel::default().show(ui, |_| {});
                 },
             );
@@ -8089,6 +8096,31 @@ pub(crate) mod tests {
             )
         };
         assert!(pinned.is_ok(), "{:?}", pinned.err());
+        // Browse without changing the form, then explicitly accept the selected definition.
+        let catalog_button = frame(&mut app, vec![])
+            .into_iter()
+            .find(|(text, _)| text == "Bolt catalogue")
+            .unwrap()
+            .1;
+        frame(&mut app, click(catalog_button));
+        assert!(app.bolt_catalog.open);
+        frame(&mut app, vec![]);
+        let row = frame(&mut app, vec![])
+            .into_iter()
+            .find(|(text, _)| text.ends_with("ISO-M16"))
+            .unwrap()
+            .1;
+        frame(&mut app, click(row));
+        assert_eq!(app.bolt.designation, "ISO-M12");
+        let select = frame(&mut app, vec![])
+            .into_iter()
+            .find(|(text, _)| text == "Select bolt")
+            .unwrap()
+            .1;
+        frame(&mut app, click(select));
+        assert!(!app.bolt_catalog.open);
+        assert_eq!(app.bolt.designation, "ISO-M16");
+        assert_eq!(app.bolt.spec, pinned.ok());
         let inspection = beamcraft_commands::view::inspect_store(store.to_str().unwrap()).unwrap();
         app.grid_scene = crate::grid::GridScene::from_guides(
             beamcraft_commands::view::guides(&inspection).unwrap(),

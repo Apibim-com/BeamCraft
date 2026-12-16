@@ -36,6 +36,12 @@ pub struct LibraryFastener {
 /// One bolt of the project's catalogue, as the bench's standard and size choices list it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogueFastener {
+    /// Library that won the project lookup.
+    #[serde(default)]
+    pub library_id: String,
+    /// Validated dimensions from the same snapshot as the designation.
+    #[serde(default)]
+    pub definition: Option<PinnedFastener>,
     /// The designation the group is created with.
     pub designation: String,
     /// The standard the entry follows, when it names one.
@@ -180,18 +186,19 @@ pub(super) fn fastener_catalogue(store: &Path) -> Result<(Reply, Vec<u8>), Refus
         .fastener_lookup
         .iter()
         .flat_map(|lookup| lookup.effective())
-        .filter_map(|(_, entry)| match &entry.record {
-            DefinitionRecord::Fastener { spec } => Some(CatalogueFastener {
-                designation: entry.designation.clone(),
-                standard: spec.standard.clone(),
-                grade: spec.grade.clone(),
-                nominal_diameter_mm: spec.nominal_diameter_mm,
-                digest: entry
-                    .record
-                    .resource()
-                    .ok()
-                    .map(|resource| resource.digest.to_string()),
-            }),
+        .filter_map(|(source, entry)| match &entry.record {
+            DefinitionRecord::Fastener { spec } => {
+                let definition = PinnedFastener::from_record(&entry.record).ok();
+                Some(CatalogueFastener {
+                    library_id: source.library.info.id.clone(),
+                    digest: definition.as_ref().map(|value| value.digest.to_string()),
+                    definition,
+                    designation: entry.designation.clone(),
+                    standard: spec.standard.clone(),
+                    grade: spec.grade.clone(),
+                    nominal_diameter_mm: spec.nominal_diameter_mm,
+                })
+            }
             _ => None,
         })
         .take(LIST_LIMIT)

@@ -820,6 +820,12 @@ impl App {
                         }
                     });
                     group(ui, "Connect", &mut |ui| {
+                        if tool_button(ui, Icon::Table, "Bolt catalogue", self.bolt_catalog.open, store_free)
+                            .on_hover_text("Browse fasteners and select a bolt for placement")
+                            .clicked()
+                        {
+                            self.open_bolt_catalog();
+                        }
                         if tool_button(
                             ui,
                             Icon::Bolt,
