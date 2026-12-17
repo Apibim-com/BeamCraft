@@ -572,7 +572,11 @@ fn seat_head(
         };
         if let Some(mesh) = faces.get(part) {
             for ray in rays {
-                let origin = std::array::from_fn(|i| bearing[i] + ray[i]);
+                let origin = [
+                    bearing[0] + ray[0],
+                    bearing[1] + ray[1],
+                    bearing[2] + ray[2],
+                ];
                 for (_, end) in face_intervals(&origin, &reverse, mesh) {
                     if end <= half + 1e-6 {
                         back = back.max(end);
@@ -591,7 +595,11 @@ fn seat_head(
 
 /// A seated row may have moved backwards from the picked plane.
 fn forward_limit(inputs: &BoltGroupInputs, axis: [f64; 3], bearing: [f64; 3]) -> Option<f64> {
-    let delta = std::array::from_fn(|i| inputs.point1_mm[i] - bearing[i]);
+    let delta = [
+        inputs.point1_mm[0] - bearing[0],
+        inputs.point1_mm[1] - bearing[1],
+        inputs.point1_mm[2] - bearing[2],
+    ];
     inputs
         .cut_depth_mm
         .map(|d| d * 0.5 + inputs.depth_mm + dot(delta, axis))
