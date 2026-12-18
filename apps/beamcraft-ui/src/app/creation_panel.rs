@@ -233,7 +233,9 @@ impl App {
             || (self.bench == super::workbench::Bench::Cut
                 && matches!(
                     self.fit.cut_mode,
-                    super::fit_panel::CutMode::ByPlane | super::fit_panel::CutMode::Split
+                    super::fit_panel::CutMode::ByPlane
+                        | super::fit_panel::CutMode::Split
+                        | super::fit_panel::CutMode::ByLine
                 ))
             || (self.bench == super::workbench::Bench::Annotations
                 && self.annotation.tool == super::annotation_panel::Tool::Leader

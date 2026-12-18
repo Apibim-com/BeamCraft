@@ -263,6 +263,29 @@ fn replay_cut(
         changed_layers: Vec::new(),
     }))
 }
+/// The authored placement of a part, to take window points into its own frame.
+pub(crate) fn part_placement(
+    store: &RevisionStore,
+    project: &ProjectId,
+    workspace: &WorkspaceId,
+    target: ElementId,
+) -> Result<beamcraft_model::command::Placement, Refusal> {
+    let control = control();
+    let (head, base) = load_base(store, project, workspace)?;
+    if !has_head(&head) {
+        return Err(not_found());
+    }
+    let mut reader = Reader::default();
+    let opened = reader.open(open_base(&base)?, &control)?;
+    let decoded = decode(&reader, &opened, &control)?;
+    let plate = decoded.plates.iter().find(|(p, _)| p.id == target);
+    let member = decoded.members.iter().find(|(m, _)| m.id == target);
+    plate
+        .map(|(p, _)| p.placement)
+        .or_else(|| member.map(|(m, _)| m.placement))
+        .ok_or_else(not_found)
+}
+
 fn apply_cut(
     store: &RevisionStore,
     request: &CutRequest,
@@ -670,6 +693,48 @@ pub fn a13_record(
             _ => None,
         }
     };
+    // The tool of a cut by part or a fit is any part: a plate, or a straight beam or column
+    // with its section resolved from the head's definitions.
+    let member_tool_of =
+        |id: ElementId| -> Result<Option<steel::engine::fabricate::MemberTool>, CommandError> {
+            match member_of(id) {
+                Some(member) => {
+                    let profile = profile_lookup(&definitions)(&member.profile)?;
+                    steel::engine::fabricate::MemberTool::new(&member, &profile).map(Some)
+                }
+                None => Ok(None),
+            }
+        };
+    let fit_with = |c: &FitEndToPart,
+                    plate: Option<&steel::engine::command::AuthoredPlate>,
+                    member: Option<&steel::engine::member::AuthoredMember>,
+                    used: &dyn Fn(&OpId) -> bool,
+                    next: u16|
+     -> Result<CutByPlaneOutcome, CommandError> {
+        use steel::engine::fabricate::{fit_end_to_member, fit_end_to_part};
+        match plate_of(c.tool_id) {
+            Some(tool) => fit_end_to_part(c, plate, member, Some(&tool), used, next),
+            None => match member_tool_of(c.tool_id)? {
+                Some(tool) => fit_end_to_member(c, plate, member, &tool, used, next),
+                None => fit_end_to_part(c, plate, member, None, used, next),
+            },
+        }
+    };
+    let part_cut_with = |c: &CutByPart,
+                         plate: Option<&steel::engine::command::AuthoredPlate>,
+                         member: Option<&steel::engine::member::AuthoredMember>,
+                         used: &dyn Fn(&OpId) -> bool,
+                         next: u16|
+     -> Result<steel::engine::fabricate::PolygonCutOutcome, CommandError> {
+        use steel::engine::fabricate::{cut_by_member, cut_by_part};
+        match plate_of(c.tool_id) {
+            Some(tool) => cut_by_part(c, plate, member, Some(&tool), used, next),
+            None => match member_tool_of(c.tool_id)? {
+                Some(tool) => cut_by_member(c, plate, member, &tool, used, next),
+                None => cut_by_part(c, plate, member, None, used, next),
+            },
+        }
+    };
     // The elements a replay predicate compares and the ids the commands touch.
     let (primary_id,) = match &request.command {
         A13Command::Line(c) => (c.target_id,),
@@ -861,11 +926,10 @@ pub fn a13_record(
                     },
                 ),
                 A13Command::Fit(c) => Probe::One(
-                    match steel::engine::fabricate::fit_end_to_part(
+                    match fit_with(
                         c,
                         probe_plate_of(c.target_id).as_ref(),
                         probe_member_of(c.target_id).as_ref(),
-                        plate_of(c.tool_id).as_ref(),
                         &no_used,
                         probe_next,
                     ) {
@@ -896,11 +960,10 @@ pub fn a13_record(
                     },
                 ),
                 A13Command::Part(c) => Probe::One(
-                    match steel::engine::fabricate::cut_by_part(
+                    match part_cut_with(
                         c,
                         probe_plate_of(c.target_id).as_ref(),
                         probe_member_of(c.target_id).as_ref(),
-                        plate_of(c.tool_id).as_ref(),
                         &no_used,
                         probe_next,
                     ) {
@@ -1065,11 +1128,10 @@ pub fn a13_record(
             }
         }
         A13Command::Fit(c) => {
-            let outcome = steel::engine::fabricate::fit_end_to_part(
+            let outcome = fit_with(
                 c,
                 plate_of(c.target_id).as_ref(),
                 member_of(c.target_id).as_ref(),
-                plate_of(c.tool_id).as_ref(),
                 &used_contains,
                 history.get(&c.target_id).map_or(0, |h| h.next_ordinal),
             )?;
@@ -1230,11 +1292,10 @@ pub fn a13_record(
             } else {
                 hole_history.get(&c.target_id).map_or(0, |h| h.next_ordinal)
             };
-            let outcome = steel::engine::fabricate::cut_by_part(
+            let outcome = part_cut_with(
                 c,
                 plate_of(c.target_id).as_ref(),
                 member_of(c.target_id).as_ref(),
-                plate_of(c.tool_id).as_ref(),
                 &used_contains,
                 next_ordinal,
             )?;

@@ -22,6 +22,7 @@ mod level_panel;
 mod member_grips;
 mod numbering_panel;
 mod part_properties;
+mod pick_cycle;
 mod point_selection;
 mod profile_catalog;
 mod reference_panel;
@@ -195,6 +196,22 @@ pub struct App {
     /// Which of the snap candidates under the cursor applies: Tab steps to the next one, a
     /// pointer move returns to the first (the strongest).
     pub(crate) snap_cycle: usize,
+    /// Tab over a resting pointer on the Select bench: what a click takes (#851).
+    pick_cycle: Option<pick_cycle::PickCycle>,
+    /// A part id the next selection reads instead of picking (from the Tab cycle or a mark).
+    forced_pick: Option<String>,
+    /// The selected cut or hole record: part, record family, ordinal.
+    picked_record: Option<(
+        beamcraft_engine::ElementId,
+        beamcraft_engine::views::RecordKind,
+        u16,
+    )>,
+    /// The record panel's fields.
+    record_form: pick_cycle::RecordForm,
+    /// Cut and hole marks of the snapshot on screen.
+    record_marks: pick_cycle::RecordMarks,
+    /// Whether the views show the cut marks and offer records to Tab (a view setting).
+    pub(crate) show_cuts: bool,
     plate_input: [String; 2],
     plane_form: crate::work_plane::Form,
     plane_pick: bool,
@@ -1359,6 +1376,12 @@ impl App {
             distance_aim: None,
             ctrl_reference: None,
             snap_cycle: 0,
+            pick_cycle: None,
+            forced_pick: None,
+            picked_record: None,
+            record_form: Default::default(),
+            record_marks: Default::default(),
+            show_cuts: true,
             plate_input: ["0".into(), "0".into()],
             plane_form: crate::work_plane::Form::default(),
             plane_pick: false,
@@ -2008,11 +2031,16 @@ impl App {
             return;
         }
         let stats = Arc::clone(&self.stats);
+        let forced = self.forced_pick.take();
         let spawned = std::thread::Builder::new()
             .name("beamcraft-pick".into())
             .spawn(move || {
                 let _read = stats.select_reads.track();
                 let picked = command::model_worker().and_then(|worker| {
+                    if let Some(id) = forced {
+                        let details = command::lookup(&worker, &store, &id, &cancel);
+                        return Ok(Some(command::Selected::from_details(id, details)));
+                    }
                     command::select(
                         &worker,
                         &store,
@@ -3155,6 +3183,9 @@ impl App {
             }
             return;
         };
+        if self.record_panel(ui) {
+            ui.add_space(crate::kit::SPACE_S);
+        }
         let state = self.props.state();
         if let Some(id) = self.props.selected().map(str::to_owned)
             && self
@@ -4786,6 +4817,7 @@ impl eframe::App for App {
         self.poll_annotations();
         self.poll_weld();
         self.poll_fit();
+        self.refresh_record_marks();
         self.poll_bolt();
         self.poll_assembly();
         self.poll_numbering();
@@ -11704,6 +11736,7 @@ pub(crate) mod tests {
             contour: Some(contour),
         };
         let details = crate::props::Details {
+            fabrication: Vec::new(),
             id: plate.id.clone(),
             kind: plate.kind.clone(),
             revision: crate::props::RevisionStamp {

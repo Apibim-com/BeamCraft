@@ -1556,6 +1556,22 @@ impl App {
                     palette,
                 );
             }
+            {
+                let planes = cut
+                    .as_ref()
+                    .and_then(|clip| clip.effective().ok())
+                    .unwrap_or_default();
+                let painter = ui.painter_at(response.rect);
+                let palette = crate::theme::Palette::current(ui);
+                self.paint_record_marks(
+                    &painter,
+                    response.rect,
+                    &view,
+                    l.summary.origin_mm,
+                    &planes,
+                    palette,
+                );
+            }
             // Draw the assembly MAIN badge last (after all selection edges and grips) offset
             // cleanly with a leader line so wireframe lines never cross through the label.
             if ids.len() > 1
@@ -1638,6 +1654,22 @@ impl App {
             }
             if placing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
                 self.snap_cycle = self.snap_cycle.wrapping_add(1);
+            }
+            // Off a placement, Tab steps through what a click would select (#851).
+            let pointer = response.hover_pos();
+            self.drop_moved_cycle(pointer);
+            if !placing
+                && self.focus_click_selects()
+                && let Some(pos) = pointer
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                && let Some(ndc) = ndc_of(
+                    [pos.x, pos.y],
+                    [response.rect.min.x, response.rect.min.y],
+                    [response.rect.width(), response.rect.height()],
+                )
+                && let Some(ray) = ray_through(view, ndc, self.view_origin())
+            {
+                self.cycle_pick(pos, ray);
             }
         }
         let finished_creation = !grip_hold && self.finish_creation_gesture(response, view);
@@ -1785,11 +1817,45 @@ impl App {
             self.paint_ctrl_reference(ui, response.rect, view, hover_hit.map(|(p, _)| p));
             // The rubber band runs from the first point of a two-point pick: a copy or move,
             // or the row line of a bolt group.
-            let band_from = self.two_point.as_ref().and_then(|t| t.from).or_else(|| {
-                self.bolt_picking_point()
-                    .then_some(self.bolt.point1)
-                    .flatten()
-            });
+            let line_cut = self.bench == workbench::Bench::Cut
+                && self.fit.cut_mode == super::fit_panel::CutMode::ByLine;
+            let band_from = self
+                .two_point
+                .as_ref()
+                .and_then(|t| t.from)
+                .or_else(|| {
+                    self.bolt_picking_point()
+                        .then_some(self.bolt.point1)
+                        .flatten()
+                })
+                .or_else(|| {
+                    (line_cut && self.fit.line.len() == 1)
+                        .then(|| self.fit.line.first().copied())
+                        .flatten()
+                });
+            // A line cut with both points fixed: the line itself, and the side the next click
+            // removes marked at the pointer.
+            if line_cut && let [a, b] = self.fit.line.as_slice() {
+                let painter = ui.painter_at(response.rect);
+                let red = Stroke::new(2.0, egui::Color32::from_rgb(230, 70, 70));
+                if let (Some(pa), Some(pb)) = (
+                    crate::grid::project(*a, response.rect, view, origin_mm),
+                    crate::grid::project(*b, response.rect, view, origin_mm),
+                ) {
+                    painter.line_segment([pa, pb], red);
+                    painter.circle_filled(pa, 3.5, red.color);
+                    painter.circle_filled(pb, 3.5, red.color);
+                }
+                if let Some(pos) = response.hover_pos() {
+                    painter.text(
+                        pos + vec2(14.0, -14.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        "click: remove this side",
+                        egui::FontId::proportional(11.5),
+                        red.color,
+                    );
+                }
+            }
             if let Some(from) = band_from
                 && let Some(start) = crate::grid::project(from, response.rect, view, origin_mm)
             {
@@ -1986,6 +2052,26 @@ impl App {
 
     /// Ordinary selection is reached only when the active tool does not own the click.
     fn select_in_pane(&mut self, draw: &PaneDraw, pos: egui::Pos2, ray: Ray, ctrl: bool) {
+        // What Tab offered at this spot, then a cut mark, come before the ordinary pick.
+        if let Some(candidate) = self.take_cycled(pos) {
+            self.select_candidate(candidate, ray, ctrl);
+            return;
+        }
+        if let Some((part, kind, ordinal)) =
+            self.hit_record_mark(draw.response.rect, &draw.view, pos)
+        {
+            self.select_candidate(
+                beamcraft_engine::views::PickCandidate::Record {
+                    part,
+                    kind,
+                    ordinal,
+                },
+                ray,
+                ctrl,
+            );
+            return;
+        }
+        self.picked_record = None;
         let shown = self.views.active_view();
         if self.grids_shown()
             && shown.is_none_or(|v| v.shows_kind(beamcraft_engine::ElementKind::Grid))

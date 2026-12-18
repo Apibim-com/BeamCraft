@@ -1031,6 +1031,15 @@ impl App {
                             self.set_grids_shown(on);
                             if !on { self.drop_grid_edit(); }
                         }
+                        if tool_button(ui, Icon::Cut, "Cut marks", self.show_cuts, has_pane)
+                            .on_hover_text("Show a mark on every cut, fitting and hole; click a mark to select it")
+                            .clicked()
+                        {
+                            self.show_cuts = !self.show_cuts;
+                            if !self.show_cuts {
+                                self.picked_record = None;
+                            }
+                        }
                     });
                     group(ui, "Colour", &mut |ui| {
                         if tool_button(ui, Icon::Filter, "Filters", self.views.filter_edit.is_some(), true)

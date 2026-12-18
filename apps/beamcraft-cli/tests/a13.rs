@@ -1605,3 +1605,76 @@ fn an_oblique_part_cut_leans_against_a_plate_and_keeps_the_volume() {
     );
     assert_eq!(kind, "UNSUPPORTED_GEOMETRY");
 }
+
+#[test]
+fn a_column_cuts_a_beam_and_a_beam_end_fits_to_a_column() {
+    let f = Fixture::new();
+    // Square hollow sections with exact walls: a 200 x 200 x 10 beam along X over 0..3000
+    // (gross 7600 mm2 x 3000 mm) and 100 x 100 x 10 columns standing through z -1000..1000.
+    let digest_of = |h: &str, t: &str| {
+        let profile = f.ok(
+            "define-profile",
+            &["--family", "rhs", "--h", h, "--b", h, "--t", t, "--r", "0"],
+        );
+        text(at(&profile, &["definition"]), "digest")
+    };
+    let (beam_profile, column_profile) = (digest_of("200", "10"), digest_of("100", "10"));
+    let member = |start: &str, end: &str, digest: &str, id: &str| {
+        let created = f.ok(
+            "create-member",
+            &[
+                "--start",
+                start,
+                "--end",
+                end,
+                "--profile-digest",
+                digest,
+                "--new-id",
+                id,
+            ],
+        );
+        text(at(&created, &["member"]), "element_id")
+    };
+    let beam = member(
+        "0,0,0",
+        "3000,0,0",
+        &beam_profile,
+        "01b00000-0000-7000-8000-0000000000f1",
+    );
+    let column = member(
+        "1500,0,-1000",
+        "1500,0,1000",
+        &column_profile,
+        "01b00000-0000-7000-8000-0000000000f2",
+    );
+    // The column's outer 100 x 100 outline goes through the beam's top and bottom walls.
+    let cut = f.ok(
+        "cut-by-part",
+        &["--id", &beam, "--operation-id", OP_A, "--tool", &column],
+    );
+    let net = f.volume_of(&cut, "element");
+    let expected = 22_800_000.0 - 2.0 * 100.0 * 100.0 * 10.0;
+    assert!((net - expected).abs() <= 1e-3, "{net} vs {expected}");
+    assert!(
+        f.authored_text(&cut)
+            .contains("steel:mhole:kinds = [\"part_cut\"]")
+    );
+    // A second column at the beam's far end: the beam end is fitted to its facing side at
+    // x = 2950, so 2950 mm of the beam stay.
+    let end_column = member(
+        "3000,0,-1000",
+        "3000,0,1000",
+        &column_profile,
+        "01b00000-0000-7000-8000-0000000000f3",
+    );
+    let fit = f.ok(
+        "fit-end-to-part",
+        &["--id", &beam, "--operation-id", OP_B, "--tool", &end_column],
+    );
+    let fitted = f.volume_of(&fit, "element");
+    let expected = 7600.0 * 2950.0 - 2.0 * 100.0 * 100.0 * 10.0;
+    assert!((fitted - expected).abs() <= 1e-3, "{fitted} vs {expected}");
+    // A fresh process reopens the same body.
+    let reopened = member_volume(&f.inspected(), &beam);
+    assert!((reopened - expected).abs() <= 1e-3, "{reopened}");
+}

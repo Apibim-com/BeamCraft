@@ -117,6 +117,25 @@ Limits (the slice's honest boundaries):
   subsequent hole on the obliquely cut plate refuses the same way (the body stops being a
   Z-prism for the cap machinery).
 
+## A beam or column as the tool (#851)
+
+`cut-by-part` and `fit-end-to-part` take any part as the tool, not only a plate. A straight
+beam or column (`steel::engine::fabricate::MemberTool`) is built the way its own body is:
+the section outline around the shifted section origin on the solid's start face, extruded
+along `Z_m` over the solid length (the P14 offsets included).
+
+* **Cut by part.** A member target takes a member `part_cut` record along the tool axis
+  with a **ranged** extent `0 .. length`, so the cut stops where the tool stops; a range that
+  ends inside material is the kernel's blind-cut refusal. A plate target takes a plate
+  `part_cut` record whose every prism line must carry tool material past both plate faces.
+  A tool running along a member target's axis is refused, as for a plate tool.
+* **Fit.** The target is trimmed at the side face of the tool's section box that faces the
+  target's extent midpoint (a beam end against a column flange); a midpoint inside the box
+  names no face and is refused.
+* **Limits.** The tool cuts with its outer outline: a tube's or box's cavity is not left in
+  the target. A curved member or polybeam is not a tool. Moving the tool afterwards never
+  updates the cut, as for a plate tool.
+
 ## Epic axisrow/BeamCraft#556 slice 5: pick/snap on cut edges (the last slice)
 
 The cut-generated edges and vertices of member bodies are addressable: the seams of polygon
@@ -134,6 +153,32 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   a well-formed id over an unnamed feature is `GEO_FEATURE_NOT_FOUND`, explicitly.
 * Record kinds that add no prism walls (plane cuts, fits, chamfers) name no cut edges; their
   cap corners keep the cap-corner amendment's names.
+
+## Working with cuts in the window (#851)
+
+* **Coordinates.** The window picks in world millimetres; the worker turns a picked plane or
+  line into the part's own frame with the part's placement before it calls the command, so a
+  part that is moved or rotated is cut where the user picked. `cut-by-plane`, `split-part`
+  and the new line cut take world input from the window; the CLI still takes part-local
+  values.
+* **Line cut.** Pick the part, two points of the line, then a point on the side to remove.
+  The plane holds the line and the sight direction of the second pick; the side is the sign
+  of the third pick against that plane. A pick on the plane itself is refused.
+* **Choosing what a click selects.** Tab over a resting pointer steps through everything
+  under it, nearest first: the cut or hole whose face the ray hits, its part, then the parts
+  behind (`views::pick_candidates`). A click selects the one offered; moving the pointer
+  more than 3 points starts again from the nearest. Off a placement only: while a point is
+  being placed Tab still steps through the snaps.
+* **Marks.** Each cut, fitting, chamfer and hole carries a small mark at the centre of the
+  first face it made (`views::record_marks`); a click on a mark selects that record. "Cut
+  marks" on the View tab hides the marks and keeps records out of the Tab list. It is a
+  display setting of the window and never changes the model.
+* **Editing.** The part reading lists its records (`part_view::Fabrication`: identity,
+  family, ordinal and, for a plane record, its part-local plane). A selected plane record is
+  changed or removed with `update-cut` / `remove-cut`, a through record removed with
+  `remove-hole`, each one revision and one undo step.
+* **Faces name their record.** `cut:f.p<n>` is plane record `n`, `cut:f.h<n>...` through
+  record `n`; the window maps a hit face to a record by that ordinal, never by a mesh index.
 
 ## Decisions (owner review needed)
 
@@ -157,6 +202,7 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
 
 * Member-tool fits, plate combines (polygon union), polygon cuts on polybeams, member-end
   chamfers, A12 arc-contour acceptance rows.
-* No UI authoring; the view snapshot shows the result like any other body.
+* Polygon cuts, chamfers and changing a through record from the window; the cut geometry
+  itself is always drawn (the marks are what the view setting hides).
 * Blind (partial-depth) part cuts for either target; a second member-hole record after an
   oblique cut on the same element (see the limits above).
