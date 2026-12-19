@@ -7,6 +7,7 @@
 //! as before; tools that do not exist yet are shown disabled, with a tooltip saying so.
 
 use super::App;
+use super::fit_panel::Detail;
 use super::work_area::Arrange;
 use crate::edit::EditKind;
 use crate::publish::Phase;
@@ -748,6 +749,12 @@ impl App {
                 // Every viewport command needs a pane to act on.
                 let has_pane = self.views.active_pane().is_some();
                 let mut pick = None;
+                let mut detail: Option<Detail> = None;
+                let detail_state: Vec<(Detail, bool)> =
+                    Detail::ALL.map(|tool| (tool, self.detail_active(tool))).to_vec();
+                let detail_on = |tool: Detail| {
+                    detail_state.iter().any(|(t, on)| *t == tool && *on)
+                };
                 let (mut undo, mut redo) = (false, false);
                 // A chevron click scrolls the ribbon on the next frame (the click lands after the
                 // ribbon was laid out); the plain wheel scrolls it too, it has one direction.
@@ -873,17 +880,13 @@ impl App {
                         }
                     });
                     group(ui, "Detailing", &mut |ui| {
-                        if tool_button(ui, Icon::End, "Fit end", bench == Bench::Fit, store_free)
-                            .on_hover_text("Trim a beam, column or plate end flush with a plate")
-                            .clicked()
-                        {
-                            pick = Some(Bench::Fit);
-                        }
-                        if tool_button(ui, Icon::Cut, "Cut part", bench == Bench::Cut, store_free)
-                            .on_hover_text("Cut or split a part by another part or by a plane")
-                            .clicked()
-                        {
-                            pick = Some(Bench::Cut);
+                        for tool in Detail::ALL {
+                            if tool_button(ui, tool.icon(), tool.label(), detail_on(tool), store_free)
+                                .on_hover_text(tool.hint())
+                                .clicked()
+                            {
+                                detail = Some(tool);
+                            }
                         }
                         if tool_button(ui, Icon::Hole, "Hole", bench == Bench::Hole, store_free)
                             .on_hover_text("Add or remove round and rectangular holes")
@@ -909,14 +912,18 @@ impl App {
                         }
                     });
                     group(ui, "Detailing", &mut |ui| {
-                        for (b, icon, label) in [
-                            (Bench::Fit, Icon::End, "Fit end"),
-                            (Bench::Cut, Icon::Cut, "Cut part"),
-                            (Bench::Hole, Icon::Hole, "Hole"),
-                        ] {
-                            if tool_button(ui, icon, label, bench == b, store_free).clicked() {
-                                pick = Some(b);
+                        for tool in Detail::ALL {
+                            if tool_button(ui, tool.icon(), tool.label(), detail_on(tool), store_free)
+                                .on_hover_text(tool.hint())
+                                .clicked()
+                            {
+                                detail = Some(tool);
                             }
+                        }
+                        if tool_button(ui, Icon::Hole, "Hole", bench == Bench::Hole, store_free)
+                            .clicked()
+                        {
+                            pick = Some(Bench::Hole);
                         }
                     });
                     group(ui, "History", &mut |ui| {
@@ -1207,6 +1214,9 @@ impl App {
                     } else {
                         self.set_bench(bench);
                     }
+                }
+                if let Some(tool) = detail {
+                    self.open_detail(tool);
                 }
                 if undo {
                     self.start_edit(Some(EditKind::Undo));
@@ -1696,8 +1706,6 @@ impl App {
             ("Brace", Bench::Brace),
             ("Weld", Bench::Weld),
             ("Assemblies", Bench::Assembly),
-            ("Fit end", Bench::Fit),
-            ("Cut part", Bench::Cut),
             ("Hole", Bench::Hole),
             ("Bolts", Bench::Bolt),
             ("Bolt holes", Bench::Bolt),
@@ -1730,6 +1738,20 @@ impl App {
                     }
                     self.set_bench(bench);
                 }
+                return true;
+            }
+        }
+        for tool in Detail::ALL {
+            let label = tool.label();
+            if label.to_lowercase().contains(&query)
+                && ui
+                    .add_enabled(
+                        !self.other_command_running(),
+                        egui::Button::new(label).min_size(vec2(ui.available_width(), 30.0)),
+                    )
+                    .clicked()
+            {
+                self.open_detail(tool);
                 return true;
             }
         }
@@ -2520,7 +2542,7 @@ mod tests {
         for (tab, bench, expected_heading) in [
             (RibbonTab::Steel, Bench::Brace, "Brace"),
             (RibbonTab::Steel, Bench::Assembly, "Assemblies"),
-            (RibbonTab::Steel, Bench::Cut, "Cut & split part"),
+            (RibbonTab::Steel, Bench::Cut, "Cut by line"),
             (RibbonTab::Steel, Bench::Hole, "Bolt / part holes"),
             (RibbonTab::Manage, Bench::Numbering, "Numbering"),
             (RibbonTab::Manage, Bench::Reference, "USD references"),

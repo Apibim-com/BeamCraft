@@ -2038,7 +2038,7 @@ impl App {
     }
 
     /// A short readable name of a picked part: its kind and the head of its identity.
-    fn part_label(&self, id: &str) -> String {
+    pub(super) fn part_label(&self, id: &str) -> String {
         let kind = self
             .loaded
             .as_ref()

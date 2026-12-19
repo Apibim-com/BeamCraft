@@ -1697,10 +1697,12 @@ impl App {
         // Area selection (Tekla): a left drag on the Select bench draws a rectangle. Left to
         // right takes what lies wholly inside, right to left what it touches. Ctrl adds, Shift
         // toggles, no modifier replaces. Only the mouse preset: on a trackpad a left drag orbits.
+        // The line tools pick their parts with the same rectangle.
+        let fit_parts = self.fit_picking_parts();
         if !swallow
             && !grip_hold
             && self.preset == super::Preset::Mouse
-            && self.focus_click_selects()
+            && (self.focus_click_selects() || fit_parts)
         {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.area_start = response.interact_pointer_pos();
@@ -1722,7 +1724,26 @@ impl App {
                 if released || !down {
                     self.area_start = None;
                     if area.width() > 3.0 && area.height() > 3.0 {
-                        self.area_select(area, response.rect, view, crossing, ctrl, shift);
+                        if fit_parts {
+                            let hits = self.loaded.as_ref().map_or_else(Vec::new, |loaded| {
+                                let shown = self.views.active_view();
+                                area_hits(
+                                    &loaded.snapshot,
+                                    response.rect,
+                                    view,
+                                    loaded.summary.origin_mm,
+                                    area,
+                                    crossing,
+                                    |kind| {
+                                        *kind != beamcraft_engine::ElementKind::Grid
+                                            && shown.is_none_or(|v| v.shows_kind(*kind))
+                                    },
+                                )
+                            });
+                            self.fit_area_pick(hits, shift);
+                        } else {
+                            self.area_select(area, response.rect, view, crossing, ctrl, shift);
+                        }
                     }
                 } else {
                     paint_area(ui, response.rect, area, crossing);
@@ -1778,6 +1799,12 @@ impl App {
         if self.bench == workbench::Bench::Bolt && !self.bolt.parts.is_empty() {
             self.paint_bolt_parts(ui, response.rect, view);
         }
+        if matches!(
+            self.bench,
+            workbench::Bench::Fit | workbench::Bench::Cut | workbench::Bench::Hole
+        ) {
+            self.paint_fit_parts(ui, response.rect, view);
+        }
         // The Bolt bench previews the row and the holes the form would commit: the engine
         // decides over the snapshot, the paint projects (V19 slice 3). Display only.
         if self.bench == workbench::Bench::Bolt
@@ -1817,8 +1844,8 @@ impl App {
             self.paint_ctrl_reference(ui, response.rect, view, hover_hit.map(|(p, _)| p));
             // The rubber band runs from the first point of a two-point pick: a copy or move,
             // or the row line of a bolt group.
-            let line_cut = self.bench == workbench::Bench::Cut
-                && self.fit.cut_mode == super::fit_panel::CutMode::ByLine;
+            let line_tool = self.line_tool().filter(|_| self.fit.parts_done);
+            let line_cut = line_tool.is_some();
             let band_from = self
                 .two_point
                 .as_ref()
@@ -1835,7 +1862,9 @@ impl App {
                 });
             // A line cut with both points fixed: the line itself, and the side the next click
             // removes marked at the pointer.
-            if line_cut && let [a, b] = self.fit.line.as_slice() {
+            if line_tool == Some(super::fit_panel::LineTool::Cut)
+                && let [a, b] = self.fit.line.as_slice()
+            {
                 let painter = ui.painter_at(response.rect);
                 let red = Stroke::new(2.0, egui::Color32::from_rgb(230, 70, 70));
                 if let (Some(pa), Some(pb)) = (

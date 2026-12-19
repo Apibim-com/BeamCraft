@@ -16,13 +16,15 @@ ordinary replay rebuilds each body.
 
 ```text
 beamcraft cut-by-line     --id --operation-id --point-a --point-b --axis --keep
+beamcraft fit-end-to-line --id --operation-id --point-a --point-b --axis
 beamcraft cut-by-polygon  --id --operation-id --polygon "X,Y;..."
 beamcraft cut-by-part     --id --operation-id --tool
 beamcraft fit-end-to-part --id --operation-id --tool
 beamcraft chamfer-part    --id --operation-id --vertex-index --first-distance --second-distance
 beamcraft split-part      --id --new-id --new-name --operation-id --point --normal --keep
 beamcraft combine-parts   --survivor --consumed --operation-id
-  model::CutByLine | CutByPolygon | CutByPart | FitEndToPart | ChamferPart | SplitPart | CombineParts
+  model::CutByLine | FitEndToLine | CutByPolygon | CutByPart | FitEndToPart | ChamferPart
+       | SplitPart | CombineParts
     --> engine fabricate.rs: the derived record or state change, admitted like CutByPlane
     --> one revision, one undo unit; mesh, volume and mass rebuilt in the same transaction
 ```
@@ -35,6 +37,7 @@ beamcraft combine-parts   --survivor --consumed --operation-id
 | part cut (plate) | through-cut record, kind `part_cut`, with the mapped prism axis | kernel `through_hole` (vertical) or the oblique through-cut |
 | part cut (member) | member record, kind `part_cut`, the tool mapped into the member frame | kernel `member_through_hole`, the general-direction cutter |
 | fit | `plane_cut` from the tool face nearest the target's extent midpoint | kernel `plane_cut` |
+| line fit | `plane_cut` through the line and the axis, kept on the extent midpoint's side | kernel `plane_cut` |
 | chamfer | `plane_cut` through two edge distances at a contour vertex | kernel `plane_cut` |
 | split | a `plane_cut` record on each half; the second element is created in the transaction | `plane_cut` twice |
 | combine | the survivor's extended axis; the consumed member is deleted | member re-evaluation |
@@ -179,6 +182,39 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   `remove-hole`, each one revision and one undo step.
 * **Faces name their record.** `cut:f.p<n>` is plane record `n`, `cut:f.h<n>...` through
   record `n`; the window maps a hit face to a record by that ordinal, never by a mesh index.
+
+## Fit by line, one tool per button and many parts at once
+
+* **`fit-end-to-line`.** The plane through two points and an axis (the sight direction when
+  picked in a view), as for `cut-by-line`, but no side is given: the side holding the part's
+  extent midpoint is kept, the reference `fit-end-to-part` keeps. A line through the middle names
+  no end and is `INVALID_ARGUMENT`. The stored record is an ordinary `plane_cut`, so it is
+  selected, edited and removed like every other plane record. The fingerprint of `cut-by-line`
+  now includes the kept side (`CutByLine/v2`): the same line keeping the other side is a
+  different request, not a replay.
+* **Ribbon.** The Detailing group has one button per operation (Fit by line, Fit to part, Cut by
+  line, Cut by part, Cut by plane, Split, Combine, Hole) instead of a mode list in the panel;
+  the command search lists them too.
+* **Picking parts.** The line tools act on several parts. Parts selected before the button
+  (a box selection included) are taken and the clicks go straight to the line; otherwise a
+  click toggles the part under the pointer, a box adds what it takes (Shift takes out), and a
+  middle click, Enter or "Pick the line" goes on to the two points. The picked parts are
+  outlined on every Fit, Cut and Hole tool, as on the Bolt bench.
+* **One record per part.** The line is applied to each picked part separately, each as its own
+  `plane_cut` record in that part's own frame, so the records lie in one plane but each can be
+  edited or removed alone. Each part is one revision and one undo step; a part the plane does
+  not cut is named in the status line and the others keep their records.
+* **Refusals say why.** A plane cut the kernel refuses now names the reason: the plane only
+  touches the element, lies on one of its faces, crosses it in separate pieces, or runs
+  through an edge; any other section refusal stays "not supported".
+* **Holes before cuts on a member.** A member replays its hole records (bolt holes, slots, part
+  cuts) over the straight prism first and its `plane_cut` records over the holed body after
+  them, as the plates and A03 do. The kernel's member-hole operation serves only a straight
+  prism with square end caps, so an oblique fit on a column with bolt holes used to refuse
+  ("the body is not a straight prism") when the holes came second.
+* **Known limit.** A nearly horizontal plane slicing an I-section obliquely along its length
+  (both tilts small, for example the normal `0.3, 0.2, 0.93`) is refused by the kernel's seal
+  as overlapping result triangles; the cut is refused, nothing changes.
 
 ## Decisions (owner review needed)
 

@@ -22,8 +22,8 @@ use crate::engine::copy::{copied_hole, copied_records};
 use crate::engine::cut::{CutByPlaneOutcome, CutTarget, admit_record};
 use crate::engine::member::{AuthoredMember, ProfileInfo};
 use crate::model::command::{
-    ChamferPart, CombineParts, CutByLine, CutByPart, CutByPolygon, CutRecord, FitEndToPart,
-    HoleKind, HoleRecord, KeepSide, MAX_HOLES, SplitPart,
+    ChamferPart, CombineParts, CutByLine, CutByPart, CutByPolygon, CutRecord, FitEndToLine,
+    FitEndToPart, HoleKind, HoleRecord, KeepSide, MAX_HOLES, SplitPart,
 };
 use beamcraft_engine::footprint::{Entry, Footprint, Group, Target};
 use beamcraft_engine::solid::rotate_vector;
@@ -120,6 +120,60 @@ pub fn cut_by_line(
         next_ordinal,
     )
 }
+
+/// Applies `FitEndToLine`: the plane through the line and the axis, keeping the side that holds
+/// the target's extent midpoint (the reference `FitEndToPart` keeps). A midpoint on the plane
+/// names no end and is refused; whether the plane crosses the target is the replay's decision.
+pub fn fit_end_to_line(
+    command: &FitEndToLine,
+    plate: Option<&AuthoredPlate>,
+    member: Option<&AuthoredMember>,
+    operation_used: &dyn Fn(&OpId) -> bool,
+    next_ordinal: u16,
+) -> Result<CutByPlaneOutcome, CommandError> {
+    command.validate_arguments()?;
+    let (point_mm, normal) = command.plane()?;
+    let (_, _, reference) = fit_reference(
+        plate.filter(|p| p.id == command.target_id),
+        member.filter(|m| m.id == command.target_id),
+    )?
+    .ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            "target_id",
+            "the element is not in the head revision",
+        )
+    })?;
+    let side = (reference[0] - point_mm[0]) * normal[0]
+        + (reference[1] - point_mm[1]) * normal[1]
+        + (reference[2] - point_mm[2]) * normal[2];
+    let keep = if side > FIT_SIDE_TOLERANCE_MM {
+        KeepSide::Positive
+    } else if side < -FIT_SIDE_TOLERANCE_MM {
+        KeepSide::Negative
+    } else {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "fit_end_to_line",
+            "the line passes through the middle of the part; pick it nearer the end to fit",
+        ));
+    };
+    append_plane_record(
+        command.target_id,
+        command.operation_id,
+        point_mm,
+        normal,
+        keep,
+        command.content_fingerprint()?,
+        plate,
+        member,
+        operation_used,
+        next_ordinal,
+    )
+}
+
+/// How far the part's midpoint must lie off a fitting plane for the plane to name an end.
+const FIT_SIDE_TOLERANCE_MM: f64 = 1.0e-6;
 
 /// Appends one derived `plane_cut` record after the shared admission, as `CutByPlane` does.
 #[allow(clippy::too_many_arguments)]

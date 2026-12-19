@@ -17,8 +17,8 @@ use session::Refusal;
 use std::path::{Path, PathBuf};
 use steel::engine::bolt::{to_local_point, to_local_vector};
 use steel::model::command::{
-    AddHole, CombineParts, CutByLine, CutByPart, CutByPlane, FitEndToPart, HoleExtent, HoleSpec,
-    KeepSide, MemberHole, RemoveCut, RemoveHole, SplitPart,
+    AddHole, CombineParts, CutByLine, CutByPart, CutByPlane, FitEndToLine, FitEndToPart,
+    HoleExtent, HoleSpec, KeepSide, MemberHole, RemoveCut, RemoveHole, SplitPart,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +79,18 @@ impl CuttingLine {
             )))
         }
     }
+}
+
+/// A fitting line as picked in the window, in world coordinates: the end is trimmed at the plane
+/// through the line and the sight direction, keeping the part's middle.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FittingLine {
+    /// First point of the line, millimetres.
+    pub point_a_mm: [f64; 3],
+    /// Second point of the line, millimetres.
+    pub point_b_mm: [f64; 3],
+    /// The sight direction: the plane contains the line and this direction.
+    pub axis: [f64; 3],
 }
 
 /// One through-hole in a plate or member.
@@ -168,6 +180,8 @@ pub enum FabricationEdit {
     CutPlane(CuttingPlane),
     /// Cuts the target along a picked line.
     CutLine(CuttingLine),
+    /// Fits the target's end to a picked line.
+    FitLine(FittingLine),
     /// Authors one new hole.
     AddHole(HoleInput),
     /// Replaces a plane record (cut, fitting, chamfer) with a plane in the part's own frame.
@@ -287,6 +301,29 @@ pub(super) fn commit(request: FabricatePart) -> Result<(Reply, Vec<u8>), Refusal
                 point_b_mm: to_local_point(&frame, line.point_b_mm),
                 axis: to_local_vector(&frame, line.axis),
                 keep,
+            });
+            let change = a13_record(
+                &store,
+                &A13Request {
+                    op_id: context.op_id,
+                    revision_id: context.revision_id,
+                    actor: context.actor,
+                    project: context.project,
+                    workspace: context.workspace,
+                    command,
+                },
+                &mut NoFault,
+            )?;
+            (change.revision, change.replayed)
+        }
+        FabricationEdit::FitLine(line) => {
+            let frame = placement()?;
+            let command = A13Command::FitLine(FitEndToLine {
+                target_id,
+                operation_id: OpId::from_uuid(fresh_id()?),
+                point_a_mm: to_local_point(&frame, line.point_a_mm),
+                point_b_mm: to_local_point(&frame, line.point_b_mm),
+                axis: to_local_vector(&frame, line.axis),
             });
             let change = a13_record(
                 &store,

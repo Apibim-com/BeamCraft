@@ -56,7 +56,7 @@ use steel::layer as steel_layer;
 use steel::layer::{MemberKind, MemberShape, PlateShape};
 use steel::model::command::{
     ChamferPart, CombineParts, CutByLine, CutByPart, CutByPlane, CutByPolygon, CutRecord,
-    FitEndToPart, SplitPart,
+    FitEndToLine, FitEndToPart, SplitPart,
 };
 
 fn not_found() -> Refusal {
@@ -579,6 +579,8 @@ pub enum A13Command {
     Part(CutByPart),
     /// A trim flush with another plate's nearest face.
     Fit(FitEndToPart),
+    /// A trim at the plane through a line, keeping the part's middle.
+    FitLine(FitEndToLine),
     /// A chamfer of one plate contour vertex.
     Chamfer(ChamferPart),
     /// A split of one element in two at a plane.
@@ -741,6 +743,7 @@ pub fn a13_record(
         A13Command::Polygon(c) => (c.target_id,),
         A13Command::Part(c) => (c.target_id,),
         A13Command::Fit(c) => (c.target_id,),
+        A13Command::FitLine(c) => (c.target_id,),
         A13Command::Chamfer(c) => (c.target_id,),
         A13Command::Split(c) => (c.target_id,),
         A13Command::Combine(c) => (c.survivor_id,),
@@ -785,6 +788,7 @@ pub fn a13_record(
         A13Command::Polygon(c) => Some(c.operation_id),
         A13Command::Part(c) => Some(c.operation_id),
         A13Command::Fit(c) => Some(c.operation_id),
+        A13Command::FitLine(c) => Some(c.operation_id),
         A13Command::Chamfer(c) => Some(c.operation_id),
         A13Command::Split(c) => Some(c.operation_id),
         A13Command::Combine(_) => None,
@@ -925,6 +929,18 @@ pub fn a13_record(
                         Err(_) => return None,
                     },
                 ),
+                A13Command::FitLine(c) => Probe::One(
+                    match steel::engine::fabricate::fit_end_to_line(
+                        c,
+                        probe_plate_of(c.target_id).as_ref(),
+                        probe_member_of(c.target_id).as_ref(),
+                        &no_used,
+                        probe_next,
+                    ) {
+                        Ok(outcome) => state_of_target(outcome.target),
+                        Err(_) => return None,
+                    },
+                ),
                 A13Command::Fit(c) => Probe::One(
                     match fit_with(
                         c,
@@ -1011,6 +1027,7 @@ pub fn a13_record(
         A13Command::Polygon(c) => c.content_fingerprint()?,
         A13Command::Part(c) => c.content_fingerprint()?,
         A13Command::Fit(c) => c.content_fingerprint()?,
+        A13Command::FitLine(c) => c.content_fingerprint()?,
         A13Command::Chamfer(c) => c.content_fingerprint()?,
         A13Command::Split(c) => c.content_fingerprint()?,
         A13Command::Combine(c) => c.content_fingerprint()?,
@@ -1085,14 +1102,29 @@ pub fn a13_record(
     let mut ordinal: Option<u16> = None;
     let mut footprint;
     match &request.command {
-        A13Command::Line(c) => {
-            let outcome = steel::engine::fabricate::cut_by_line(
-                c,
-                plate_of(c.target_id).as_ref(),
-                member_of(c.target_id).as_ref(),
-                &used_contains,
-                history.get(&c.target_id).map_or(0, |h| h.next_ordinal),
-            )?;
+        A13Command::Line(_) | A13Command::FitLine(_) => {
+            // Both derive one plane record from a line; they differ in how the side is chosen.
+            let (target, outcome) = if let A13Command::FitLine(c) = &request.command {
+                let outcome = steel::engine::fabricate::fit_end_to_line(
+                    c,
+                    plate_of(c.target_id).as_ref(),
+                    member_of(c.target_id).as_ref(),
+                    &used_contains,
+                    history.get(&c.target_id).map_or(0, |h| h.next_ordinal),
+                )?;
+                (c.target_id, outcome)
+            } else if let A13Command::Line(c) = &request.command {
+                let outcome = steel::engine::fabricate::cut_by_line(
+                    c,
+                    plate_of(c.target_id).as_ref(),
+                    member_of(c.target_id).as_ref(),
+                    &used_contains,
+                    history.get(&c.target_id).map_or(0, |h| h.next_ordinal),
+                )?;
+                (c.target_id, outcome)
+            } else {
+                return Err(integrity("a line record lost its command"));
+            };
             let (id_text, cuts, authored) = match &outcome.target {
                 CutTarget::Plate(a) => (
                     a.id.to_string(),
@@ -1109,18 +1141,18 @@ pub fn a13_record(
             footprint = outcome
                 .footprint
                 .clone()
-                .union(instances.dependencies(c.target_id)?)?;
+                .union(instances.dependencies(target)?)?;
             ordinal = Some(outcome.ordinal);
             changes.push(steel_layer::cuts(id_text.clone(), cuts.clone()));
             changes.push(mesh_change_of(&element)?);
-            let group = instances.group(c.target_id)?;
+            let group = instances.group(target)?;
             let others: Vec<CutElement> = group
                 .iter()
-                .filter(|id| **id != c.target_id)
+                .filter(|id| **id != target)
                 .map(|id| shared_with_cuts(&plates, &members, *id, &element))
                 .collect::<Result<_, _>>()?;
             elements.push(element);
-            for (id, other) in group.iter().filter(|id| **id != c.target_id).zip(others) {
+            for (id, other) in group.iter().filter(|id| **id != target).zip(others) {
                 footprint = footprint
                     .union(Footprint::for_update(*id, false, false, true, false, None)?)?;
                 changes.push(mesh_change_of(&other)?);

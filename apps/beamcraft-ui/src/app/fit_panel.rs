@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 //! Part fittings, cuts, splits and holes (#851):
-//! - `Bench::Fit`: trim a part's end flush with a plate (`fit-end-to-part`, A13).
+//! - `Bench::Fit`: trim a part's end at a line picked in the view (`fit-end-to-line`) or flush
+//!   with another part (`fit-end-to-part`, A13).
 //! - `Bench::Cut`: cut a part by another part (`cut-by-part`), cut by a plane (`cut-by-plane`),
 //!   split a part (`split-part`) or combine two parts (`combine-parts`).
 //! - `Bench::Hole`: create a round or rectangular through-hole (`add-hole`) or remove one
@@ -13,13 +14,114 @@ use crate::command;
 use crate::edit::{Ray, pick_point_in};
 use crate::tools::ToolError;
 use beamcraft_commands::worker::{
-    CuttingLine, CuttingPlane, FabricatePart, FabricationEdit, HoleInput, PartFabrication,
-    fabricate_part_at,
+    CuttingLine, CuttingPlane, FabricatePart, FabricationEdit, FittingLine, HoleInput,
+    PartFabrication, fabricate_part_at,
 };
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::id::{ElementId, OpId};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use steel::model::command::KeepSide;
+
+/// One Detailing tool of the ribbon: each opens its bench in one sub-mode, so the operation is
+/// one click away instead of behind a mode list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Detail {
+    /// Trim part ends at two picked points.
+    FitLine,
+    /// Trim a part end flush with another part.
+    FitPart,
+    /// Cut parts at two picked points and a side.
+    CutLine,
+    /// Cut a part with another part's body.
+    CutPart,
+    /// Cut a part by a typed plane.
+    CutPlane,
+    /// Split a part in two.
+    Split,
+    /// Combine two parts into one.
+    Combine,
+}
+
+impl Detail {
+    /// Every tool in ribbon order.
+    pub(crate) const ALL: [Self; 7] = [
+        Self::FitLine,
+        Self::FitPart,
+        Self::CutLine,
+        Self::CutPart,
+        Self::CutPlane,
+        Self::Split,
+        Self::Combine,
+    ];
+
+    /// The ribbon caption, also the panel's title.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::FitLine => "Fit by line",
+            Self::FitPart => "Fit to part",
+            Self::CutLine => "Cut by line",
+            Self::CutPart => "Cut by part",
+            Self::CutPlane => "Cut by plane",
+            Self::Split => "Split",
+            Self::Combine => "Combine",
+        }
+    }
+
+    /// The ribbon tooltip.
+    pub(crate) const fn hint(self) -> &'static str {
+        match self {
+            Self::FitLine => {
+                "Trim the ends of one or more parts at a line of two points; the part's middle \
+                 stays"
+            }
+            Self::FitPart => "Trim a part end flush with a plate, beam or column",
+            Self::CutLine => {
+                "Cut one or more parts at a line of two points; click the side to remove"
+            }
+            Self::CutPart => "Cut a part with the body of another part",
+            Self::CutPlane => "Cut a part by a plane given by a point and a normal",
+            Self::Split => "Split a part in two across a plane",
+            Self::Combine => "Merge two collinear parts into one",
+        }
+    }
+
+    /// The ribbon glyph.
+    pub(crate) const fn icon(self) -> crate::theme::Icon {
+        use crate::theme::Icon;
+        match self {
+            Self::FitLine | Self::FitPart => Icon::End,
+            Self::CutLine | Self::CutPart => Icon::Cut,
+            Self::CutPlane => Icon::CutPlane,
+            Self::Split => Icon::Middle,
+            Self::Combine => Icon::Plus,
+        }
+    }
+
+    /// The bench the tool works on.
+    pub(crate) const fn bench(self) -> super::workbench::Bench {
+        use super::workbench::Bench;
+        match self {
+            Self::FitLine | Self::FitPart => Bench::Fit,
+            _ => Bench::Cut,
+        }
+    }
+
+    /// Whether the tool picks parts first and then a line of two points.
+    pub(crate) const fn is_line(self) -> bool {
+        matches!(self, Self::FitLine | Self::CutLine)
+    }
+}
+
+/// Sub-mode of the Fit bench (`Bench::Fit`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum FitMode {
+    /// `fit-end-to-line`: the parts, then two points. The default: in a plan or elevation two
+    /// points on the face to fit to are what there is to pick.
+    #[default]
+    ByLine,
+    /// `fit-end-to-part`: the part, then the part it fits to.
+    ToPart,
+}
 
 /// Sub-mode of the Cut bench (`Bench::Cut`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,18 +138,6 @@ pub(crate) enum CutMode {
     Split,
     /// `combine-parts`: merge two colinear/coplanar parts into one.
     Combine,
-}
-
-impl CutMode {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::ByPart => "Cut by part",
-            Self::ByLine => "Cut by line",
-            Self::ByPlane => "Cut by plane",
-            Self::Split => "Split part",
-            Self::Combine => "Combine parts",
-        }
-    }
 }
 
 /// Sub-mode of the Hole bench (`Bench::Hole`).
@@ -72,14 +162,40 @@ impl HoleKind {
     }
 }
 
+/// The axes of the picked members, read off the accepted revision so the start and end
+/// handles stay visible while a part is fitted, cut or drilled.
+pub(crate) struct EndsRead {
+    /// The picks and the snapshot the read belongs to.
+    key: String,
+    cancel: Cancellation,
+    pending: Option<Receiver<Vec<crate::edit::MemberAxis>>>,
+    axes: Vec<crate::edit::MemberAxis>,
+}
+
+impl Drop for EndsRead {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// The Fit, Cut and Hole benches' state between frames.
 pub(crate) struct Panel {
     /// The part to trim, cut or drill: a beam, a column or a plate.
     pub(crate) part: Option<String>,
     /// The tool part (`fit-end-to-part`, `cut-by-part`, `combine-parts`).
     pub(crate) tool: Option<String>,
+    /// Sub-mode when on `Bench::Fit`.
+    pub(crate) fit_mode: FitMode,
     /// Sub-mode when on `Bench::Cut`.
     pub(crate) cut_mode: CutMode,
+    /// The parts a line fit or line cut acts on: each takes its own record of the same plane.
+    pub(crate) parts: Vec<String>,
+    /// Whether the parts of a line tool are chosen and the clicks now place the line.
+    pub(crate) parts_done: bool,
+    /// The outline of the picked parts, keyed by the picks and the snapshot.
+    pub(super) highlight: (String, Vec<[[f64; 3]; 2]>),
+    /// The start and end points of the picked members, read in the background.
+    pub(super) ends: Option<EndsRead>,
     /// Plane point `[X, Y, Z]` in mm for `cut-by-plane` / `split-part`, or 3D hole point.
     pub(crate) point: [String; 3],
     /// Plane normal or hole axis direction `[X, Y, Z]`.
@@ -112,7 +228,12 @@ impl Panel {
         Self {
             part: None,
             tool: None,
+            fit_mode: FitMode::default(),
             cut_mode: CutMode::default(),
+            parts: Vec::new(),
+            parts_done: false,
+            highlight: (String::new(), Vec::new()),
+            ends: None,
             point: ["0".into(), "0".into(), "0".into()],
             normal: ["0".into(), "0".into(), "1".into()],
             keep: "positive".into(),
@@ -137,6 +258,8 @@ impl Panel {
     pub(super) fn clear_placement(&mut self) {
         self.part = None;
         self.tool = None;
+        self.parts.clear();
+        self.parts_done = false;
         self.line.clear();
     }
 }
@@ -165,6 +288,38 @@ fn positive_num(label: &str, text: &str) -> Result<f64, String> {
         return Err(format!("{label}: enter a positive number of millimetres."));
     }
     Ok(v)
+}
+
+/// The status line of a batch over parts: every part done, some done with the failures named,
+/// or the first failure when none was done. A partial batch still reloads the model.
+fn batch_outcome(
+    verb: &str,
+    total: usize,
+    failed: Vec<(String, ToolError)>,
+) -> Result<String, ToolError> {
+    let done = total.saturating_sub(failed.len());
+    if failed.is_empty() {
+        return Ok(match total {
+            1 => format!("{verb} 1 part. Pick the next parts, or press Esc."),
+            n => format!("{verb} {n} parts. Pick the next parts, or press Esc."),
+        });
+    }
+    let missed = failed
+        .iter()
+        .map(|(label, error)| format!("{label}: {}", error.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if done == 0 {
+        let code = failed
+            .first()
+            .map_or("INVALID_ARGUMENT".to_owned(), |(_, error)| {
+                error.code.clone()
+            });
+        return Err(ToolError::local(&code, missed));
+    }
+    Ok(format!(
+        "{verb} {done} of {total} parts. Not changed: {missed}"
+    ))
 }
 
 impl Panel {
@@ -254,7 +409,241 @@ impl Panel {
     }
 }
 
+/// Which line tool is active: a line fit or a line cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineTool {
+    /// `fit-end-to-line` on every picked part.
+    Fit,
+    /// `cut-by-line` on every picked part.
+    Cut,
+}
+
 impl App {
+    /// The active line tool, if the bench is in one.
+    pub(crate) fn line_tool(&self) -> Option<LineTool> {
+        use super::workbench::Bench;
+        match self.bench {
+            Bench::Fit if self.fit.fit_mode == FitMode::ByLine => Some(LineTool::Fit),
+            Bench::Cut if self.fit.cut_mode == CutMode::ByLine => Some(LineTool::Cut),
+            _ => None,
+        }
+    }
+
+    /// Whether the clicks of a line tool still choose its parts.
+    pub(crate) fn fit_picking_parts(&self) -> bool {
+        self.line_tool().is_some() && !self.fit.parts_done
+    }
+
+    /// Whether `detail` is the open ribbon tool.
+    pub(crate) fn detail_active(&self, detail: Detail) -> bool {
+        use super::workbench::Bench;
+        match detail {
+            Detail::FitLine => self.bench == Bench::Fit && self.fit.fit_mode == FitMode::ByLine,
+            Detail::FitPart => self.bench == Bench::Fit && self.fit.fit_mode == FitMode::ToPart,
+            Detail::CutLine => self.bench == Bench::Cut && self.fit.cut_mode == CutMode::ByLine,
+            Detail::CutPart => self.bench == Bench::Cut && self.fit.cut_mode == CutMode::ByPart,
+            Detail::CutPlane => self.bench == Bench::Cut && self.fit.cut_mode == CutMode::ByPlane,
+            Detail::Split => self.bench == Bench::Cut && self.fit.cut_mode == CutMode::Split,
+            Detail::Combine => self.bench == Bench::Cut && self.fit.cut_mode == CutMode::Combine,
+        }
+    }
+
+    /// Opens a Detailing tool. A line tool takes the parts already selected (a box selection
+    /// included) and goes straight to the line; with nothing selected the clicks pick parts
+    /// first, finished by a middle click or Enter.
+    pub(crate) fn open_detail(&mut self, detail: Detail) {
+        let selected: Vec<String> = self
+            .selection_ids()
+            .into_iter()
+            .filter(|id| self.is_part(id))
+            .collect();
+        self.set_bench(detail.bench());
+        if self.bench != detail.bench() {
+            return;
+        }
+        match detail {
+            Detail::FitLine => self.fit.fit_mode = FitMode::ByLine,
+            Detail::FitPart => self.fit.fit_mode = FitMode::ToPart,
+            Detail::CutLine => self.fit.cut_mode = CutMode::ByLine,
+            Detail::CutPart => self.fit.cut_mode = CutMode::ByPart,
+            Detail::CutPlane => self.fit.cut_mode = CutMode::ByPlane,
+            Detail::Split => self.fit.cut_mode = CutMode::Split,
+            Detail::Combine => self.fit.cut_mode = CutMode::Combine,
+        }
+        self.fit.note = None;
+        if detail.is_line() {
+            self.fit.parts_done = !selected.is_empty();
+            self.fit.parts = selected;
+        } else {
+            self.fit.part = selected.first().cloned();
+        }
+    }
+
+    /// Whether `id` names a beam, column, brace or plate of the loaded model.
+    fn is_part(&self, id: &str) -> bool {
+        use beamcraft_engine::ElementKind;
+        self.loaded
+            .as_ref()
+            .zip(ElementId::parse(id).ok())
+            .and_then(|(loaded, id)| loaded.snapshot.element(&id).map(|e| e.kind))
+            .is_some_and(|kind| {
+                !matches!(kind, ElementKind::Grid)
+                    && kind.as_token() != "bolt_group"
+                    && kind.as_token() != "weld"
+            })
+    }
+
+    /// Ends the part picking of a line tool: the next clicks place the line. `true` when the
+    /// press was taken.
+    pub(crate) fn finish_fit_parts(&mut self) -> bool {
+        if !self.fit_picking_parts() {
+            return false;
+        }
+        if self.fit.parts.is_empty() {
+            self.fit.note = Some(Err("Pick at least one part first.".into()));
+            return true;
+        }
+        self.fit.parts_done = true;
+        self.fit.note = None;
+        true
+    }
+
+    /// Adds the parts of an area to a line tool's picks; Shift takes them out instead.
+    pub(super) fn fit_area_pick(&mut self, hits: Vec<String>, shift: bool) {
+        let hits: Vec<String> = hits.into_iter().filter(|id| self.is_part(id)).collect();
+        for id in hits {
+            match self.fit.parts.iter().position(|p| *p == id) {
+                Some(at) if shift => {
+                    self.fit.parts.remove(at);
+                }
+                Some(_) => {}
+                None => self.fit.parts.push(id),
+            }
+        }
+        self.fit.note = None;
+    }
+
+    /// Outlines the picked parts of the Fit, Cut and Hole benches, as the Bolt bench does, and
+    /// marks the start and end points of the picked members (of the selection when nothing is
+    /// picked, as after a cut), as the Select bench shows them.
+    pub(super) fn paint_fit_parts(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        view: &crate::camera::View,
+    ) {
+        let Some(loaded) = &self.loaded else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .fit
+            .parts
+            .iter()
+            .chain(self.fit.part.iter())
+            .chain(self.fit.tool.iter())
+            .cloned()
+            .collect();
+        let token = loaded.snapshot.token().as_str().to_owned();
+        let origin = loaded.summary.origin_mm;
+        let painter = ui.painter_at(rect);
+        if !ids.is_empty() {
+            let key = format!("{}|{token}", ids.join(","));
+            if self.fit.highlight.0 != key {
+                let edges = ids
+                    .iter()
+                    .flat_map(|id| super::work_area::selection_edges(&loaded.snapshot, id))
+                    .collect();
+                self.fit.highlight = (key, edges);
+            }
+            super::draw_selection(&painter, rect, view, origin, &self.fit.highlight.1, None);
+        }
+        let ends: Vec<String> = if ids.is_empty() {
+            self.selection_ids()
+                .into_iter()
+                .filter(|id| self.is_part(id))
+                .take(100)
+                .collect()
+        } else {
+            ids
+        };
+        if ends.is_empty() {
+            return;
+        }
+        self.poll_fit_ends(format!("{}|{token}", ends.join(",")), ends);
+        // The start and end points of each picked member, as the Select bench shows them.
+        let axes = self
+            .fit
+            .ends
+            .as_ref()
+            .map_or(&[][..], |read| &read.axes[..]);
+        for axis in axes {
+            for end in [crate::edit::AxisEnd::Start, crate::edit::AxisEnd::End] {
+                let Some(pos) = super::contour_grips::project(&axis.world(end), origin, view, rect)
+                else {
+                    continue;
+                };
+                let square = egui::Rect::from_center_size(pos, egui::Vec2::splat(7.0));
+                painter.rect_filled(square, 1.0, egui::Color32::WHITE);
+                painter.rect_stroke(
+                    square,
+                    1.0,
+                    egui::Stroke::new(1.5, crate::theme::BRAND),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+    }
+
+    /// Starts or collects the background read of the picked members' axes for `key`.
+    fn poll_fit_ends(&mut self, key: String, ids: Vec<String>) {
+        if let Some(read) = &mut self.fit.ends
+            && read.key == key
+        {
+            if let Some(pending) = &read.pending {
+                match pending.try_recv() {
+                    Ok(axes) => {
+                        read.axes = axes;
+                        read.pending = None;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => read.pending = None,
+                }
+            }
+            return;
+        }
+        // The old handles stay drawn until the new read lands, so a cut does not blink them.
+        let axes = self
+            .fit
+            .ends
+            .take()
+            .map(|mut read| std::mem::take(&mut read.axes))
+            .unwrap_or_default();
+        let cancel = Cancellation::default();
+        let (tx, rx) = channel();
+        let store = self.source.store.clone();
+        let job_cancel = cancel.clone();
+        let started = std::thread::Builder::new()
+            .name("beamcraft-fit-ends".into())
+            .spawn(move || {
+                let Ok(worker) = command::model_worker() else {
+                    return;
+                };
+                let axes = ids
+                    .iter()
+                    .filter_map(|id| command::lookup(&worker, &store, id, &job_cancel).ok())
+                    .filter_map(|details| details.member_axis())
+                    .collect();
+                let _ = tx.send(axes);
+            })
+            .is_ok();
+        self.fit.ends = Some(EndsRead {
+            key,
+            cancel,
+            pending: started.then_some(rx),
+            axes,
+        });
+    }
+
     /// The first click picks the part to trim, the second the plate. Only what the active view
     /// shows can be picked, and the selection switches apply, as they do to selection.
     pub(crate) fn fit_click(&mut self, ray: Ray) {
@@ -277,11 +666,27 @@ impl App {
             .map_err(|e| ToolError::local("PICK_REFUSED", e.to_string())),
             None => pick_point_in(&loaded.snapshot, &ray).map(|opt| opt.map(|(pt, id)| (id, pt))),
         };
-        if self.bench == super::workbench::Bench::Cut
-            && self.fit.cut_mode == CutMode::ByLine
-            && self.fit.part.is_some()
-        {
-            self.line_click(ray);
+        if self.line_tool().is_some() {
+            if self.fit.parts_done {
+                self.line_click(ray);
+                return;
+            }
+            // Picking parts: a click toggles the part under the pointer.
+            match picked {
+                Ok(Some((id, _))) => {
+                    match self.fit.parts.iter().position(|p| *p == id) {
+                        Some(at) => {
+                            self.fit.parts.remove(at);
+                        }
+                        None => self.fit.parts.push(id),
+                    }
+                    self.fit.note = None;
+                }
+                Ok(None) => {
+                    self.fit.note = Some(Err("No part was hit; aim at a model face.".into()));
+                }
+                Err(error) => self.fit.note = Some(Err(error.to_string())),
+            }
             return;
         }
         match picked {
@@ -304,14 +709,6 @@ impl App {
                     self.fit.note = Some(Ok(
                         "Part and plane point picked. Set normal and click Apply.".into(),
                     ));
-                    return;
-                }
-                if self.bench == super::workbench::Bench::Cut
-                    && self.fit.cut_mode == CutMode::ByLine
-                {
-                    self.fit.part = Some(id);
-                    self.fit.line.clear();
-                    self.fit.note = None;
                     return;
                 }
                 if self.fit.part.as_deref() == Some(id.as_str()) {
@@ -337,8 +734,12 @@ impl App {
         }
     }
 
-    /// The clicks after the part of a line cut: two points, then the side to remove.
+    /// The clicks after the parts of a line tool: two points, then for a cut the side to
+    /// remove. A fit keeps each part's middle, so it commits on the second point.
     fn line_click(&mut self, ray: Ray) {
+        let Some(tool) = self.line_tool() else {
+            return;
+        };
         if self.fit.line.len() < 2 {
             match self.creation_point(ray, false) {
                 Ok(point) => {
@@ -346,31 +747,102 @@ impl App {
                     self.fit.line_axis = ray.direction;
                     self.fit.note = None;
                 }
-                Err(error) => self.fit.note = Some(Err(error.to_string())),
+                Err(error) => {
+                    self.fit.note = Some(Err(error.to_string()));
+                    return;
+                }
             }
-            return;
+            if tool == LineTool::Cut || self.fit.line.len() < 2 {
+                return;
+            }
         }
         let [a, b] = self.fit.line.as_slice() else {
             return;
         };
-        // The plane holds the sight lines, so any point ahead on this ray names the side.
-        let line = CuttingLine {
-            point_a_mm: *a,
-            point_b_mm: *b,
-            axis: self.fit.line_axis,
-            remove_mm: std::array::from_fn(|i| {
-                ray.origin.get(i).copied().unwrap_or(0.0)
-                    + 1000.0 * ray.direction.get(i).copied().unwrap_or(0.0)
+        let edit = match tool {
+            LineTool::Fit => FabricationEdit::FitLine(FittingLine {
+                point_a_mm: *a,
+                point_b_mm: *b,
+                axis: self.fit.line_axis,
+            }),
+            // The plane holds the sight lines, so any point ahead on this ray names the side.
+            LineTool::Cut => FabricationEdit::CutLine(CuttingLine {
+                point_a_mm: *a,
+                point_b_mm: *b,
+                axis: self.fit.line_axis,
+                remove_mm: std::array::from_fn(|i| {
+                    ray.origin.get(i).copied().unwrap_or(0.0)
+                        + 1000.0 * ray.direction.get(i).copied().unwrap_or(0.0)
+                }),
             }),
         };
-        let request = self
-            .fit
-            .target("Pick the part to cut in the view.")
-            .map(|target| (target, FabricationEdit::CutLine(line)));
-        self.run_fit_job(
-            request,
-            "Line cut applied. Pick the next part, or press Esc.",
-        );
+        let mut jobs = Vec::with_capacity(self.fit.parts.len());
+        for id in &self.fit.parts {
+            match ElementId::parse(id) {
+                Ok(target) => jobs.push((target, self.part_label(id), edit.clone())),
+                Err(error) => {
+                    self.fit.note = Some(Err(error.to_string()));
+                    return;
+                }
+            }
+        }
+        let verb = match tool {
+            LineTool::Fit => "Fitted",
+            LineTool::Cut => "Cut",
+        };
+        self.run_fit_batch(jobs, verb);
+    }
+
+    /// Applies one edit to every picked part, each as its own record of the same plane. A part
+    /// the plane misses is reported and the others still take theirs.
+    fn run_fit_batch(
+        &mut self,
+        jobs: Vec<(ElementId, String, FabricationEdit)>,
+        verb: &'static str,
+    ) {
+        if self.other_command_running() {
+            self.fit.note = Some(Err(
+                "another command is running; wait for it to finish.".into()
+            ));
+            return;
+        }
+        if jobs.is_empty() {
+            self.fit.note = Some(Err("Pick at least one part first.".into()));
+            return;
+        }
+        let store = self.source.store.clone();
+        let actor = self.source.actor.clone();
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("beamcraft-fit-cut-batch".into())
+            .spawn(move || {
+                let result = (|| {
+                    let worker = command::model_worker()?;
+                    let total = jobs.len();
+                    let mut failed: Vec<(String, ToolError)> = Vec::new();
+                    for (target, label, edit) in jobs {
+                        let control = command::control_for(Cancellation::default())?;
+                        let request = FabricatePart {
+                            store: store.clone(),
+                            actor: actor.clone(),
+                            target,
+                            edit,
+                        };
+                        if let Err(error) = fabricate_part_at(&worker, request, &control) {
+                            failed.push((label, ToolError::from(error)));
+                        }
+                    }
+                    batch_outcome(verb, total, failed)
+                })();
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
+                self.fit.commit_job = Some(rx);
+                self.fit.note = None;
+            }
+            Err(_) => self.fit.note = Some(Err("The command could not be started.".into())),
+        }
     }
 
     fn run_fit_job(
@@ -530,6 +1002,10 @@ impl App {
 
     /// Bottom action bar for `Bench::Fit`.
     pub(crate) fn fit_actions(&mut self, ui: &mut egui::Ui) {
+        if self.line_tool().is_some() {
+            self.line_tool_actions(ui);
+            return;
+        }
         let busy = self.fit.busy() || self.other_command_running();
         let can_apply = !busy && self.fit.part.is_some() && self.fit.tool.is_some();
         let done = crate::kit::actions(ui, "Fit end", can_apply, "Cancel", busy);
@@ -542,15 +1018,91 @@ impl App {
         }
     }
 
+    /// Bottom action bar of a line tool: while parts are picked, the primary action goes on to
+    /// the line, as a middle click does; the line itself commits from the view.
+    fn line_tool_actions(&mut self, ui: &mut egui::Ui) {
+        let busy = self.fit.busy() || self.other_command_running();
+        let picking = self.fit_picking_parts();
+        let can = !busy && picking && !self.fit.parts.is_empty();
+        let done = crate::kit::actions(ui, "Pick the line", can, "Cancel", busy);
+        if done.primary {
+            self.finish_fit_parts();
+        }
+        if done.cancel {
+            self.fit.clear_placement();
+            self.set_bench(super::workbench::Bench::Select);
+        }
+    }
+
+    /// The parts section of a line tool: the picks by name, the next step and a reset.
+    fn line_tool_section(&mut self, ui: &mut egui::Ui, tool: LineTool) {
+        use crate::kit;
+        let palette = crate::theme::Palette::current(ui);
+        kit::section(ui, "line-tool", "Parts", true, |ui| {
+            let labels: Vec<String> = self
+                .fit
+                .parts
+                .iter()
+                .map(|id| self.part_label(id))
+                .collect();
+            if labels.is_empty() {
+                kit::prop_info(ui, "Parts", None, "Click parts or drag a box");
+            }
+            for (index, label) in labels.iter().enumerate() {
+                kit::prop_info(ui, if index == 0 { "Parts" } else { "" }, Some(label), "");
+            }
+            let hint = match (self.fit.parts_done, self.fit.line.len(), tool) {
+                (false, _, _) => {
+                    "Click parts or drag a box around them (Shift takes them out), then \
+                     middle-click or press Enter."
+                }
+                (true, 0, _) => "Click the first point of the line.",
+                (true, 1, LineTool::Fit) => {
+                    "Click the second point: each part's end is trimmed at the line and its \
+                     middle stays."
+                }
+                (true, 1, LineTool::Cut) => "Click the second point.",
+                (true, _, _) => "Click the side to remove.",
+            };
+            kit::prop_row(ui, "", |ui| {
+                ui.label(egui::RichText::new(hint).size(11.0).color(palette.muted));
+            });
+            let any = !self.fit.parts.is_empty() || !self.fit.line.is_empty();
+            kit::prop_row(ui, "", |ui| {
+                if ui
+                    .add_enabled(any && !self.fit.busy(), egui::Button::new("Clear picks"))
+                    .clicked()
+                {
+                    self.fit.clear_placement();
+                }
+            });
+            if self.fit.parts_done {
+                kit::prop_row(ui, "", |ui| {
+                    if ui
+                        .add_enabled(!self.fit.busy(), egui::Button::new("Change parts"))
+                        .clicked()
+                    {
+                        self.fit.parts_done = false;
+                        self.fit.line.clear();
+                    }
+                });
+            }
+        });
+    }
+
     /// Bottom action bar for `Bench::Cut`.
     pub(crate) fn cut_part_actions(&mut self, ui: &mut egui::Ui) {
+        if self.line_tool().is_some() {
+            self.line_tool_actions(ui);
+            return;
+        }
         let busy = self.fit.busy() || self.other_command_running();
         let primary = match self.fit.cut_mode {
             CutMode::ByPart | CutMode::ByPlane | CutMode::ByLine => "Apply cut",
             CutMode::Split => "Split part",
             CutMode::Combine => "Combine",
         };
-        let can_apply = !busy && self.fit.part.is_some() && self.fit.cut_mode != CutMode::ByLine;
+        let can_apply = !busy && self.fit.part.is_some();
         let done = crate::kit::actions(ui, primary, can_apply, "Cancel", busy);
         if done.primary {
             self.start_cut_commit();
@@ -580,22 +1132,29 @@ impl App {
         use crate::kit;
         let palette = crate::theme::Palette::current(ui);
         ui.set_max_width(ui.available_width());
-        kit::type_box(ui, crate::theme::Icon::End, "Fit end to part");
+        if self.fit.fit_mode == FitMode::ByLine {
+            kit::type_box(ui, Detail::FitLine.icon(), Detail::FitLine.label());
+            self.line_tool_section(ui, LineTool::Fit);
+            return;
+        }
+        kit::type_box(ui, Detail::FitPart.icon(), Detail::FitPart.label());
+        let part = self.fit.part.as_deref().map(|id| self.part_label(id));
+        let tool = self.fit.tool.as_deref().map(|id| self.part_label(id));
         kit::section(ui, "fit", "Parts", true, |ui| {
-            kit::prop_info(ui, "Part to trim", self.fit.part.as_deref(), "Click a part");
+            kit::prop_info(ui, "Part to trim", part.as_deref(), "Click a part");
             kit::prop_info(
                 ui,
-                "Fit to plate",
-                self.fit.tool.as_deref(),
-                "Click a plate",
+                "Fit to",
+                tool.as_deref(),
+                "Click a plate, beam or column",
             );
             kit::prop_row(ui, "", |ui| {
                 ui.label(
                     egui::RichText::new(if self.fit.part.is_none() {
                         "Click the beam, column or plate whose end is trimmed."
                     } else {
-                        "Click the plate the end fits to; the end nearer the plate is trimmed \
-                         flush with its nearest face."
+                        "Click the part the end fits to; the end nearer it is trimmed flush \
+                         with its nearest face."
                     })
                     .size(11.0)
                     .color(palette.muted),
@@ -618,31 +1177,27 @@ impl App {
     /// The inspector panel of the Cut & Split bench (`Bench::Cut`).
     pub(crate) fn cut_part_panel(&mut self, ui: &mut egui::Ui) {
         use crate::kit;
-        use crate::theme::Icon;
         ui.set_max_width(ui.available_width());
-        kit::type_box(ui, Icon::Cut, "Cut & split part");
+        let detail = match self.fit.cut_mode {
+            CutMode::ByLine => Detail::CutLine,
+            CutMode::ByPart => Detail::CutPart,
+            CutMode::ByPlane => Detail::CutPlane,
+            CutMode::Split => Detail::Split,
+            CutMode::Combine => Detail::Combine,
+        };
+        kit::type_box(ui, detail.icon(), detail.label());
+        if detail == Detail::CutLine {
+            self.line_tool_section(ui, LineTool::Cut);
+            return;
+        }
         if self.fit.part.is_none()
             && let Some(sel) = self.editor.selected()
         {
             self.fit.part = Some(sel.id.clone());
         }
+        let part = self.fit.part.as_deref().map(|id| self.part_label(id));
+        let tool = self.fit.tool.as_deref().map(|id| self.part_label(id));
         kit::section(ui, "cut-part", "Operation", true, |ui| {
-            kit::prop_row(ui, "Mode", |ui| {
-                egui::ComboBox::from_id_salt("cut-part-mode")
-                    .width((ui.available_width() - kit::FIT).max(80.0))
-                    .selected_text(self.fit.cut_mode.label())
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            CutMode::ByLine,
-                            CutMode::ByPart,
-                            CutMode::ByPlane,
-                            CutMode::Split,
-                            CutMode::Combine,
-                        ] {
-                            ui.selectable_value(&mut self.fit.cut_mode, mode, mode.label());
-                        }
-                    });
-            });
             kit::prop_info(
                 ui,
                 if self.fit.cut_mode == CutMode::Combine {
@@ -650,22 +1205,11 @@ impl App {
                 } else {
                     "Target part"
                 },
-                self.fit.part.as_deref(),
+                part.as_deref(),
                 "Click a part in view",
             );
             match self.fit.cut_mode {
-                CutMode::ByLine => {
-                    let hint = match (self.fit.part.is_some(), self.fit.line.len()) {
-                        (false, _) => "Click the part to cut",
-                        (true, 0) => "Click the first point of the line",
-                        (true, 1) => "Click the second point",
-                        _ => "Click the side to remove",
-                    };
-                    kit::prop_info(ui, "Next", None, hint);
-                    if self.fit.part.is_some() && ui.button("Clear picks").clicked() {
-                        self.fit.clear_placement();
-                    }
-                }
+                CutMode::ByLine => {}
                 CutMode::ByPart | CutMode::Combine => {
                     kit::prop_info(
                         ui,
@@ -674,7 +1218,7 @@ impl App {
                         } else {
                             "Cutting part"
                         },
-                        self.fit.tool.as_deref(),
+                        tool.as_deref(),
                         "Click second part",
                     );
                 }
@@ -814,6 +1358,64 @@ mod tests {
                 .unwrap_err(),
             "distinct"
         );
+    }
+
+    #[test]
+    fn a_batch_over_parts_names_what_it_did_not_change() {
+        let refused = |message: &str| ToolError::local("UNSUPPORTED_GEOMETRY", message);
+        assert_eq!(
+            batch_outcome("Cut", 3, Vec::new()).unwrap(),
+            "Cut 3 parts. Pick the next parts, or press Esc."
+        );
+        assert_eq!(
+            batch_outcome(
+                "Fitted",
+                2,
+                vec![("Beam · 0000f1".into(), refused("misses"))]
+            )
+            .unwrap(),
+            "Fitted 1 of 2 parts. Not changed: Beam · 0000f1: misses"
+        );
+        let none = batch_outcome("Cut", 1, vec![("Plate · 0000e5".into(), refused("misses"))])
+            .unwrap_err();
+        assert_eq!(none.code, "UNSUPPORTED_GEOMETRY");
+        assert_eq!(none.message, "Plate · 0000e5: misses");
+    }
+
+    #[test]
+    fn each_detailing_tool_opens_its_mode_and_a_line_tool_picks_parts_first() {
+        let Some(mut app) = super::super::tests::headless() else {
+            return;
+        };
+        for tool in Detail::ALL {
+            app.open_detail(tool);
+            assert_eq!(app.bench, tool.bench(), "{tool:?}");
+            assert!(app.detail_active(tool), "{tool:?}");
+            assert_eq!(
+                Detail::ALL
+                    .iter()
+                    .filter(|t| app.detail_active(**t))
+                    .count(),
+                1,
+                "{tool:?} must be the only active tool"
+            );
+            assert_eq!(app.line_tool().is_some(), tool.is_line(), "{tool:?}");
+        }
+        app.open_detail(Detail::CutLine);
+        // Nothing was selected: the clicks pick parts, and finishing needs one.
+        assert!(app.fit_picking_parts());
+        assert!(app.finish_fit_parts());
+        assert!(app.fit_picking_parts());
+        assert!(matches!(app.fit.note, Some(Err(_))));
+        app.fit.parts = vec![A.to_owned(), B.to_owned()];
+        assert!(app.finish_fit_parts());
+        assert!(!app.fit_picking_parts());
+        assert!(app.picking_point());
+        // Another tool starts clean.
+        app.open_detail(Detail::FitLine);
+        assert!(app.fit.parts.is_empty());
+        assert!(app.fit_picking_parts());
+        assert!(!app.picking_point());
     }
 
     #[test]

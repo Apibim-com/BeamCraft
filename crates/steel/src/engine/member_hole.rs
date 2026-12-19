@@ -555,7 +555,7 @@ pub(crate) fn replay_member_holes(
     origin_mm: [f64; 3],
     body: &Body,
     records: &[MemberHoleRecord],
-) -> Result<SolidMesh, CommandError> {
+) -> Result<(SolidMesh, Body), CommandError> {
     let (bx, by, bz) = basis_of(frame);
     let Some(axes_frame) = Axes::of_rows(bx, by, bz) else {
         return Err(pending_member_holes(
@@ -719,7 +719,7 @@ pub(crate) fn replay_member_holes(
     let Some(solid) = solid else {
         return Err(pending_member_holes("the member has no hole records"));
     };
-    Ok(solid)
+    Ok((solid, element_body))
 }
 
 #[cfg(test)]
@@ -1715,6 +1715,55 @@ mod tests {
             "the overlap refused as: {}",
             error.message
         );
+    }
+
+    #[test]
+    fn a_holed_member_takes_an_oblique_end_cut() {
+        use crate::model::command::{CutRecord, KeepSide};
+        // A bolt hole near the middle and an oblique fit at the end: the holes replay over
+        // the straight prism and the plane cut follows over the holed body, so a cut end that
+        // is no prism cap any more still keeps its holes.
+        let holed = add_member_hole_after(
+            &member_hole(22.0, [0.0, 0.0, 300.0], [0.0, 1.0, 0.0]),
+            &member(),
+            &|_| false,
+            0,
+        )
+        .unwrap()
+        .authored;
+        let cut = AuthoredMember {
+            cuts: vec![CutRecord {
+                operation_id: op(7),
+                ordinal: 1,
+                point_mm: [900.0, 0.0, 0.0],
+                normal: [1.0, 0.0, 0.3],
+                keep: KeepSide::Negative,
+            }],
+            ..holed.clone()
+        };
+        let only_hole = evaluate(&holed, 200.0, 300.0);
+        let both = evaluate(&cut, 200.0, 300.0);
+        // The oblique plane through x = 900 keeps a prism 900 mm long on average (the slope
+        // cancels across the symmetric section), less the same hole.
+        let expected = only_hole.volume_mm3 - 100.0 * 200.0 * 300.0;
+        assert!(
+            (both.volume_mm3 - expected).abs() <= 1.0,
+            "{} != {expected}",
+            both.volume_mm3
+        );
+        // A second hole added after the cut still replays.
+        let again = add_member_hole_after(
+            &AddHole {
+                operation_id: op(8),
+                ..member_hole(22.0, [0.0, 0.0, 600.0], [0.0, 1.0, 0.0])
+            },
+            &cut,
+            &|_| false,
+            2,
+        )
+        .unwrap()
+        .authored;
+        assert!(evaluate(&again, 200.0, 300.0).volume_mm3 < both.volume_mm3);
     }
 
     #[test]

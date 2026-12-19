@@ -1063,11 +1063,23 @@ fn map_operation(failure: &OpFailure) -> CommandError {
 
 /// The engine's typed refusal for a plane cut that the kernel would not apply.
 pub(crate) fn map_cut(failure: &OpFailure) -> CommandError {
-    let message = match failure.code {
-        OpCode::OpNoEffect => "the cutting plane misses the element entirely",
-        OpCode::OpUnsupported => {
-            "the cutting plane is tangent to the element or its scope is unsupported"
+    use beamcraft_kernel::ops::OpDefect;
+    let message = match (failure.code, failure.defect) {
+        (OpCode::OpNoEffect, _) => "the cutting plane misses the element entirely",
+        (OpCode::OpUnsupported, OpDefect::PlaneTangent) => {
+            "the cutting plane only touches the element; move it into the material"
         }
+        (OpCode::OpUnsupported, OpDefect::PlaneCoplanarFace) => {
+            "the cutting plane lies on a face of the element; move it into the material"
+        }
+        (OpCode::OpUnsupported, OpDefect::SectionMultiple) => {
+            "the cutting plane crosses the element in separate pieces; cut each piece \
+             with its own plane"
+        }
+        (OpCode::OpUnsupported, OpDefect::SectionPinched | OpDefect::SectionOpen) => {
+            "the cutting plane runs through an edge or corner of the element; move it slightly"
+        }
+        (OpCode::OpUnsupported, _) => "the cut section through the element is not supported",
         _ => "the plane cut failed",
     };
     CommandError::new(failure.code.f04_code(), "cut", message)

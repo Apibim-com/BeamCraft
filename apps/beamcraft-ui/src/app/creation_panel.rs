@@ -174,6 +174,11 @@ impl App {
         {
             return true;
         }
+        if (response.clicked_by(egui::PointerButton::Middle) || enter_finish)
+            && self.finish_fit_parts()
+        {
+            return true;
+        }
         if self.beam_mode && finish_click {
             self.set_bench(Bench::Select);
             return true;
@@ -233,10 +238,9 @@ impl App {
             || (self.bench == super::workbench::Bench::Cut
                 && matches!(
                     self.fit.cut_mode,
-                    super::fit_panel::CutMode::ByPlane
-                        | super::fit_panel::CutMode::Split
-                        | super::fit_panel::CutMode::ByLine
+                    super::fit_panel::CutMode::ByPlane | super::fit_panel::CutMode::Split
                 ))
+            || (self.line_tool().is_some() && self.fit.parts_done)
             || (self.bench == super::workbench::Bench::Annotations
                 && self.annotation.tool == super::annotation_panel::Tool::Leader
                 && self.annotation.leader_end.is_none())

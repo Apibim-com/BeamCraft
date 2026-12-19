@@ -1678,3 +1678,84 @@ fn a_column_cuts_a_beam_and_a_beam_end_fits_to_a_column() {
     let reopened = member_volume(&f.inspected(), &beam);
     assert!((reopened - expected).abs() <= 1e-3, "{reopened}");
 }
+
+#[test]
+fn a_fit_to_a_line_keeps_the_middle_of_the_part_at_either_end() {
+    let f = Fixture::new();
+    // A 200 x 200 x 10 square hollow section along X over 0..3000: 7600 mm2 of section.
+    let profile = f.ok(
+        "define-profile",
+        &[
+            "--family", "rhs", "--h", "200", "--b", "200", "--t", "10", "--r", "0",
+        ],
+    );
+    let digest = text(at(&profile, &["definition"]), "digest");
+    let created = f.ok(
+        "create-member",
+        &[
+            "--start",
+            "0,0,0",
+            "--end",
+            "3000,0,0",
+            "--profile-digest",
+            &digest,
+            "--new-id",
+            "01b00000-0000-7000-8000-0000000000f4",
+        ],
+    );
+    let beam = text(at(&created, &["member"]), "element_id");
+    // Picked in an elevation looking along +Y: the line runs up the face at x = 2950. No side is
+    // named; the beam's middle (x = 1500) decides that the far end goes.
+    let fit = f.ok(
+        "fit-end-to-line",
+        &[
+            "--id",
+            &beam,
+            "--operation-id",
+            OP_A,
+            "--point-a",
+            "2950,-500,300",
+            "--point-b",
+            "2950,-500,-300",
+            "--axis",
+            "0,1,0",
+        ],
+    );
+    let fitted = f.volume_of(&fit, "element");
+    assert!((fitted - 7600.0 * 2950.0).abs() <= 1e-3, "{fitted}");
+    // The same command at the near end, the line drawn the other way round: the start goes.
+    let near = f.ok(
+        "fit-end-to-line",
+        &[
+            "--id",
+            &beam,
+            "--operation-id",
+            OP_B,
+            "--point-a",
+            "50,-500,-300",
+            "--point-b",
+            "50,-500,300",
+            "--axis",
+            "0,1,0",
+        ],
+    );
+    let both = f.volume_of(&near, "element");
+    assert!((both - 7600.0 * 2900.0).abs() <= 1e-3, "{both}");
+    // A line through the middle names no end.
+    let kind = f.rejected(
+        "fit-end-to-line",
+        &[
+            "--id",
+            &beam,
+            "--operation-id",
+            "01b00000-0000-7000-8000-0000000000a3",
+            "--point-a",
+            "1500,-500,-300",
+            "--point-b",
+            "1500,-500,300",
+            "--axis",
+            "0,1,0",
+        ],
+    );
+    assert_eq!(kind, "INVALID_ARGUMENT");
+}
