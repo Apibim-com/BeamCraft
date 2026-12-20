@@ -1759,3 +1759,85 @@ fn a_fit_to_a_line_keeps_the_middle_of_the_part_at_either_end() {
     );
     assert_eq!(kind, "INVALID_ARGUMENT");
 }
+
+#[test]
+fn a_cut_member_still_snaps_to_its_long_edges_and_cap_corners() {
+    let f = Fixture::new();
+    let profile = f.ok(
+        "define-profile",
+        &[
+            "--family", "rhs", "--h", "150", "--b", "150", "--t", "8", "--r", "0",
+        ],
+    );
+    let digest = text(at(&profile, &["definition"]), "digest");
+    let created = f.ok(
+        "create-member",
+        &[
+            "--start",
+            "0,0,0",
+            "--end",
+            "3000,0,0",
+            "--profile-digest",
+            &digest,
+        ],
+    );
+    let beam = text(at(&created, &["member"]), "element_id");
+    // An oblique end cut: the long wall edges now run from a cap corner to the far end, and the
+    // cap's own edges have no FeatureId either. Both still bound the body the user sees.
+    f.ok(
+        "cut-by-plane",
+        &[
+            "--id",
+            &beam,
+            "--operation-id",
+            OP_A,
+            "--point",
+            "2800,0,0",
+            "--normal",
+            "1,0,0.3",
+            "--keep",
+            "negative",
+        ],
+    );
+    let snap = |point: &str, kinds: &str| -> Vec<(String, Vec<f64>)> {
+        let reply = f.ok(
+            "snap",
+            &["--point", point, "--radius", "5", "--kinds", kinds],
+        );
+        at(&reply, &["candidates"])
+            .array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    text(c, "kind"),
+                    at(c, &["point_world_mm"])
+                        .array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.float().unwrap())
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    // The middle of the top front long edge (y = -75, z = 75).
+    let on_edge = snap("1000,-75,75", "edge");
+    assert!(
+        on_edge
+            .iter()
+            .any(|(kind, p)| kind == "edge" && (p[0] - 1000.0).abs() < 1e-6),
+        "{on_edge:?}"
+    );
+    // The cap corner at y = -75, z = 75 lies where the plane meets that edge:
+    // x + 0.3 z = 2800 + 0 gives x = 2777.5.
+    let corner = snap("2777.5,-75,75", "vertex");
+    assert!(!corner.is_empty(), "{corner:?}");
+    // A cap edge (the top one, between the two top corners) offers its midpoint.
+    let cap = snap("2777.5,0,75", "midpoint");
+    assert!(
+        cap.iter()
+            .any(|(kind, p)| kind == "midpoint" && p[1].abs() < 1e-6),
+        "{cap:?}"
+    );
+}

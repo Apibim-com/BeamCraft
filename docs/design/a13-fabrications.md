@@ -212,6 +212,11 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   them, as the plates and A03 do. The kernel's member-hole operation serves only a straight
   prism with square end caps, so an oblique fit on a column with bolt holes used to refuse
   ("the body is not a straight prism") when the holes came second.
+* **Snapping on cut parts.** A plane cut leaves crease edges no FeatureId names: the cap's own
+  edges and a wall edge running from a cap corner to the far end. Snap now offers them, and
+  their unnamed ends, as body geometry with no `feature_id`; split pieces of one straight
+  edge are joined first, so the midpoint is the whole edge's. Before, a cut part offered only
+  its named cap corners and its axis, so the line tools found nothing on a fitted column.
 * **Known limit.** A nearly horizontal plane slicing an I-section obliquely along its length
   (both tilts small, for example the normal `0.3, 0.2, 0.93`) is refused by the kernel's seal
   as overlapping result triangles; the cut is refused, nothing changes.
