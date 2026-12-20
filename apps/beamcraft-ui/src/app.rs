@@ -3265,65 +3265,6 @@ impl App {
                 first.make_ascii_uppercase();
             }
             crate::kit::type_box(ui, icon, &kind);
-            if let Some(asm) = self.assembly_for_part(&details.id).cloned() {
-                crate::kit::section(ui, "part", "Assembly", true, |ui| {
-                    crate::kit::prop_info(ui, "Assembly", Some(&asm.name), "—");
-                    let role = if asm.main.as_deref() == Some(details.id.as_str()) {
-                        "Main part"
-                    } else {
-                        "Secondary part"
-                    };
-                    crate::kit::prop_info(ui, "Role", Some(role), "—");
-                    let count = format!("{} part(s)", asm.parts.len());
-                    crate::kit::prop_info(ui, "Members", Some(&count), "—");
-                    crate::kit::prop_row(ui, "", |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("Select assembly").clicked() {
-                                self.select_assembly_row(&asm);
-                            }
-                            if ui.button("Open Assemblies").clicked() {
-                                self.assembly.selected_assembly = Some(asm.id.clone());
-                                self.set_bench(workbench::Bench::Assembly);
-                            }
-                        });
-                    });
-                });
-            }
-            if let Ok(part_id) = ElementId::parse(&details.id) {
-                let attached: Vec<(String, String, bool)> = self
-                    .bolt
-                    .groups
-                    .iter()
-                    .filter(|group| group.parts.contains(&part_id))
-                    .map(|group| {
-                        (
-                            group.id.to_string(),
-                            group.name.clone(),
-                            group.spec.hole_mode == "only",
-                        )
-                    })
-                    .collect();
-                if !attached.is_empty() {
-                    let mut pick_group = None;
-                    crate::kit::section(ui, "part", "Bolt & hole groups", true, |ui| {
-                        for (gid, gname, hole_only) in &attached {
-                            let kind_label = if *hole_only { "Holes" } else { "Bolts" };
-                            crate::kit::prop_row(ui, kind_label, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(gname);
-                                    if ui.small_button("Select").clicked() {
-                                        pick_group = Some((gid.clone(), gname.clone()));
-                                    }
-                                });
-                            });
-                        }
-                    });
-                    if let Some((gid, gname)) = pick_group {
-                        self.select_bolt_group(&gid, &gname);
-                        return;
-                    }
-                }
-            }
             let base = self.props.baseline().clone();
             let open_profile = ui
                 .add_enabled_ui(editable && !busy, |ui| {
@@ -3403,6 +3344,61 @@ impl App {
                     crate::kit::prop_value(ui, label, &value, unit);
                 }
             });
+            // What the part belongs to comes last, after its own properties: each link is a row
+            // whose value is a button that selects it, as in the Visibility rows.
+            if let Some(asm) = self.assembly_for_part(&details.id).cloned() {
+                let mut select = false;
+                let mut open = false;
+                crate::kit::section(ui, "part", "Assembly", true, |ui| {
+                    select = crate::kit::prop_button(ui, "Assembly", &asm.name);
+                    let role = if asm.main.as_deref() == Some(details.id.as_str()) {
+                        "Main part"
+                    } else {
+                        "Secondary part"
+                    };
+                    crate::kit::prop_info(ui, "Role", Some(role), "—");
+                    let count = format!("{} part(s)", asm.parts.len());
+                    crate::kit::prop_info(ui, "Members", Some(&count), "—");
+                    open = crate::kit::prop_button(ui, "Edit", "Open Assemblies");
+                });
+                if select {
+                    self.select_assembly_row(&asm);
+                }
+                if open {
+                    self.assembly.selected_assembly = Some(asm.id.clone());
+                    self.set_bench(workbench::Bench::Assembly);
+                }
+            }
+            if let Ok(part_id) = ElementId::parse(&details.id) {
+                let attached: Vec<(String, String, bool)> = self
+                    .bolt
+                    .groups
+                    .iter()
+                    .filter(|group| group.parts.contains(&part_id))
+                    .map(|group| {
+                        (
+                            group.id.to_string(),
+                            group.name.clone(),
+                            group.spec.hole_mode == "only",
+                        )
+                    })
+                    .collect();
+                if !attached.is_empty() {
+                    let mut pick_group = None;
+                    crate::kit::section(ui, "part", "Bolt & hole groups", true, |ui| {
+                        for (gid, gname, hole_only) in &attached {
+                            let kind_label = if *hole_only { "Holes" } else { "Bolts" };
+                            if crate::kit::prop_button(ui, kind_label, gname) {
+                                pick_group = Some((gid.clone(), gname.clone()));
+                            }
+                        }
+                    });
+                    if let Some((gid, gname)) = pick_group {
+                        self.select_bolt_group(&gid, &gname);
+                        return;
+                    }
+                }
+            }
             if !editable {
                 ui.label("Editing is off until the properties are current.");
             }
