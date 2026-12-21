@@ -1612,6 +1612,19 @@ pub fn split_part(
             };
             (AuthoredPart::Plate(kept), AuthoredPart::Plate(created))
         }
+        crate::engine::cut::Found::Member(authored)
+            if let Some(halves) = split_member_axis(authored, &kept_record) =>
+        {
+            let (mut kept, mut created) = halves.members;
+            if halves.oblique {
+                kept.cuts.push(kept_record);
+                created.cuts.push(other_record);
+            }
+            created.cuts = copied_records(&created.cuts, &command.new_id)?;
+            created.id = command.new_id;
+            created.name = command.new_name.clone();
+            (AuthoredPart::Member(kept), AuthoredPart::Member(created))
+        }
         crate::engine::cut::Found::Member(authored) => {
             let mut other_cuts = copied_records(&authored.cuts, &command.new_id)?;
             other_cuts.extend(copied_records(
@@ -1652,6 +1665,120 @@ pub fn split_part(
         ordinal,
         footprint,
         fingerprint: command.content_fingerprint()?,
+    })
+}
+
+/// The two halves of a straight member split by a plane that crosses its axis: the kept half
+/// and the other one, each with its own axis ending where the plane meets the axis, so their
+/// start and end points are those of the new parts.
+struct MemberHalves {
+    /// The kept half, then the other half (still under the target's identity and name).
+    members: (AuthoredMember, AuthoredMember),
+    /// Whether the plane leans off the section plane. Then each solid still reaches the far
+    /// end of the old one through its end offset and takes the split record as a plane cut,
+    /// so the body is exactly the old half; a square split needs neither.
+    oblique: bool,
+}
+
+/// Splits the axis of a straight member at `record`'s plane, or `None` when the member keeps
+/// its whole axis on both halves (a polybeam, a curved or grid-bound member, or a plane that
+/// does not cross the axis between its ends): then both halves are the old member cut.
+///
+/// A square split hands each half the records that lie on its side: a plane cut by where its
+/// plane meets the axis and a member hole by its axis point. A hole the split runs through is
+/// left to both halves, whose replay refuses it. The half that starts at the split point has
+/// its hole records moved back along the axis by the length it lost.
+fn split_member_axis(authored: &AuthoredMember, record: &CutRecord) -> Option<MemberHalves> {
+    if authored.curved || authored.follow.is_some() {
+        return None;
+    }
+    let [start, end] = authored.axis_points_mm.as_slice() else {
+        return None;
+    };
+    let (start, end) = (*start, *end);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let axis = sub(end, start);
+    let length = dot(axis, axis).sqrt();
+    let normal_length = dot(record.normal, record.normal).sqrt();
+    if !(length > 0.0 && normal_length > 0.0) {
+        return None;
+    }
+    let direction = axis.map(|x| x / length);
+    let normal = record.normal.map(|x| x / normal_length);
+    let along = dot(direction, normal);
+    if along.abs() < 1e-6 {
+        return None;
+    }
+    // Where the plane meets the axis, as a distance from the start.
+    let at = dot(sub(record.point_mm, start), normal) / along;
+    if !(at.is_finite() && at > 1e-3 && at < length - 1e-3) {
+        return None;
+    }
+    let split_point = [
+        start[0] + direction[0] * at,
+        start[1] + direction[1] * at,
+        start[2] + direction[2] * at,
+    ];
+    // Square within a part in a million: the plane is the section plane.
+    let oblique = along.abs() < 1.0 - 1e-6;
+    let placement = authored.section_placement.unwrap_or_default();
+    let mut head = authored.clone();
+    head.axis_points_mm = vec![start, split_point];
+    let mut tail = authored.clone();
+    tail.axis_points_mm = vec![split_point, end];
+    if oblique {
+        // Each solid reaches the old far end, so the plane cut leaves exactly the old half.
+        head.section_placement = Some(crate::model::command::SectionPlacement {
+            end_offset_mm: placement.end_offset_mm + (length - at),
+            ..placement
+        });
+        tail.section_placement = Some(crate::model::command::SectionPlacement {
+            start_offset_mm: placement.start_offset_mm - at,
+            ..placement
+        });
+    } else {
+        // The new ends are square and sit on the axis: an offset of the old ends stays with
+        // the half that keeps that end.
+        head.section_placement = Some(crate::model::command::SectionPlacement {
+            end_offset_mm: 0.0,
+            ..placement
+        })
+        .filter(|placement| !placement.is_default());
+        tail.section_placement = Some(crate::model::command::SectionPlacement {
+            start_offset_mm: 0.0,
+            ..placement
+        })
+        .filter(|placement| !placement.is_default());
+        // The records on each side, by where they meet the axis.
+        let meets = |cut: &CutRecord| -> Option<f64> {
+            let n = dot(cut.normal, cut.normal).sqrt();
+            let along = dot(direction, cut.normal.map(|x| x / n));
+            (n > 0.0 && along.abs() >= 1e-6)
+                .then(|| dot(sub(cut.point_mm, start), cut.normal.map(|x| x / n)) / along)
+        };
+        head.cuts.retain(|cut| meets(cut).is_none_or(|t| t < at));
+        tail.cuts.retain(|cut| meets(cut).is_none_or(|t| t > at));
+        let axial = |hole: &crate::model::command::MemberHoleRecord| hole.axis_point_mm[2];
+        head.hole_records.retain(|hole| axial(hole) < at);
+        tail.hole_records.retain(|hole| axial(hole) > at);
+    }
+    for hole in &mut tail.hole_records {
+        hole.axis_point_mm[2] -= at;
+    }
+    // The kept half is the one on the kept side of the plane.
+    let start_side = dot(sub(start, record.point_mm), normal);
+    let start_kept = match record.keep {
+        KeepSide::Positive => start_side > 0.0,
+        KeepSide::Negative => start_side < 0.0,
+    };
+    Some(MemberHalves {
+        members: if start_kept {
+            (head, tail)
+        } else {
+            (tail, head)
+        },
+        oblique,
     })
 }
 

@@ -1825,17 +1825,15 @@ impl App {
             && let Some(origin_mm) = self.loaded.as_ref().map(|l| l.summary.origin_mm)
         {
             self.paint_distance_entry(ui, response.rect);
-            let hover_hit = response
-                .hover_pos()
-                .and_then(|pos| {
-                    ndc_of(
-                        [pos.x, pos.y],
-                        [response.rect.min.x, response.rect.min.y],
-                        [response.rect.width(), response.rect.height()],
-                    )
-                    .and_then(|ndc| ray_through(view, ndc, origin_mm))
-                })
-                .and_then(|ray| self.creation_hit(ray, false).ok());
+            let hover_ray = response.hover_pos().and_then(|pos| {
+                ndc_of(
+                    [pos.x, pos.y],
+                    [response.rect.min.x, response.rect.min.y],
+                    [response.rect.width(), response.rect.height()],
+                )
+                .and_then(|ndc| ray_through(view, ndc, origin_mm))
+            });
+            let hover_hit = hover_ray.and_then(|ray| self.creation_hit(ray, false).ok());
             if let Some((point, _)) = hover_hit {
                 self.member_cursor = Some(point);
             } else {
@@ -1845,7 +1843,6 @@ impl App {
             // The rubber band runs from the first point of a two-point pick: a copy or move,
             // or the row line of a bolt group.
             let line_tool = self.line_tool().filter(|_| self.fit.parts_done);
-            let line_cut = line_tool.is_some();
             let band_from = self
                 .two_point
                 .as_ref()
@@ -1856,26 +1853,63 @@ impl App {
                         .flatten()
                 })
                 .or_else(|| {
-                    (line_cut && self.fit.line.len() == 1)
-                        .then(|| self.fit.line.first().copied())
-                        .flatten()
+                    line_tool
+                        .filter(|tool| self.fit.line.len() < tool.points())
+                        .and_then(|_| self.fit.line.last().copied())
                 });
-            // A line cut with both points fixed: the line itself, and the side the next click
-            // removes marked at the pointer.
-            if line_tool == Some(super::fit_panel::LineTool::Cut)
-                && let [a, b] = self.fit.line.as_slice()
+            // The points already fixed, joined, and the plane of a plane cut once it has its
+            // three: a cut then marks the side the next click removes at the pointer.
+            // A plane cut shows the plane it took, or before that the plane of the face under
+            // the pointer.
+            let plane_shown = (line_tool == Some(super::fit_panel::LineTool::Plane))
+                .then(|| match self.fit.line.first() {
+                    Some(_) => self.fit_plane_typed(),
+                    None => hover_ray.and_then(|ray| self.face_plane(ray)),
+                })
+                .flatten();
+            if let Some(tool) = line_tool
+                && (!self.fit.line.is_empty() || plane_shown.is_some())
             {
                 let painter = ui.painter_at(response.rect);
                 let red = Stroke::new(2.0, egui::Color32::from_rgb(230, 70, 70));
-                if let (Some(pa), Some(pb)) = (
-                    crate::grid::project(*a, response.rect, view, origin_mm),
-                    crate::grid::project(*b, response.rect, view, origin_mm),
-                ) {
-                    painter.line_segment([pa, pb], red);
-                    painter.circle_filled(pa, 3.5, red.color);
-                    painter.circle_filled(pb, 3.5, red.color);
+                let fixed: Vec<_> = self
+                    .fit
+                    .line
+                    .iter()
+                    .filter_map(|p| crate::grid::project(*p, response.rect, view, origin_mm))
+                    .collect();
+                for pair in fixed.windows(2) {
+                    if let [pa, pb] = pair {
+                        painter.line_segment([*pa, *pb], red);
+                    }
                 }
-                if let Some(pos) = response.hover_pos() {
+                for p in &fixed {
+                    painter.circle_filled(*p, 3.5, red.color);
+                }
+                if let Some((point, normal)) = plane_shown
+                    && let Some(quad) = super::fit_panel::plane_preview(point, normal)
+                {
+                    let corners: Option<Vec<_>> = quad
+                        .iter()
+                        .map(|p| crate::grid::project(*p, response.rect, view, origin_mm))
+                        .collect();
+                    if let Some(corners) = corners {
+                        painter.add(egui::Shape::convex_polygon(
+                            corners.clone(),
+                            egui::Color32::from_rgba_unmultiplied(230, 70, 70, 40),
+                            Stroke::NONE,
+                        ));
+                        let mut ring = corners;
+                        if let Some(first) = ring.first().copied() {
+                            ring.push(first);
+                        }
+                        painter.add(egui::Shape::dashed_line(&ring, red, 6.0, 4.0));
+                    }
+                }
+                if tool.picks_side()
+                    && self.fit.line.len() >= tool.points()
+                    && let Some(pos) = response.hover_pos()
+                {
                     painter.text(
                         pos + vec2(14.0, -14.0),
                         egui::Align2::LEFT_BOTTOM,

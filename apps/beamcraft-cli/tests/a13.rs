@@ -1841,3 +1841,93 @@ fn a_cut_member_still_snaps_to_its_long_edges_and_cap_corners() {
         "{cap:?}"
     );
 }
+
+#[test]
+fn a_split_member_halves_start_and_end_at_the_split() {
+    let f = Fixture::new();
+    let profile = f.ok(
+        "define-profile",
+        &[
+            "--family", "rhs", "--h", "150", "--b", "150", "--t", "8", "--r", "0",
+        ],
+    );
+    let digest = text(at(&profile, &["definition"]), "digest");
+    let axis = |reply: &Json, key: &str| -> Vec<Vec<f64>> {
+        at(reply, &[key, "axis_points_mm"])
+            .array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                p.array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.float().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let cuts = |reply: &Json, key: &str| at(reply, &[key, "cuts"]).array().unwrap().len();
+    let split = |normal: &str, new_id: &str, op: &str| -> Json {
+        let created = f.ok(
+            "create-member",
+            &[
+                "--start",
+                "0,0,0",
+                "--end",
+                "3000,0,0",
+                "--profile-digest",
+                &digest,
+            ],
+        );
+        let beam = text(at(&created, &["member"]), "element_id");
+        f.ok(
+            "split-part",
+            &[
+                "--id",
+                &beam,
+                "--new-id",
+                new_id,
+                "--new-name",
+                "Other half",
+                "--operation-id",
+                op,
+                "--point",
+                "1000,0,0",
+                "--normal",
+                normal,
+                "--keep",
+                "negative",
+            ],
+        )
+    };
+    // A square split: two members end to end, each with its own axis and no cut record.
+    let square = split("1,0,0", "019a7bf0-0000-7000-8000-00000000c001", OP_A);
+    assert_eq!(axis(&square, "kept"), [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]);
+    assert_eq!(
+        axis(&square, "created"),
+        [[1000.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]
+    );
+    assert_eq!((cuts(&square, "kept"), cuts(&square, "created")), (0, 0));
+    let (kept, created) = (
+        f.volume_of(&square, "kept"),
+        f.volume_of(&square, "created"),
+    );
+    assert!(
+        (created - 2.0 * kept).abs() <= 1e-6 * created,
+        "{kept} {created}"
+    );
+    // An oblique split also ends each axis at the split point; the solids keep the old
+    // halves through their end offsets and the split record.
+    let oblique = split("1,0,0.3", "019a7bf0-0000-7000-8000-00000000c002", OP_B);
+    assert_eq!(
+        axis(&oblique, "kept"),
+        [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]
+    );
+    assert_eq!(
+        axis(&oblique, "created"),
+        [[1000.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]
+    );
+    assert_eq!((cuts(&oblique, "kept"), cuts(&oblique, "created")), (1, 1));
+    let total = f.volume_of(&oblique, "kept") + f.volume_of(&oblique, "created");
+    assert!((total - (kept + created)).abs() <= 1e-6 * total, "{total}");
+}

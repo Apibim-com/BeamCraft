@@ -3344,6 +3344,23 @@ impl App {
                     crate::kit::prop_value(ui, label, &value, unit);
                 }
             });
+            // Where a beam or column starts and ends, in world millimetres, read from the
+            // accepted revision: a split or a fit moves them, and this is where they are read.
+            if let Some(axis) = details.member_axis() {
+                crate::kit::section(ui, "part", "Start and end points", true, |ui| {
+                    for (label, end) in [
+                        ("Start", crate::edit::AxisEnd::Start),
+                        ("End", crate::edit::AxisEnd::End),
+                    ] {
+                        let [x, y, z] = axis.world(end).map(display_round);
+                        crate::kit::prop_value(ui, label, &format!("{x}, {y}, {z}"), Some("mm"));
+                    }
+                    let [sx, sy, sz] = axis.world(crate::edit::AxisEnd::Start);
+                    let [ex, ey, ez] = axis.world(crate::edit::AxisEnd::End);
+                    let length = ((ex - sx).powi(2) + (ey - sy).powi(2) + (ez - sz).powi(2)).sqrt();
+                    crate::kit::prop_value(ui, "Length", &display_round(length), Some("mm"));
+                });
+            }
             // What the part belongs to comes last, after its own properties: each link is a row
             // whose value is a button that selects it, as in the Visibility rows.
             if let Some(asm) = self.assembly_for_part(&details.id).cloned() {
@@ -8143,6 +8160,9 @@ pub(crate) mod tests {
         };
         assert!(pinned.is_ok(), "{:?}", pinned.err());
         // Browse without changing the form, then explicitly accept the selected definition.
+        // The catalogues sit on the Manage tab.
+        let tab = app.ribbon_tab;
+        app.ribbon_tab = super::workbench::RibbonTab::Manage;
         let catalog_button = frame(&mut app, vec![])
             .into_iter()
             .find(|(text, _)| text == "Bolt catalogue")
@@ -8150,6 +8170,7 @@ pub(crate) mod tests {
             .1;
         frame(&mut app, click(catalog_button));
         assert!(app.bolt_catalog.open);
+        app.ribbon_tab = tab;
         frame(&mut app, vec![]);
         let row = frame(&mut app, vec![])
             .into_iter()
@@ -8250,6 +8271,12 @@ pub(crate) mod tests {
             vec![egui::Event::PointerMoved(project([400.0, 250.0, 0.0]))],
         );
         assert_eq!(app.member_cursor, Some([400.0, 250.0, 0.0]));
+        // The group's settings come first: the second point creates it at once.
+        app.bolt.name = "Bolts 1".into();
+        app.bolt.library = library.to_string_lossy().into_owned();
+        app.bolt.designation = "SYN-BOLT-12x50".into();
+        app.bolt.offset_start = "50".into();
+        app.bolt.spacings = "150".into();
         viewport_frame(&mut app, vec![egui::Event::Text("250".into())]);
         assert_eq!(app.distance_input, "250");
         viewport_frame(
@@ -8264,60 +8291,10 @@ pub(crate) mod tests {
         );
         assert_eq!(app.bolt.point2, Some([400.0, 250.0, 0.0]));
         assert!(app.distance_input.is_empty());
-        for kind in beamcraft_engine::query::pick::SnapKind::ALL {
-            app.selection.set_snap(kind, false);
-        }
-        app.bolt.name = "Bolts 1".into();
-        app.bolt.library = library.to_string_lossy().into_owned();
-        app.bolt.designation = "SYN-BOLT-12x50".into();
-        app.bolt.offset_start = "50".into();
-        app.bolt.spacings = "150".into();
-        // The preview: the listing loads, the form's designation fetches its definition by the
-        // read-only `show-library`, and the draft carries the row the engine decides — the
-        // same bearings the commit below stores.
-        // A named library file overrides the project's catalogue; its designation is listed
-        // by hand here, as the catalogue would list it.
-        app.bolt.entries = vec!["SYN-BOLT-12x50".into()];
-        frame(&mut app, vec![]);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while app.bolt.spec.is_none() && std::time::Instant::now() < deadline {
-            app.poll_bolt();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let draft = app
-            .bolt_draft()
-            .expect("the filled form previews its row over the loaded snapshot");
-        assert_eq!(
-            draft.bearings_mm,
-            // The head seats on the top face of the stack (the work plane's side), whatever
-            // height the points were picked at; the shank runs down through both plates.
-            vec![[200.0, 250.0, 20.0], [350.0, 250.0, 20.0]],
-            "the preview carries the bearings the commit stores"
+        assert!(
+            app.bolt.commit_job.is_some(),
+            "the second point starts the commit"
         );
-        // One generated hole per bearing on every plate, at the plates' mid-planes; the
-        // polygon's centroid sits on the bearing within the round polygon's own rounding.
-        assert_eq!(draft.holes_mm.len(), 4);
-        for ring in &draft.holes_mm {
-            let centre_x = ring.iter().map(|p| p[0]).sum::<f64>() / ring.len() as f64;
-            assert!(
-                (centre_x - 200.0).abs() < 1e-6 || (centre_x - 350.0).abs() < 1e-6,
-                "on a bearing, got {centre_x}"
-            );
-            let centre_z = ring.iter().map(|p| p[2]).sum::<f64>() / ring.len() as f64;
-            assert!(
-                (centre_z - 5.0).abs() < 1e-9 || (centre_z - 15.0).abs() < 1e-9,
-                "at the plate's mid-plane, got {centre_z}"
-            );
-        }
-        // The panel's Create bolts button starts the same `create-bolt-group` a user types.
-        let labels = frame(&mut app, vec![]);
-        let create = labels
-            .iter()
-            .find(|(text, _)| text == "Create bolts")
-            .map(|(_, pos)| *pos)
-            .unwrap_or_else(|| panic!("the Bolt bench shows Create bolts, got {:?}", labels));
-        frame(&mut app, click(create));
-        assert!(app.bolt.commit_job.is_some(), "the click starts the commit");
         let wait = |app: &mut App| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while app.bolt.commit_job.is_some() && std::time::Instant::now() < deadline {
@@ -8450,19 +8427,13 @@ pub(crate) mod tests {
         app.bolt_click(side);
         app.bolt_click(ray(500.0, 250.0));
         assert!(app.finish_bolt_parts());
-        app.bolt_click(ray(150.0, 250.0));
-        app.bolt_click(ray(400.0, 250.0));
         // A lone 0 is one bolt per row; a zero inside a list is refused.
         app.bolt.spacings = "0 80".into();
-        let create_now = frame(&mut app, vec![])
-            .iter()
-            .find(|(text, _)| text == "Create bolts")
-            .map(|(_, pos)| *pos)
-            .expect("the Bolt bench still shows Create bolts");
-        frame(&mut app, click(create_now));
+        app.bolt_click(ray(150.0, 250.0));
+        app.bolt_click(ray(400.0, 250.0));
         assert!(
             app.bolt.commit_job.is_some(),
-            "the click starts the refused commit"
+            "the second point starts the refused commit"
         );
         wait(&mut app);
         let refused = match &app.bolt.note {
@@ -8563,8 +8534,6 @@ pub(crate) mod tests {
         app.bolt_click(side);
         assert_eq!(app.bolt.parts, vec![a.clone()]);
         assert!(app.finish_bolt_parts(), "1 part finishes cleanly");
-        app.bolt_click(ray(150.0, 120.0));
-        app.bolt_click(ray(400.0, 120.0));
         // A hole group names no fastener: only the hole diameter is given.
         app.bolt.library.clear();
         app.bolt.designation.clear();
@@ -8588,12 +8557,14 @@ pub(crate) mod tests {
                 "{unwanted}"
             );
         }
-        let create_holes = shown
-            .iter()
-            .find(|(text, _)| text == "Create holes")
-            .map(|(_, pos)| *pos)
-            .expect("the Bolt holes mode shows Create holes");
-        frame(&mut app, click(create_holes));
+        assert!(
+            shown.iter().any(|(text, _)| text == "Create holes"),
+            "the Bolt holes mode shows Create holes"
+        );
+        // The second point creates the group with the settings above.
+        app.bolt_click(ray(150.0, 120.0));
+        app.bolt_click(ray(400.0, 120.0));
+        assert!(app.bolt.commit_job.is_some());
         wait(&mut app);
         assert!(matches!(app.bolt.note, Some(Ok(_))), "{:?}", app.bolt.note);
         let groups_after = run(&store, &["bolts"]);
@@ -10065,7 +10036,9 @@ pub(crate) mod tests {
         app.place_grid_line(ray);
         assert_eq!(app.grid_line.points[1], ["1503", "2002"]);
         assert_eq!(app.grid_line.click, None);
-        assert!(app.grid_job.is_none());
+        // The end point is all a drawn line needs: it is saved at once.
+        assert!(app.grid_job.is_some() || app.grid_note.is_some());
+        app.grid_job = None;
         assert_eq!(app.loaded.as_ref().unwrap().snapshot.token(), &token);
         app.grid_line.click = Some(false);
         app.set_bench(super::workbench::Bench::Select);

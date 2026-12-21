@@ -461,7 +461,8 @@ fn record_refusal(failure: &OpFailure) -> CommandError {
 fn record_refusal_message(failure: &OpFailure) -> &'static str {
     match failure.defect {
         OpDefect::CutterNotThrough | OpDefect::CutterTangent | OpDefect::CutterMargin => {
-            "a member hole record's range ends inside the member or touches a wall"
+            "a hole or part cut on a member must pass right through it, clear of its walls; \
+             this one ends inside the member or grazes a wall (blind cuts are not supported yet)"
         }
         OpDefect::BodyNotPrism => {
             "a member hole record no longer fits: the body is not a straight prism for the kernel"
@@ -1244,7 +1245,7 @@ mod tests {
             .authored;
         let error = evaluate_member(&blind, rectangle(width, height)).unwrap_err();
         assert_eq!(error.code, ErrorCode::UnsupportedGeometry);
-        assert!(error.message.contains("range ends inside"));
+        assert!(error.message.contains("ends inside the member"));
     }
 
     #[test]

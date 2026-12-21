@@ -1413,6 +1413,30 @@ pub fn a13_record(
                 id: created_id,
                 class: created_class,
             });
+            // A split member's halves end at the split: the kept one writes its new axis,
+            // end offsets and member holes, which moved back along the axis with its start.
+            if let (AuthoredState::Member(after), Some(before)) =
+                (&kept_state, member_of(c.target_id))
+            {
+                if after.axis_points_mm != before.axis_points_mm {
+                    changes.push(steel_layer::axis(
+                        kept_id.clone(),
+                        after.axis_points_mm.clone(),
+                    ));
+                }
+                if after.section_placement != before.section_placement {
+                    changes.push(steel_layer::section_placement(
+                        kept_id.clone(),
+                        after.section_placement,
+                    ));
+                }
+                if after.hole_records != before.hole_records {
+                    changes.push(steel_layer::member_holes(
+                        kept_id.clone(),
+                        after.hole_records.clone(),
+                    ));
+                }
+            }
             changes.push(steel_layer::cuts(kept_id, kept_cuts));
             changes.push(Change::Create(created_element(&created_state)?));
             changes.push(mesh_change_of(&kept)?);

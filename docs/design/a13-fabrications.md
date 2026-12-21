@@ -192,14 +192,35 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   selected, edited and removed like every other plane record. The fingerprint of `cut-by-line`
   now includes the kept side (`CutByLine/v2`): the same line keeping the other side is a
   different request, not a replay.
-* **Ribbon.** The Detailing group has one button per operation (Fit by line, Fit to part, Cut by
-  line, Cut by part, Cut by plane, Split, Combine, Hole) instead of a mode list in the panel;
+* **Ribbon.** The Detailing group of the Edit tab has one button per operation (Fit by line, Fit to part, Cut by
+  line, Cut by part, Cut by plane, Split, Combine) instead of a mode list in the panel; the
+  single Hole tool sits on the Steel tab beside Bolt holes;
   the command search lists them too.
 * **Picking parts.** The line tools act on several parts. Parts selected before the button
   (a box selection included) are taken and the clicks go straight to the line; otherwise a
   click toggles the part under the pointer, a box adds what it takes (Shift takes out), and a
   middle click, Enter or "Pick the line" goes on to the two points. The picked parts are
   outlined on every Fit, Cut and Hole tool, as on the Bolt bench.
+* **Cut by plane and Split pick their plane.** Both pick their parts as the line tools do.
+  Cut by plane then shows the plane of the part face under the pointer as a shaded square; a
+  click takes it, and the next click removes the side it lies on. The taken plane fills the
+  typed point and normal, which can be edited and applied with Keep side instead. Split takes
+  two points and splits each part at the plane through the line and the sight direction,
+  keeping both halves, the new one under the typed name. A typed default normal no longer
+  decides the plane: `0,0,1` runs along a beam, which the kernel refuses as separate pieces.
+* **A split member ends at the split.** A straight beam or column split by a plane that
+  crosses its axis between its ends gets two axes that meet at the split point, so each half
+  has its own start and end. A square split adds no record: the plane cuts, holes and end
+  offsets go to the half on their side (a plane cut by where it meets the axis, a hole by its
+  axis point), and the half that starts at the split has its holes moved back along the axis.
+  An oblique split keeps the split record on both halves and stretches each solid to the old
+  far end through its end offset, so each body is exactly the old half. A polybeam, a curved
+  or grid-bound member, or a plane that misses the axis keeps the old form: two full-length
+  copies, each cut.
+* **Step hints live in the status bar.** The panels show the picks and the settings; what the
+  tool waits for next is told in the bottom-left corner of the window. A tool acts as soon as
+  its last pick is in: a hole on the clicked part, a weld on its second part, a bolt group on
+  its second point and a drawn grid line on its end point, as the fit, cut and split tools do.
 * **One record per part.** The line is applied to each picked part separately, each as its own
   `plane_cut` record in that part's own frame, so the records lie in one plane but each can be
   edited or removed alone. Each part is one revision and one undo step; a part the plane does

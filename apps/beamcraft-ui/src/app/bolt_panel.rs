@@ -1968,6 +1968,10 @@ impl App {
         self.distance_aim = None;
         self.tool_note = None;
         self.bolt.note = None;
+        // Both points are all a new group needs: it is made at once.
+        if self.bolt.point2.is_some() && self.bolt.edit_target.is_none() {
+            self.start_bolt_commit();
+        }
         Ok(())
     }
 
