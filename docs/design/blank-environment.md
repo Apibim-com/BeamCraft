@@ -18,7 +18,7 @@ saved setting.
   environment next to an empty `blank`; the two were merged on 2026-11-01 so that the base
   environment is usable on its own. Regional environments ship beside it since 2026-11-14:
   `environments/europe/` holds the real EN 10365:2017 IPE, HEA and HEB nominal dimensions
-  (HEA and HEB running to 1000 since the axisrow/BeamCraft#790 extension of 2026-11-24) with the HL, HLZ, HD and
+  (HEA and HEB running to 1000 since the #790 extension of 2026-11-24) with the HL, HLZ, HD and
   HP extra-wide flange series beside them, the
   parallel-flange UPE channel series and, since 2026-11-15, a second profile library with the
   EN 10219-2:2006 cold-formed hollow sections (SHS, RHS and CHS common sizes, validated against
@@ -48,11 +48,11 @@ saved setting.
   BC-ENV-002) and, since 2026-11-16, a fourth profile library with the legacy sloping-flange
   series of the same edition (tables 1, 2, 5, 6 and 7: the MB/WB medium and wide beams, the
   JB/LB junior and light beams, the SC column and HB heavy sections and the MC/JC/LC channels,
-  102 rows) through the `tapered_i` and `tapered_c` families — the slope column the tables print
+  119 rows) through the `tapered_i` and `tapered_c` families — the slope column the tables print
   as the inner-face angle over the flange plane carries as data per row (its tangent over 90
   degrees), T enters as the mean flange thickness the standard's annex A formulas use, and the
-  seventeen printed rows whose toe radius exceeds the annex-A toe thickness stay out as explicit
-  `NOT_FOUND` cases (see `ATTRIBUTION.md`) and, since 2026-11-16, a material library with the
+  seventeen printed rows whose toe radius exceeds the annex-A toe thickness draw through the
+  kernel's spanning toe arc since 2026-12-09 (see `ATTRIBUTION.md`) and, since 2026-11-16, a material library with the
   complete published grade set of IS 2062:2011 (twenty-eight designations: the E250–E410 levels
   in the sub-qualities A, BR, B0 and C, the E450–E650 levels in A and BR), and `environments/china/`
   (2026-11-15) holds the GB/T 706-2016 tapered-flange I-beam and channel series through the
@@ -73,7 +73,7 @@ saved setting.
   carries a profile library too: the W and HP shapes of ASTM A6/A6M-05a under the metric
   designations the standard prints, with the EDI inch designations shipped as alias entries
   (569 entries; see `canada-astm-a6-profiles.md`). `environments/south-america/`
-  (2026-11-23, axisrow/BeamCraft#711) started grades-only and is national: the complete grade set of NCh203.Of2006,
+  (2026-11-23, #711) started grades-only and is national: the complete grade set of NCh203.Of2006,
   the official Chilean structural steel standard, in the standard's own designations — the
   general-construction class ES (A240ES, A270ES, A345ES, M345ES, Y345ES) and the dynamic-load class
   ESP (A250ESP, A345ESP). Its status is public:
@@ -95,27 +95,34 @@ saved setting.
   and `environments/middle-east/` (2026-11-23, the curated mix of the owner decision of that
   day) holds one profile library with the EN 10365:2017 IPE, HEA, HEB, HL, HLZ, HD and HP rows
   of the `europe` pack, IPE sizes 100 to 600 and HEA/HEB sizes 100 to 1000 (one hundred
-  seventy-five rows carried over unchanged, the axisrow/BeamCraft#790 extension of 2026-11-24 included), and a
+  seventy-five rows carried over unchanged, the #790 extension of 2026-11-24 included), and a
   material library with
   the ASTM grades A36, A992 and the complete A572 Grade 42–65 set of the `usa` pack, each
   declared with the edition the regional producer prints (A36/A36M-19, A572/A572M-21,
   A992/A992M-20); the HEM series and the channels stay `NOT_FOUND`, the
   BS, American and Australian series are outside the mix, and the environment
   lists no fastener library (see `ATTRIBUTION.md`). `environments/south-africa/` (2026-11-23,
-  axisrow/BeamCraft#714) holds a profile library with the EN 10365:2017 IPE series (IPE 100 to IPE 600, the
+  #714) holds a profile library with the EN 10365:2017 IPE series (IPE 100 to IPE 600, the
   `europe` pack's IPE rows, declared against the live EN string because EN 10365 superseded
   DIN 1025-5; cross-checked against the
-  [EMSTEEL Heavy Sections catalogue](https://emsteel.com/pdf/2025/05/heavy-section.pdf)) and a
-  material library with the structural grade sets of SANS 50025-2/-3/-4:2009, the national
+  [EMSTEEL Heavy Sections catalogue](https://emsteel.com/pdf/2025/05/heavy-section.pdf)) and,
+  since the 2026-12-11 series decision, a second profile library with the EN 10365:2017
+  universal beam and column rows the South African stockists list as stocked (forty-eight rows,
+  UB 203x133x25 through 533x210x122 and UC 152x152x23 through 305x305x158, verified against
+  Argon Steel, Stewarts & Lloyds and Macsteel Trading; the standard specifies no root radii, so
+  the rows carry the radius reproducing the published area as the `europe` HL rows do; see the
+  pack's design note and `ATTRIBUTION.md`) and a material library
+  with the structural grade sets of SANS 50025-2/-3/-4:2009, the national
   adoptions of the EN 10025 2004 editions (twenty-seven designations: S235 to S450 in the JR,
   J0, J2 and K2 qualities, S275 to S460 in N, NL, M and ML; editions per the
   [SABS catalogue](https://store.sabs.co.za/sans-50025-2-2009-ed-1-00.html), grade sets read from
   public text copies of [EN 10025-2:2004](https://www.corrugatedmetalculvert.com/pdf/BS_EN_10025-2-2004.pdf),
   [EN 10025-3:2004](https://www.corrugatedmetalculvert.com/pdf/BS_EN_10025-3-2004.pdf) and
   [EN 10025-4:2004](https://www.corrugatedmetalculvert.com/pdf/BS_EN_10025-4-2004.pdf), all
-  retrieved 2026-11-23; see `ATTRIBUTION.md`); the BS UB/UC series is an open owner question and
-  the environment lists no fastener library (owner decision of 2026-11-23 in
-  `docs/plan/decisions.md`).
+  retrieved 2026-11-23; see `ATTRIBUTION.md`); a UB or UC designation outside the stocked list
+  is `NOT_FOUND`, the UBP, PFC and IPEAA sections stay out (PFC is a later slice, UBP deferred,
+  IPEAA excluded), and the environment lists no fastener library (owner decisions of
+  2026-11-23 and 2026-12-11 in `docs/plan/decisions.md`).
 * `create-project --environment ID` looks the environment up (built-in, then the user's), reads
   and admits it, then copies it into the project folder (`environment/`) and publishes the two
   default materials. The project therefore carries its environment: closing and reopening it, or

@@ -8,6 +8,7 @@
 //! must enter through [`Drawing::admit`] before it can authorize any of them.
 
 pub mod drafting;
+pub mod font;
 pub mod pdf;
 pub mod print;
 pub mod projection;
@@ -19,6 +20,7 @@ pub use drafting::{
     DraftingGeometry, DraftingSpec, HatchPattern, LayerSpec, LineType, MAX_DRAFTING_ENTITIES,
     MAX_LAYERS, PaperSymbol,
 };
+pub use font::DrawingFont;
 
 use crate::query::feature::{BodyKind, FeatureId, FeatureKind};
 use beamcraft_geom::tolerance::COORDINATE_CAP_MM;
@@ -36,6 +38,9 @@ pub const MAX_VIEWS: usize = 16;
 pub const MAX_SECTIONS: usize = 16;
 /// Largest number of detail views in one document.
 pub const MAX_DETAILS: usize = 16;
+/// Largest number of additional assembly-subject elements beyond the primary member in one
+/// document. Every view of the document draws all of them beside the primary member.
+pub const MAX_SUBJECTS: usize = 16;
 /// Largest prim count of the closed one-page drawing intent, equal to the layer reader's page
 /// ceiling: three fixed prims, one optional scope per non-empty collection (sheet, placed
 /// views, sections, details, drawn objects), and every placed view, section, detail and drawn
@@ -207,6 +212,13 @@ pub struct DrawingSpec {
     pub source: SourceModelPin,
     /// The sole selected straight member; copies have different identities and never relink.
     pub member: ElementId,
+    /// Additional elements of the assembly subject, drawn by every view of the document
+    /// beside the primary member (fork issue 825: frame, canopy and joint sheets). A joint
+    /// is an ad-hoc selection of members, so the subject is the explicit element set, never
+    /// an assembly reference. Admission grants no claim that these elements exist or are
+    /// members: an absent or non-member subject resolves to the explicit unresolved state,
+    /// named with its element.
+    pub subjects: Vec<ElementId>,
     /// The sole view.
     pub view: ViewSpec,
     /// Additional placed views of the same pinned source, each with its own basis, scale and
@@ -284,11 +296,11 @@ fn validate_title(title: &Option<String>) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Validates the sheet's authored title block. Both fields draw through the stroke
-/// glyphs on the sheet's title block, so a character they cannot draw refuses here: an
-/// admitted Cyrillic author or project name would otherwise blank its own marks in the
-/// drawn title block (visual audit finding 11, review round 2). The bounded label rule
-/// itself stays `SheetSpec::admit`'s.
+/// Validates the sheet's authored title block. Both fields draw as filled glyph paths from
+/// the bundled font, so a character outside the admitted set refuses here: an admitted
+/// character without glyphs would otherwise blank its own marks in the drawn title block
+/// (visual audit finding 11, review round 2). The bounded label rule itself stays
+/// `SheetSpec::admit`'s.
 fn validate_title_block(sheet: &SheetSpec) -> Result<(), CommandError> {
     for (field, text) in [
         ("sheet_project", &sheet.title.project),
@@ -298,15 +310,15 @@ fn validate_title_block(sheet: &SheetSpec) -> Result<(), CommandError> {
             return Err(invalid(
                 field,
                 "title block draws with the drawing's own stroke glyphs; a character \
-                 outside the supported set cannot be drawn faithfully (use ASCII \
-                 capitals, digits and , ; / ( ) + = # & _ % - : .)",
+                 outside the supported set cannot be drawn faithfully (use ASCII and \
+                 Russian capitals, №, digits and , ; / ( ) + = # & _ % - : .)",
             ));
         }
     }
     Ok(())
 }
 
-/// The glyph half of one authored text field: a character the stroke glyphs cannot draw
+/// The glyph half of one authored text field: a character the admitted set cannot draw
 /// advances a blank gap in the drawn output and the text silently lies about its content
 /// (visual audit finding 11).
 fn refuse_undrawable(field: &'static str, text: &str) -> Result<(), CommandError> {
@@ -314,8 +326,8 @@ fn refuse_undrawable(field: &'static str, text: &str) -> Result<(), CommandError
         return Err(invalid(
             field,
             "text draws with the drawing's own stroke glyphs; a character outside the \
-             supported set cannot be drawn faithfully (use ASCII capitals, digits \
-             and , ; / ( ) + = # & _ % - : .)",
+             supported set cannot be drawn faithfully (use ASCII and Russian capitals, \
+             №, digits and , ; / ( ) + = # & _ % - : .)",
         ));
     }
     Ok(())
@@ -418,6 +430,38 @@ fn validate_detail(detail: &DetailSpec) -> Result<(), CommandError> {
     validate_paper_settings(detail.scale_denominator, detail.paper_origin_mm)
 }
 
+/// Validates the assembly subject: bounded count, pairwise distinct elements, and distinct
+/// from the primary member. Subjects are model element identities and do not join the
+/// document or paper identity space, exactly as the primary member does not.
+fn validate_subjects(member: &ElementId, subjects: &[ElementId]) -> Result<(), CommandError> {
+    if subjects.len() > MAX_SUBJECTS {
+        return Err(CommandError::new(
+            ErrorCode::LimitExceeded,
+            "subjects",
+            "too many assembly subjects in one document",
+        ));
+    }
+    if subjects.iter().any(|subject| subject == member) {
+        return Err(invalid(
+            "subjects",
+            "an assembly subject must be distinct from the primary member",
+        ));
+    }
+    for (index, subject) in subjects.iter().enumerate() {
+        if subjects
+            .iter()
+            .skip(index + 1)
+            .any(|other| other == subject)
+        {
+            return Err(invalid(
+                "subjects",
+                "assembly subjects must be pairwise distinct",
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Drawing {
     /// Admits one bounded document and its qualified semantic references without any geometry work.
     /// Duplicate drawing/view/dimension UUIDs, invalid labels, foreign/non-vertex references,
@@ -498,6 +542,7 @@ impl Drawing {
                 "dimension endpoints must be distinct semantic references",
             ));
         }
+        validate_subjects(&spec.member, &spec.subjects)?;
         if let Some(sheet) = &spec.sheet {
             sheet.admit()?;
         }
@@ -711,6 +756,12 @@ impl Drawing {
     /// Borrows the placed views beyond the primary view, in caller order.
     pub fn views(&self) -> &[ViewSpec] {
         &self.0.views
+    }
+
+    /// Borrows the additional assembly-subject elements every view draws beside the primary
+    /// member, in caller order.
+    pub fn subjects(&self) -> &[ElementId] {
+        &self.0.subjects
     }
 
     /// Borrows the section views, in caller order.

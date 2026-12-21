@@ -2102,6 +2102,8 @@ impl App {
                 } else {
                     self.bolt_click(ray);
                 }
+            } else if self.bench == workbench::Bench::Pass {
+                self.pass_click(ray);
             } else if matches!(
                 self.bench,
                 workbench::Bench::Select

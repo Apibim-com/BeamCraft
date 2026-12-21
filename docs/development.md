@@ -11,30 +11,36 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p beamcraft-cli -- --version
 ```
 
-### The full gate
+### The recorded gate
 
-The recorded gate supersedes the literal-Cargo rule.
+The [recorded gate policy](plan/test-gate.md) supersedes the literal-Cargo rule from #346.
 Commit the source, fetch the integration base, and run:
 
 ```sh
-cargo run --locked -p beamcraft-test-gate -- check --scope full
+cargo run --locked -p beamcraft-test-gate -- check
 # Independent CLI-only changes, with unchanged UI-consumed commands/options/JSON:
 cargo run --locked -p beamcraft-test-gate -- check --scope cli --ui-independent-reason "..."
 ```
 
 The runner performs non-mutating format validation, Clippy, an unfiltered nextest 0.9.149 run,
-mandatory doctests and documentation with `RUSTDOCFLAGS="-D warnings"`. CLI-only checks select
-all CLI targets without compiling the UI. Shared crates, UI, dependency manifests/lockfiles,
-build settings and shared contracts require `full`; uncertain changes use `full` as well.
+mandatory doctests and documentation with `RUSTDOCFLAGS="-D warnings"`. Automatic selection
+uses the whole diff: CLI tests/help omit UI; independent UI changes test only UI, with the
+matching CLI and worker binaries. Other CLI implementations require an independence reason
+to narrow. Shared, mixed or uncertain changes run the workspace. Force it with `--scope full`.
 
 The source must be committed and unchanged throughout verification. One native file lock
 serializes heavy local gates across worktrees; do not launch other manual heavy builds beside
-a gate. Logs and the versioned report are retained under ignored build output, with original
-exit statuses and fresh inventory/JUnit evidence. Ordinary-test failures do not suppress
-doctests when preparation succeeded. A later success never erases an earlier failure.
+a gate. Queuing is optional. Use `check --wait` for one run or opt a clone's AO workers in
+with `beamcraft.gateQueue=true`; see "Gate queue" in the runner guide for setup and handoff.
+Logs and the versioned report are retained under ignored build
+output, with original exit statuses and fresh inventory/JUnit evidence. Ordinary-test failures
+do not suppress doctests when preparation succeeded. A later success never erases an earlier
+failure.
 
 Execution budgets are 120 s per test, 180 s per CI partition, 300 s per local CLI run, 600 s per
-local workspace run and 120 s for the doctest command. Nextest timing excludes compilation,
+local workspace run and 120 s for the doctest command. The one exception is versioned in
+`.config/nextest.toml`: the load-sensitive R01 bounding test in `apps/beamcraft-cli` gets 240 s
+(see [the gate policy](plan/test-gate.md)). Nextest timing excludes compilation,
 downloads, archive extraction and runner wait. Doctests include compilation of examples after
 dependency preparation. Timeouts fail and terminate descendants; no automatic retries or
 budget increases. See [the runner guide](../tools/test-gate/README.md) for installation,
@@ -46,10 +52,12 @@ Publish the successful report explicitly:
 cargo run --locked -p beamcraft-test-gate -- publish --report target/test-gate/RUN/report.json --pr NUMBER
 ```
 
-CI validates the current head/base/tree and checks the whole workspace on the two other OSes.
-A CLI-only receipt explicitly means UI was omitted locally. Missing/stale reports fail the
-aggregate `CI verdict`. Integration reuses a PR result only for the identical source tree;
-upstream sync binds its full native gate to the merge tree. Release packaging is unchanged.
+CI validates the current head/base/tree and runs the quality lanes on the two other OSes;
+the platform track runs the same selection on integration pushes and the whole workspace
+nightly and on dispatch. Missing/stale reports fail the
+aggregate `CI verdict`. Integration reuses a PR result only for the identical source tree; a
+sync merge binds its full native gate to the merge tree and lands as a direct push to `master`
+(`AGENTS.md` §7). Release packaging is unchanged.
 
 ### Iteration runs
 
@@ -65,13 +73,17 @@ cargo nextest run --profile fast
 cargo nextest run -p beamcraft-cli -E 'test(/^numbering::/)'
 ```
 
-Use `--no-fail-fast` for whole-workspace iteration sweeps. Use the recorded runner for the
-final result, including doctests and source identity.
+Use `--no-fail-fast` for whole-workspace iteration sweeps. A sweep is not the full suite:
+nextest does not run doctests, so pair `cargo nextest run --workspace --no-fail-fast` with
+`cargo test --workspace --doc`, and read the verdict from redirected output rather than a
+pipe — `tail` and `head` hide the exit code. Use the recorded runner for the final result,
+including doctests and source identity.
 
 The `fast`
 profile (`.config/nextest.toml`) skips the IO-heavy integration suites that keep the inner
 loop's remaining serial mass near ~800 s — about 80 s of wall clock warm on the reference
-Apple M5 (re-measured 2026-11-01 with interleaved A/B runs): in `beamcraft-cli`
+Apple M5 (re-measured 2026-11-01 with interleaved A/B runs,
+[issue #285](https://github.com/axisrow/BeamCraft/issues/285)): in `beamcraft-cli`
 `export_ifc`, `numbering_approval`, `numbering`, `libraries`, `environments` and `pick`; in
 `beamcraft-host` `recovery`, `revision` and `compaction`. `environments` stays out for its
 30-64 s tail even at a ~38 s median. The kernel's `g09_budget_fuzz` and `g05_profile_extrusion`
@@ -127,8 +139,8 @@ real screenshot, an interactive element by a real click, a CLI change by the com
 stderr and exit code, business logic by a behavioural test of the new effect. Tests cover
 behaviour and refusals, not a getter beside its setter; invalid input produces an error, never
 a panic, and the tests assert that. Fixtures stay deterministic: seed the RNG before creating
-the workspace, keep temporary names unique per process (the fixture-name collision fix);
-never wait with sleeps — wait on the condition.
+the workspace, keep temporary names unique per process (the fixture-name collision fix,
+PR #157), and never wait with sleeps — wait on the condition.
 
 ## Faster test execution
 
@@ -139,7 +151,7 @@ at level 3 because every CLI/store command re-parses the whole revision layer st
 per-element cost of that parse (SDF path validation and friends) dominated the write-path
 profile — ~16 ms per stored element per command at level 1 against ~3.7 ms at level 3, which
 took the full unfiltered workspace run from ~200 s to ~115–130 s warm on the reference Apple
-M5 (measured 2026-11-01). Other workspace
+M5 ([#285](https://github.com/axisrow/BeamCraft/issues/285), 2026-11-01). Other workspace
 packages, GUI dependencies and host
 build tools keep Cargo's default optimization settings. Debug assertions and overflow
 checks remain enabled, and the test cases, fuzz seeds, iteration counts and independent oracles
@@ -249,11 +261,15 @@ Apple M5 run described above.
 ## Everything CI checks
 
 CI (`.github/workflows/ci.yml`) runs on pull requests, pushes to `master` and manual dispatches.
-A fresh local report chooses the two other operating systems; both test the whole workspace.
+A fresh local report chooses the two other operating systems for the quality lanes; the separate
+platform track (`ci-platform.yml`) runs the whole workspace on all three operating systems on
+every integration push, nightly and manual dispatch.
 The first selected quality lane runs format/docs checks, with WASM, licences, fixtures and
 boundaries retained. New commits/base snapshots need a new local report. The commands below
-show the component checks; use the recorded runner for an eligible final result. To run the
-same checks locally:
+show the component checks; use the recorded runner for an eligible final result. nextest runs
+no doctests: the `cargo nextest run --workspace` line is a full suite only together with the
+`cargo test --workspace --doc` line after it, which the recorded gate runs as one unit. To run
+the same checks locally:
 
 ```sh
 cargo fmt --all -- --check
@@ -286,8 +302,8 @@ deviations are in [K1 acceptance evidence](design/k1-contract-acceptance.md).
 
 ## CI wall time and Windows runner queues
 
-Recent successful `ci.yml` runs
-give the following wall times. The sample is every successful run created between
+Recent successful runs in the [axisrow/BeamCraft fork](https://github.com/axisrow/BeamCraft/actions/workflows/ci.yml)
+give the following wall times. The sample is every successful `ci.yml` run created between
 2026-10-30T00:00Z and 2026-11-01T00:00Z, measured from `run_started_at` to `updated_at`
 (sample taken 2026-10-31):
 
@@ -296,15 +312,18 @@ give the following wall times. The sample is every successful run created betwee
 | Full `master` CI (push): Linux, macOS, Windows and cold release builds | 16 | 6 min 24 s | 5 min 15 s–9 min 33 s |
 | Pull request CI: Linux and macOS, without Windows or cold release builds | 59 of 62 | 5 min 30 s | 1 min 45 s–51 min 33 s |
 
-Cancelled and failed runs are excluded. Three further successful PR runs
+Cancelled and failed runs are excluded. Three further successful PR runs (#604, #679, #680)
 finished in 9–63 s — too short to include any real check — and are excluded from the PR row.
-The slow tail is runner queueing, not work: on the evening of 2026-10-30, two runs (37 min
-and 52 min) waited out a starved hosted-runner queue. These are observed timings,
-not a guarantee for cold caches or busy runner queues. Budget about 10 minutes
+The slow tail is runner queueing, not work: on the evening of 2026-10-30, runs #636 (37 min)
+and #639 (52 min) waited out a starved hosted-runner queue. These are observed fork timings,
+not an upstream measurement or a guarantee for cold caches or busy runner queues. For examples,
+see successful full runs [#661](https://github.com/axisrow/BeamCraft/actions/runs/41159116676)
+and [#658](https://github.com/axisrow/BeamCraft/actions/runs/41158212875), and PR run
+[#678](https://github.com/axisrow/BeamCraft/actions/runs/41169951787). Budget about 10 minutes
 for a full run, plus any additional runner wait. The earlier 14–17 minute measurement from
 2026-10-22 is historical. A green PR does not establish that the Windows checks pass.
 
-Under the recorded gate policy a run covers the two operating systems
+Under the [recorded gate policy](plan/test-gate.md) a run covers the two operating systems
 other than the locally verified one, so a run's wall time also depends on that pair and on
 queue conditions. These are observations, not execution-budget thresholds: the recorded gate
 enforces runner-only test budgets separately from compilation and queue wait.
@@ -360,7 +379,9 @@ packages and attaches them to a GitHub release:
 | macOS | `aarch64-apple-darwin` | `BeamCraft.app` in a `tar.gz`, ad-hoc signed; Gatekeeper warns on a fresh download |
 
 Every package holds `beamcraft`, `beamcraft-ui`, `beamcraft-usd-worker`, the Inter font
-with its OFL-1.1 licence (in the .app under `Contents/Resources/`) and the project documents.
+with its OFL-1.1 licence (in the .app under `Contents/Resources/`), the shipped libraries
+of `assets/libraries/`, the environments of `environments/` (which carry the
+DIN fastener set and the EN 10025 material grades) and the project documents.
 The Linux desktop installer requires the UI and model worker. It installs the CLI when the
 extracted directory includes it.
 Build the package executables and package them:
@@ -419,6 +440,11 @@ These steps are for maintainers of a fork or mirror, not for a contributor sendi
    stops the run for manual resolution — the mirror never auto-merges. The same workflow runs
    automatically when a PR merges into fork `master` and on `workflow_dispatch` with a PR
    number. Direct pushes to fork `master` bypass the PR trigger: mirror those by hand.
+3. Gate a branch before it becomes an upstream PR: `bash tools/upstream-pr-gate.sh <head-branch>`
+   fails when the branch is based on a stale `upstream/master` (it prints how many upstream commits
+   are missed) or when its diff deletes files that exist in `upstream/master` — rerun with
+   `--allow-delete <path> ...` listing every path meant to be deleted. On success it prints a short
+   diff summary. The script is read-only: it checks and never pushes, merges or rewrites anything.
 
 Mirrors (forks) of this repository keep their own `master` aligned with this one. This
 repository ships only [`tools/sync.schema.example`](tools/sync.schema.example) — the schema

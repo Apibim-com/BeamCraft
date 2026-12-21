@@ -4,14 +4,16 @@
 //! D08: PDF output of one exact published drawing version.
 //!
 //! The single-page PDF 1.4 document contains only path-painting operators over the same
-//! contributor-original stroke geometry as the SVG export: no font is embedded, referenced
-//! or substituted, so every glyph and symbol remains BeamCraft's own vector drawing
-//! (`AGENTS.md` §1). Bytes depend only on the verified published inputs — no clock, host or
-//! random object identity — and the caller's model and document are never touched.
+//! vector geometry as the SVG export: strokes for geometry and filled glyph polygons for
+//! text. No font is embedded, referenced or substituted, so every glyph and symbol remains
+//! resolved vector drawing (`AGENTS.md` §1). Bytes depend only on the verified published
+//! inputs — no clock, host or random object identity — and the caller's model and document
+//! are never touched.
 
 use super::Drawing;
+use super::font::DrawingFont;
 use super::projection::{ALGORITHM, Projection};
-use super::svg::{MARGIN_MM, MAX_EXPORT_BYTES, bounds, drafting_layers, stroke_groups};
+use super::svg::{MARGIN_MM, TextFills, bounds, drafting_layers, stroke_groups};
 use beamcraft_model::command::CommandError;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::DocumentVersionId;
@@ -31,6 +33,14 @@ pub(super) struct PagePath {
     pub strokes: Vec<[[f64; 2]; 2]>,
     /// The dash pattern in millimetres; unbroken when `None`.
     pub dash_mm: Option<&'static [f64]>,
+}
+
+/// One filled run of a page: closed glyph contours painted with the fill operator, the
+/// PDF face of the sheet text. Never a font: the contours are the pinned font's outlines
+/// resolved into plain polygons.
+pub(super) struct PageFill {
+    /// Paper-millimetre closed contours of one text run.
+    pub contours: TextFills,
 }
 
 /// Escapes one PDF literal string: backslash and parentheses get backslash escapes and
@@ -61,8 +71,9 @@ fn pt(value: f64) -> String {
 /// mapped onto the page's lower-left corner; each path sets and clears its own dash pattern.
 /// A stroke whose start continues the previous stroke's end joins it into one polyline, so
 /// a dash pattern runs along a tessellated circle or arc instead of restarting at every
-/// chord and painting the circle solid (#490 finding 1).
-fn content_stream(paths: &[PagePath], origin_mm: [f64; 2]) -> String {
+/// chord and painting the circle solid (#490 finding 1). The fills paint last, every
+/// contour closed (`h`) and filled (`f`, the nonzero winding the glyph outlines carry).
+fn content_stream(paths: &[PagePath], fills: &[PageFill], origin_mm: [f64; 2]) -> String {
     let mut path = String::new();
     for group in paths {
         if let Some(dash) = group.dash_mm {
@@ -96,21 +107,49 @@ fn content_stream(paths: &[PagePath], origin_mm: [f64; 2]) -> String {
             path.push_str("[] 0 d\n");
         }
     }
-    format!("{:.4} w 1 J 1 j 0 0 0 RG\n{path}", STROKE_MM * MM_TO_PT)
+    for fill in fills {
+        path.push_str("0 0 0 rg\n");
+        // Every contour of a run joins one path before the single paint: the nonzero
+        // winding rule then pairs each counter with its outer ring, so holes stay holes.
+        for contour in &fill.contours {
+            for (index, [x, y]) in contour.iter().enumerate() {
+                let point = (pt(x - origin_mm[0]), pt(y - origin_mm[1]));
+                if index == 0 {
+                    path.push_str(&format!("{} {} m\n", point.0, point.1));
+                } else {
+                    path.push_str(&format!("{} {} l\n", point.0, point.1));
+                }
+            }
+            path.push_str("h\n");
+        }
+        path.push_str("f\n");
+    }
+    format!(
+        "{:.4} w 1 J 1 j 0 0 0 RG 0 0 0 rg\n{path}",
+        STROKE_MM * MM_TO_PT
+    )
 }
+
+/// Largest exported PDF, per file, on every PDF surface (the sheet page and the loose
+/// drawing export). The drawing font setting raised only the SVG limit (upstream issue
+/// 954), so this cap keeps its own constant at the 256 KiB the fill-path pricing chose:
+/// bumping the SVG cap cannot move the PDF cap again.
+pub const MAX_PDF_BYTES: usize = 262_144;
 
 /// Writes one deterministic single-page PDF whose page box is `width_mm` by `height_mm`
 /// and whose painted paths are mapped from paper millimetres through `origin_mm`. The
-/// document carries no `/ID`, clock or random field; the byte cap matches the SVG export.
+/// document carries no `/ID`, clock or random field; the byte cap is this surface's own
+/// [`MAX_PDF_BYTES`], independent of the SVG export's.
 pub(super) fn write_page(
     width_mm: f64,
     height_mm: f64,
     paths: &[PagePath],
+    fills: &[PageFill],
     origin_mm: [f64; 2],
     title: &str,
     keywords: &str,
 ) -> Result<Vec<u8>, CommandError> {
-    let content = content_stream(paths, origin_mm);
+    let content = content_stream(paths, fills, origin_mm);
     let objects = [
         String::from("<< /Type /Catalog /Pages 2 0 R >>"),
         String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
@@ -145,7 +184,7 @@ pub(super) fn write_page(
     pdf.push_str(&format!(
         "trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n{start_xref}\n%%EOF\n"
     ));
-    if pdf.len() > MAX_EXPORT_BYTES {
+    if pdf.len() > MAX_PDF_BYTES {
         return Err(CommandError::new(
             ErrorCode::LimitExceeded,
             "drawing_pdf",
@@ -155,26 +194,46 @@ pub(super) fn write_page(
     Ok(pdf.into_bytes())
 }
 
-/// Renders the exact resolved published geometry as a deterministic stroke-only PDF bound
-/// to `version`, on a tight page with the SVG export's margin, with every drawn object on
-/// a visible layer. Unresolved geometry, unbounded coordinates and an over-cap result
-/// refuse.
+/// Renders the exact resolved published geometry as a deterministic vector PDF bound to
+/// `version`, on a tight page with the SVG export's margin, with every drawn object on a
+/// visible layer. Text draws as filled glyph paths from `font`. Unresolved geometry,
+/// unbounded coordinates and an over-cap result refuse.
 pub fn export(
     drawing: &Drawing,
     version: DocumentVersionId,
     projection: &Projection,
+    font: DrawingFont,
 ) -> Result<Vec<u8>, CommandError> {
     // A stored revision with a now-undrawable name or title exports as blanks; refuse the
     // drawn surface honestly instead (visual audit finding 11).
     drawing.ensure_drawable_text()?;
-    let (groups, _) = stroke_groups(projection)?;
-    let drafting = drafting_layers(drawing)?;
-    let [min_x, min_y, max_x, max_y] = bounds(
+    let (groups, label_fills, _) = stroke_groups(projection, font)?;
+    let drafting = drafting_layers(drawing, font)?;
+    let mut page_fills: Vec<TextFills> = vec![label_fills];
+    page_fills.extend(drafting.iter().map(|layer| layer.fills.clone()));
+    let fills: Vec<PageFill> = page_fills
+        .iter()
+        .filter(|run| !run.is_empty())
+        .map(|run| PageFill {
+            contours: run.clone(),
+        })
+        .collect();
+    let [mut min_x, mut min_y, mut max_x, mut max_y] = bounds(
         groups
             .iter()
             .flatten()
             .chain(drafting.iter().flat_map(|layer| layer.strokes.iter())),
     );
+    for run in &page_fills {
+        for contour in run {
+            for [x, y] in contour {
+                min_x = min_x.min(*x);
+                min_y = min_y.min(*y);
+                max_x = max_x.max(*x);
+                max_y = max_y.max(*y);
+            }
+        }
+    }
     let origin = [min_x - MARGIN_MM, min_y - MARGIN_MM];
     let width = max_x - min_x + 2.0 * MARGIN_MM;
     let height = max_y - min_y + 2.0 * MARGIN_MM;
@@ -201,7 +260,7 @@ pub fn export(
         strokes: layer.strokes.clone(),
         dash_mm: super::svg::dash_array(layer.line_type),
     }));
-    write_page(width, height, &paths, origin, &spec.name, &keywords)
+    write_page(width, height, &paths, &fills, origin, &spec.name, &keywords)
 }
 
 #[cfg(test)]
@@ -254,6 +313,7 @@ mod tests {
                 generation: 42,
             },
             member: ElementId::parse(MEMBER).unwrap(),
+            subjects: Vec::new(),
             view: ViewSpec {
                 id: DrawingViewId::parse(B).unwrap(),
                 plane: Plane::Front,
@@ -278,6 +338,16 @@ mod tests {
         .unwrap()
     }
 
+    // These tests pin the default drawing font's bytes; a choice test lives in the font
+    // module, where the choice is made.
+    fn export(
+        drawing: &Drawing,
+        version: DocumentVersionId,
+        projection: &Projection,
+    ) -> Result<Vec<u8>, CommandError> {
+        super::export(drawing, version, projection, DrawingFont::Liberation)
+    }
+
     fn projection(label: &str) -> Projection {
         Projection {
             body: BodyProjection::Resolved(vec![ProjectedEdge {
@@ -294,13 +364,21 @@ mod tests {
     }
 
     #[test]
+    fn the_pdf_cap_stays_at_its_own_256_kib() {
+        // The drawing font setting raised the SVG limit to 50 MiB (upstream issue 954),
+        // and the decided record enforces the SVG file limit separately from the PDF one:
+        // bumping the SVG cap must never move this PDF cap again.
+        assert_eq!(MAX_PDF_BYTES, 262_144);
+    }
+
+    #[test]
     fn bytes_are_deterministic_structured_and_font_free() {
         let drawing = drawing("Member projection");
         let version = DocumentVersionId::parse(C).unwrap();
         let first = export(&drawing, version, &projection("1000")).unwrap();
         let second = export(&drawing, version, &projection("1000")).unwrap();
         assert_eq!(first, second);
-        assert!(first.len() <= MAX_EXPORT_BYTES);
+        assert!(first.len() <= MAX_PDF_BYTES);
         let text = std::str::from_utf8(&first).unwrap();
         assert!(text.starts_with("%PDF-1.4\n"));
         assert!(text.ends_with("%%EOF\n"));
@@ -308,11 +386,28 @@ mod tests {
         // The tight page carries the label glyphs, so metadata text stays out of the page:
         // the model-mm label is drawn as strokes, never written as font text.
         assert!(!text.contains("label_mm"));
-        // The fixture strokes span 20.7 x 25 mm with the shared margin, in points; the
-        // centred digit 1's flag reaches left of the old right-column-only glyph.
-        assert!(text.contains("/MediaBox [0 0 58.6772 73.7008]"), "{text}");
+        // The tight page covers the strokes plus the label's glyph fills and the shared
+        // margin, in points; the exact extent follows the pinned font's own metrics.
+        let media = text.split("/MediaBox [0 0 ").nth(1).unwrap_or_default();
+        let media = media.split(']').next().unwrap_or_default();
+        let dims: Vec<f64> = media
+            .split_whitespace()
+            .filter_map(|value| value.parse::<f64>().ok())
+            .collect();
+        assert_eq!(dims.len(), 2, "{text}");
+        assert!(
+            dims[0] > (20.0 * MM_TO_PT) && dims[0] < (40.0 * MM_TO_PT),
+            "{dims:?}"
+        );
+        assert!(
+            dims[1] > (25.0 * MM_TO_PT) && dims[1] < (45.0 * MM_TO_PT),
+            "{dims:?}"
+        );
         assert!(text.contains("0.7087 w"));
-        // No font anywhere: the glyphs are the shared original stroke geometry.
+        // The label paints as fill operators over closed contours; no font anywhere.
+        assert!(text.contains("0 0 0 rg\n"), "{text}");
+        assert!(text.contains("h\n"), "{text}");
+        assert!(text.contains("\nf\n"), "{text}");
         assert!(!text.contains("/Font"));
         // The cross-reference table points at every object header exactly.
         let start = text
@@ -336,6 +431,24 @@ mod tests {
             export(&drawing, version, &projection("995")).unwrap(),
             first
         );
+    }
+
+    #[test]
+    fn a_glyph_counter_stays_a_hole_in_the_pdf_fill() {
+        // Every contour of a text run joins one path before the single fill operator: the
+        // nonzero winding rule then pairs each counter with its outer ring instead of
+        // painting every letter or digit with a hole solid.
+        let drawing = drawing("Member projection");
+        let version = DocumentVersionId::parse(C).unwrap();
+        let bytes = export(&drawing, version, &projection("800")).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let fill_start = text.find("0 0 0 rg\n").unwrap_or(text.len());
+        let fills = &text[fill_start..];
+        // One text run paints once.
+        assert_eq!(fills.matches("\nf\n").count(), 1, "{fills}");
+        // `0` carries an outer ring and a counter, `8` adds a second counter: the run
+        // holds at least five subpaths before that one fill.
+        assert!(fills.matches(" m\n").count() >= 5, "{fills}");
     }
 
     #[test]

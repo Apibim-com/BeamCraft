@@ -1,7 +1,7 @@
 # USA profile pack: W and HP shapes of ASTM A6/A6M-05a
 
-Date: 2026-11-23. Status: experimental slice; the first slice of the USA profiles (issue
-axisrow/BeamCraft#708). It closes the issue's profiles-geometry blocker and answers its inch-to-millimetre
+Date: 2026-11-23. Status: experimental slice; the first slice of the USA profiles (fork issue
+#708). It closes the issue's profiles-geometry blocker and answers its inch-to-millimetre
 question (question 6). Owner decisions of 2026-11-23 in [decisions](../plan/decisions.md).
 
 ## Problem

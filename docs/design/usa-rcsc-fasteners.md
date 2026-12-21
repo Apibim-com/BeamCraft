@@ -1,14 +1,14 @@
 # USA fastener pack: A325 and A490 structural bolts of the RCSC 2025
 
-Date: 2026-11-24. Status: experimental slice; the fastener slice of the USA pack (issue
-axisrow/BeamCraft#708). The profiles landed in axisrow/BeamCraft#784, the grades in axisrow/BeamCraft#648; this slice ships the bolts.
+Date: 2026-11-24. Status: experimental slice; the fastener slice of the USA pack (fork issue
+#708). The profiles landed in #784, the grades in #648; this slice ships the bolts.
 
 ## Problem
 
 The `usa` environment shipped material grades and W/HP profiles. Its fastener pack waited on a
 dimension source: the product dimensions of heavy hex structural bolts live in paywalled
 standards (ASME B18.2.6 bolts, B18.2.2 nuts, ASTM F436 washers), and the RCSC hole rows sat
-under the same licence question as AISC. The research admitted the specification on
+under the same licence question as AISC. The fork's research admitted the specification on
 boltcouncil.org (2026-11-23): the June 5, 2025 edition of the *Specification for Structural
 Joints Using High-Strength Bolts* is a free public download, and it prints both halves the
 pack needs — the component dimensions in Commentary Table C-2.1 and the hole dimensions in
@@ -52,7 +52,10 @@ d+5/16, short slotted = (d+1/8) × (d+3/8), long slotted = (d+1/8) × 2.5d) repr
 bandings of the enumerated rows exactly; the text layer's surviving integer parts agree with
 the render on every cell it does not garble; and the C-2.1 columns match the dimension series
 their footnoted ASME standards are known by (head across flats 7/8 to 2-3/8, head heights
-5/16 to 15/16, nut heights 31/64 to 1-15/32), value for value.
+5/16 to 15/16, nut heights 31/64 to 1-15/32), value for value. One C-2.1 cell misprints:
+the H1 of the 1-1/2 row prints `1 5/16`, and the pack ships the 15/16 the head-height
+series, the five-eighths-of-diameter pattern and ASME B18.2.6 carry (the Canada fastener
+slice's note names the same cell again).
 
 **The 2025 Table 3.1 differs from the 2020 one**, which matters for anyone comparing packs:
 the standard hole is d+1/16 only up to 7/8 in and d+1/8 from 1 in up; oversized holes grew to
@@ -88,11 +91,11 @@ C-2.1 covers.
   default the other packs declare.
 - **Not carried.** The C-2.1 thread length and transition-thread columns have no field in the
   fastener definition, like the detailing dimensions the profile pack left out. The metric
-  A325M series is out of this slice (the pack decision excludes it), so `A325M-16` and the
+  A325M series is out of this slice (the fork admission excludes it), so `A325M-16` and the
   bare metric names stay `NOT_FOUND`, as do the washer designations.
 - **Resolution.** The library rides the `usa` environment (`bim:environment:fastener-libraries`),
   so a project created with the environment resolves `A325-3/4` through its own copy; since
-  axisrow/BeamCraft#787 every creation reply names the answering layer and library.
+  #787 every creation reply names the answering layer and library.
 
 ## Verification
 

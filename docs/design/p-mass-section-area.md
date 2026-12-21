@@ -159,8 +159,8 @@ material `update-element`). There is no dedicated "recompute quantities" command
 - A rectangle's `kernel_mm2`-style D3 warning is not added (the rectangle keeps its refusing P02.2
   0.1 % check).
 - The IFC contract ([e01-ifc-export-v0.1](../contracts/e01-ifc-export-v0.1.md)) publishes the
-  gross quantities only for an element without operations (IFCX-QTY-004, amended on
-  2026-11-19); a cut or holed element publishes its net figures alone.
+  gross quantities only for an element without operations (IFCX-QTY-004, amended in the fork
+  PR of 2026-11-19); a cut or holed element publishes its net figures alone.
 
 ## Bill of materials: proposal pending the owner
 
@@ -178,7 +178,7 @@ compares a declared value like-for-like against its convention's reference:
 | `exact_filleted` (default) | the exact closed-form area of the admitted geometry, fillet terms included |
 | `nominal_sharp` | the sharp constant-flange nominal `h*s + 2*t*(b-s)` (tapered-flange families only; refused elsewhere) |
 
-The trigger is EN 10365's UPN channel series (europe pack, axisrow/BeamCraft#639): the standard is a nominal
+The trigger is EN 10365's UPN channel series (europe pack, #639): the standard is a nominal
 dimensions-and-masses standard, and its printed UPN areas split between the two conventions —
 the UPN 50-300 rows print the sharp constant-flange value with no fillet allowance (712 = 712,
 2040 = 2040, 5880 = 5880 mm2 exactly; every row of the group within 0.4 percent of the sharp

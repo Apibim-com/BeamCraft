@@ -1,7 +1,7 @@
 # Brazil profile pack: W and HP shapes of the A6 assortment under ABNT NBR 15980:2024
 
-Date: 2026-11-24. Status: shipped slice; the profiles slice of the Brazil regional pack
-(issue axisrow/BeamCraft#710, one of the regional packs of axisrow/BeamCraft#649). It applies the owner decision of 2026-11-23
+Date: 2026-11-24. Status: shipped slice; the profiles slice of the Brazil regional pack (fork
+issue #710, one of the regional packs of #649). It applies the owner decision of 2026-11-23
 ([decisions](../plan/decisions.md), the regional sourcing principle and the Brazil route) with
 the producer prints verified on 2026-11-24.
 
@@ -49,7 +49,7 @@ of what the row is, not a claim that the pack read that text.
 | Source | Edition or revision | Where | Retrieved | Role |
 |---|---|---|---|---|
 | ASTM A6/A6M-05a, Annex A2, tables A2.1 (W) and A2.4 (HP) | approved 1 September 2005 | <https://www.holapl.com/wp-content/uploads/2025/06/ASTM-A-6-A-6M-05a.pdf> (a scan with a text layer) | 2026-11-24 | the SI designation column (metric depths and masses); every shipped value rides the `usa` pack's two-copy re-entry |
-| the same, second public copy | approved 1 April 2005 | <https://www.womicsteel.com/uploads/ASTM-A-36A-36M_Standard-Specification-for-Standard-Specification-for-General-Requirements-for-Rolled-Structural-Steel-BarsPlates-Shapes-and-Sheet-Piling.pdf> | 2026-11-23 (by axisrow/BeamCraft#708) | the second reading of every row (verified there, value for value) |
+| the same, second public copy | approved 1 April 2005 | <https://www.womicsteel.com/uploads/ASTM-A-36A-36M_Standard-Specification-for-Standard-Specification-for-General-Requirements-for-Rolled-Structural-Steel-BarsPlates-Shapes-and-Sheet-Piling.pdf> | 2026-11-23 (by #708) | the second reading of every row (verified there, value for value) |
 | Nucor-Yamato Steel Company, Structural Shapes | cover and general notes dated April 2023; the section-size list and dimension pages stamped March 2024 | <https://nucoryamato.com/staticdata/catalog.pdf> | 2026-11-24 | the root radius; the size list's inch→metric designation mapping, the row cross-check |
 | Gerdau, Tabela de Bitolas | revision 11/2018 | <https://gsn.gerdau.com/sites/gsn_gerdau/files/downloadable_files/Tabela%20de%20Bitolas_1.pdf> | 2026-11-24 | the designation form; availability and the mass/designation cross-check |
 | Gerdau, Perfis Estruturais W — Informações Técnicas e Bitolas | revision 09/26 | <https://d1mwt7qdngq7b2.cloudfront.net/Cat%C3%A1logos%20e%20Manuais/Cat%C3%A1logo-Perfil-Estrutura-Informa%C3%A7%C3%B5es-Tecnicas-WEB.pdf> | 2026-11-24 | the current declaration of standards; the same cross-checks on its table |

@@ -1,9 +1,9 @@
 # A13 first slice: fits, cuts, chamfers, split and combine
 
 Date: 2026-10-28. Status: **experimental first slice; A13 acceptance is NOT claimed.**
-Branch `feat/a13-cuts-chamfers-split`. The member polygon cut of epic axisrow/BeamCraft#556 slice 1 joined
+Branch `feat/a13-cuts-chamfers-split`. The member polygon cut of epic #556 slice 1 joined
 2026-11-20 on `feat/a13-member-prism-cuts`; the member part cuts and the oblique part cuts
-of epic axisrow/BeamCraft#556 slice 2 landed on top, slice 5 (pick/snap on cut edges) closed the epic's
+of epic #556 slice 2 landed on top, slice 5 (pick/snap on cut edges) closed the epic's
 interactive half the same day (see the epic-556 sections below).
 
 The seven fabrication operations of the A13 card, on the plate and straight-member forms
@@ -52,7 +52,7 @@ became eleven, pre-alpha stores are not migrated, the standing rule), and joins 
 per-member counter and `cut:f.h<ordinal>` wall ids. A combine refuses a parallel axis offset
 across the survivor's line.
 
-## The member polygon cut (axisrow/BeamCraft#556 slice 1)
+## The member polygon cut (#556 slice 1)
 
 `cut-by-polygon` grows the member form: `--axis-point "U,V,W" --axis-direction "X,Y,Z"` plus
 the polygon, in the A04.2 member-hole frame (the origin is the first axis point, `u` along
@@ -88,7 +88,7 @@ member target with `UNSUPPORTED_GEOMETRY` — its admission is plate-shaped (a c
 plus two distances in the contour plane), and a member-end chamfer is a plane-cut pair at an
 end or a profile-level corner treatment, still unassigned.
 
-## Epic axisrow/BeamCraft#556 slice 2: member part cuts and oblique part cuts
+## Epic #556 slice 2: member part cuts and oblique part cuts
 
 `cut-by-part` accepts a member target: the tool plate's contour and prism axis are derived
 once at admission into the member frame (the hole frame's x is the member axis projected

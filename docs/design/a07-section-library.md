@@ -478,7 +478,7 @@ the same name, a member placed with the library deleted, and every refusal leavi
 for byte unchanged with no temporary file left), and `cargo test -p beamcraft-cli --lib library`
 (lookup, containment, prim names, render and read back, environment parsing).
 
-## 12. The project records its environment (axisrow/BeamCraft#628)
+## 12. The project records its environment (#628)
 
 A project created with an environment records the chosen identity in its store: the first
 revision's root layer carries `bimProjectEnvironmentId` and — when the environment declares one —
@@ -492,13 +492,13 @@ first edit refuses with `UNSUPPORTED_VERSION`; `open-revision` reports the pins)
 The record exists so the last portability hole closes: a copy whose whole `environment/` folder
 is deleted was indistinguishable from a plain project, and the fallback to firm and neutral was
 silent. The library chain reads the record from the store's verified root blob, so the warning
-matrix of axisrow/BeamCraft#754 gains one row and keeps the others:
+matrix of #754 gains one row and keeps the others:
 
 | Project state | Chain behaviour |
 |---|---|
 | Plain project: no `environment/` folder, no record | No warning; firm and neutral alone (unchanged) |
 | Copy present | The copy answers first, no warning (unchanged) |
-| Copy folder survives, `environment.usda` gone | `environment_lost`, the axisrow/BeamCraft#754 message (unchanged) |
+| Copy folder survives, `environment.usda` gone | `environment_lost`, the #754 message (unchanged) |
 | Copy present, a listed library gone | Loud refusal of the whole chain (unchanged) |
 | No copy folder, but the store records an environment | `environment_lost` naming the recorded id and version (new) |
 
@@ -508,7 +508,7 @@ absent resolves every placed definition. The record is provenance and warning in
 re-resolves a designation. A store without a record — a plain project, or one created before
 the record existed — behaves exactly as before.
 
-## 13. Searching the namespaces of a project chain (axisrow/BeamCraft#628)
+## 13. Searching the namespaces of a project chain (#628)
 
 A project's chain carries three namespaces over the same layers — profiles, fasteners and
 materials — and until this section only the profiles could be listed or searched: the fastener
@@ -571,9 +571,9 @@ the exact lookup inside its namespace, the three refusals, the unchanged reply w
 `--namespace`, a lost environment copy reported in every namespace) and the `library` unit tests
 of `beamcraft-commands` (tokens, `lookup_of`, the fold table).
 
-## 14. One resolver for creation (axisrow/BeamCraft#628)
+## 14. One resolver for creation (#628)
 
-The lookup order of axisrow/BeamCraft#628 — "Target lookup order, strongest first: model, project, firm,
+The lookup order of #628 — "Target lookup order, strongest first: model, project, firm,
 environment, built-in neutral fallback; report shadowed entries" — was written twice in the CLI,
 and each copy kept half of it. `create-member`, `create-polybeam`, `create-curved-beam`,
 `create-plate`, `create-lofted-plate` and `update-element` resolved a profile or material name

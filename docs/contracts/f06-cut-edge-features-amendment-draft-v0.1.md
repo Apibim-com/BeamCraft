@@ -4,7 +4,7 @@ Status: **draft for owner review (2026-11-20).** On acceptance this is recorded 
 amendment of [F06](f06-geometry-contract-v0.1.md) 0.1 (section 5) alongside the
 [cut cap corners amendment](f06-cut-cap-corners-amendment-v0.1.md), whose text it keeps. The
 ids are provisional like every other `cut` id (F06 0.1 section 5). It is the contract for
-[epic axisrow/BeamCraft#556 slice 5](https://github.com/axisrow/BeamCraft/issues/556): picking and snapping on
+[epic #556 slice 5](https://github.com/axisrow/BeamCraft/issues/556): picking and snapping on
 the cut-generated edges and vertices of member bodies, through the same `LookupFeature`,
 `ListFeatures`, `Pick` and `Snap` surfaces the box and profile worlds already use. Engine API
 and tests only; interactive assistance needs no CLI command (`AGENTS.md` section 3).

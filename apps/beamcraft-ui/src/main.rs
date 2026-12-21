@@ -42,12 +42,13 @@
 use beamcraft_engine::synthetic::plate_scene;
 use beamcraft_engine::{Limits, Representation, ViewPin, ViewSnapshot};
 use beamcraft_host::control::Cancellation;
-use beamcraft_model::digest::Sha256;
+use beamcraft_model::digest::{ContentDigest, Sha256};
+use beamcraft_model::error::ErrorCode;
 use beamcraft_ui::app::{App, Source, load_icon};
 use beamcraft_ui::scene::Scene;
 use beamcraft_ui::shell::Shell;
 use beamcraft_ui::stats::Stats;
-use beamcraft_ui::{Error, colour_sets, json_string, metrics, perf, screenshot, source};
+use beamcraft_ui::{Error, colour_sets, exit, json_string, metrics, perf, screenshot, source};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,7 @@ fn options() -> Result<BTreeMap<String, String>, Error> {
                 | "--perf-run"
                 | "--samples"
                 | "--screenshot"
+                | "--expected-manifest-digest"
                 | "--yaw"
                 | "--pitch"
                 | "--projection"
@@ -115,6 +117,20 @@ fn number(map: &BTreeMap<String, String>, key: &str, default: u32) -> Result<u32
 /// What a run printed and its exit status, or `None` for a window that just closed.
 fn run() -> Result<Option<(String, u8)>, Error> {
     let map = options()?;
+    let expected_manifest = map
+        .get("--expected-manifest-digest")
+        .map(|digest| digest.parse::<ContentDigest>())
+        .transpose()
+        .map_err(|_| usage())?;
+    if expected_manifest.is_some()
+        && (!map.contains_key("--store")
+            || !map.contains_key("--screenshot")
+            || map.contains_key("--metrics")
+            || map.contains_key("--synthetic")
+            || map.contains_key("--colour-set"))
+    {
+        return Err(usage());
+    }
     // The scripted check of the view workflow runs on the window's state alone, without a window.
     if let Some(path) = map.get("--self-test") {
         if map.len() != 1 {
@@ -222,6 +238,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
                 && !map.contains_key("--screenshot")
                 && !map.contains_key("--actor-id") =>
         {
+            exit::set_interactive(SHOT.get().is_none());
             start_page(config_dir, samples, stats)?;
             return shot_reply();
         }
@@ -339,26 +356,37 @@ fn run() -> Result<Option<(String, u8)>, Error> {
         };
         // The project grids ride the screenshot like the window's (issue 543); `--grids false`
         // leaves them out of both the picture and the fit. A source IFC file carries no
-        // project grids: they belong to a store, so only the model is drawn and fitted.
-        let (snapshot, grids) = if let Some(source) = &ifc_source {
+        // project grids: they belong to a store, so only the model is drawn and fitted. The
+        // coordination connections of the head ride the reply (issue 855); a source file has
+        // none.
+        let (snapshot, grids, connections) = if let Some(source) = &ifc_source {
             if map.get("--grids").map(String::as_str) == Some("true") {
                 return Err(usage());
             }
             (
                 source::load_source(source)?,
                 beamcraft_ui::grid::GridScene::default(),
+                Vec::new(),
             )
         } else {
             let store = store.as_deref().ok_or_else(usage)?;
-            match map.get("--grids").map(String::as_str) {
-                None | Some("true") => source::load_with_grids(store)?,
-                Some("false") => (
-                    source::load_store(store)?,
-                    beamcraft_ui::grid::GridScene::default(),
-                ),
+            let with_grids = match map.get("--grids").map(String::as_str) {
+                None | Some("true") => true,
+                Some("false") => false,
                 Some(_) => return Err(usage()),
-            }
+            };
+            let view = source::load_screenshot_view(store, with_grids)?;
+            (view.snapshot, view.grids, view.connections)
         };
+        if let Some(expected) = expected_manifest
+            && snapshot.pin().revision() != expected
+        {
+            return Err(Error::Rejected(beamcraft_ui::Rejection {
+                code: ErrorCode::BaseRevisionMismatch.as_str().into(),
+                message: "the loaded view differs from the checked task revision".into(),
+                rule_id: None,
+            }));
+        }
         // The default catalogue colours ride the screenshot (issue 535): the same tints the
         // window gives a freshly opened model, evaluated by the window's own path. A
         // `--colour-set` names a built-in preset or a colour-sets file holding exactly one
@@ -422,7 +450,14 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             Some(&overlay),
             beamcraft_engine::KindFilter::SHOW_ALL,
         )?;
-        let annotations = if ifc_source.is_some() {
+        // The resolved D06 annotations ride the screenshot like the grid guides (issue 562
+        // item 37): the same annotation query the window's panel runs, painted by the
+        // same painter. A store without annotations or a failed query renders without
+        // them; a source file has no store to query, so it renders without them.
+        // A checked screenshot omits them (contract 14.1): the loader reads the head and
+        // only a token match keeps the rows, so a view pinned to an older manifest stays
+        // reproducible without head-side annotations.
+        let annotations = if ifc_source.is_some() || expected_manifest.is_some() {
             Vec::new()
         } else {
             beamcraft_ui::app::annotation_panel::load(store.as_deref().ok_or_else(usage)?)
@@ -446,6 +481,7 @@ fn run() -> Result<Option<(String, u8)>, Error> {
             background,
             &annotations,
             &stats,
+            &connections,
         )?
         .to_json();
         return Ok(Some((saved, 0)));
@@ -467,6 +503,9 @@ fn run() -> Result<Option<(String, u8)>, Error> {
         config_dir,
     };
     let perf_run = plan.is_some();
+    // The exit line is this window's reply only when no scripted reply replaces it: a perf run
+    // prints its report, a `--window-shot` run prints `screenshot_saved` (issue 849).
+    exit::set_interactive(!perf_run && SHOT.get().is_none());
     window(
         egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]),
         Box::new(move |cc| {
@@ -592,7 +631,15 @@ fn main() -> ExitCode {
             println!("{json}");
             ExitCode::from(code)
         }
-        Ok(None) => ExitCode::SUCCESS,
+        // The interactive window ended normally: its last stdout line tells a launcher whether
+        // the user quit, so a quiet exit (code 0, no line) cannot be mistaken for anything
+        // (issue 849). `on_exit` printed it already when the teardown reached the app.
+        Ok(None) => {
+            if !exit::printed() {
+                println!("{}", exit::exit_line());
+            }
+            ExitCode::SUCCESS
+        }
         // Keep the model's diagnostic in the public screenshot reply.
         Err(Error::Rejected(r)) => {
             let code = json_string(&r.code);
