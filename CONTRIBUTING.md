@@ -13,15 +13,13 @@ Thanks for helping. Humans and AI agents follow the same rules.
 3. Commit the source and run the recorded gate (install the pinned runner once with
    `cargo install cargo-nextest --version 0.9.149 --locked`):
    ```sh
-   cargo run --locked -p beamcraft-test-gate -- check
+   cargo run --locked -p beamcraft-test-gate -- check --scope full
    ```
-   The gate selects independent UI or CLI work automatically where provable. For CLI
-   implementations use `--ui-independent-reason "..."` only if justified. Shared code,
+   Independent CLI changes may use `--scope cli --ui-independent-reason "..."`; shared code,
    contracts, build settings and dependencies require full verification. Explicitly publish
    the resulting report with `publish --report PATH --pr NUMBER`. CI requires a current
-   head/base/tree report and runs the quality lanes on the two other operating systems;
-   platform tests use the same scope on integration pushes and run in full nightly and
-   on dispatch. See [the gate guide](tools/test-gate/README.md).
+   head/base/tree report and checks the complete workspace on the two other operating systems.
+   See [the gate guide](tools/test-gate/README.md).
 4. Add a test for new behaviour. For a bug fix, confirm the test fails without the fix.
 5. Open a PR with the template filled in. CI must be green.
 
