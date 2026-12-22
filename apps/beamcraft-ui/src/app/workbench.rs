@@ -853,6 +853,14 @@ impl App {
                         {
                             pick = Some(Bench::Hole);
                         }
+                        if tool_button(ui, Icon::Hole, "Pass", bench == Bench::Pass, store_free)
+                            .on_hover_text(
+                                "Cut a bent plate with a directional pass along a set direction",
+                            )
+                            .clicked()
+                        {
+                            pick = Some(Bench::Pass);
+                        }
                         if tool_button(ui, Icon::Weld, "Weld", bench == Bench::Weld, store_free)
                             .clicked()
                         {
@@ -889,14 +897,6 @@ impl App {
                             {
                                 detail = Some(tool);
                             }
-                        }
-                        if tool_button(ui, Icon::Hole, "Pass", bench == Bench::Pass, store_free)
-                            .on_hover_text(
-                                "Cut a bent plate with a directional pass along a set direction",
-                            )
-                            .clicked()
-                        {
-                            pick = Some(Bench::Pass);
                         }
                     });
                     group(ui, "History", &mut |ui| {

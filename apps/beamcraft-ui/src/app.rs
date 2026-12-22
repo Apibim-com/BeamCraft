@@ -5418,8 +5418,8 @@ pub(crate) mod tests {
             .replace("'01cdlm001m080000000A01'", "'01cdlm001m080000000B01'")
             .replace("'01cdlm001m080000000A02'", "'01cdlm001m080000000B02'")
             .replace(
-                "axisrow/BeamCraft#51=IFCCARTESIANPOINT((200.,0.,0.));",
-                "axisrow/BeamCraft#51=IFCCARTESIANPOINT((500.,0.,0.));",
+                "#51=IFCCARTESIANPOINT((200.,0.,0.));",
+                "#51=IFCCARTESIANPOINT((500.,0.,0.));",
             );
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

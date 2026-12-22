@@ -68,7 +68,7 @@ pub(super) fn escape(text: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&axisrow/BeamCraft#39;"),
+            '\'' => out.push_str("&#39;"),
             _ => out.push(ch),
         }
     }
