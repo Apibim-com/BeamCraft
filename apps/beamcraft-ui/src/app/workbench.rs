@@ -35,7 +35,7 @@ pub(crate) enum Bench {
     Move,
     /// Copy the selected element.
     Copy,
-    /// Linear or polar array of the selected element (#845).
+    /// Linear or polar array of the selected element (axisrow/BeamCraft#845).
     Array,
     /// Delete the selected element.
     Delete,
@@ -47,18 +47,20 @@ pub(crate) enum Bench {
     Weld,
     /// Trim a part's end flush with a plate (A13); the fit-end-to-part command.
     Fit,
-    /// Cut or split a part by another part or by a plane (#851).
+    /// Cut or split a part by another part or by a plane (axisrow/BeamCraft#851).
     Cut,
-    /// Add or remove a round or rectangular hole in a part (#851).
+    /// Add or remove a round or rectangular hole in a part (axisrow/BeamCraft#851).
     Hole,
+    /// Cut a bent plate with a directional pass (A10); the cut-by-pass command.
+    Pass,
     /// Place a bolt group of a library fastener between picked parts (V19); the A14.3
     /// create-bolt-group command.
     Bolt,
-    /// Combine parts into an assembly, set main part, attach/detach or explode (#844).
+    /// Combine parts into an assembly, set main part, attach/detach or explode (axisrow/BeamCraft#844).
     Assembly,
-    /// Preview and approve part and assembly numbering (#846).
+    /// Preview and approve part and assembly numbering (axisrow/BeamCraft#846).
     Numbering,
-    /// Attach, move and configure read-only USD reference models (#850).
+    /// Attach, move and configure read-only USD reference models (axisrow/BeamCraft#850).
     Reference,
     /// D06 annotations: place dimensions, marks and leaders, watch their binding states.
     Annotations,
@@ -100,6 +102,7 @@ impl Bench {
             | Self::Fit
             | Self::Cut
             | Self::Hole
+            | Self::Pass
             | Self::Bolt
             | Self::Assembly
             | Self::Numbering
@@ -510,6 +513,7 @@ impl App {
             Bench::Colour => {}
             Bench::Weld => {}
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.clear_placement(),
+            Bench::Pass => {}
             Bench::Bolt => {
                 self.tool_note = None;
                 self.bolt.enter_create(self.bolt.hole_only_tool);
@@ -848,6 +852,14 @@ impl App {
                             .clicked()
                         {
                             pick = Some(Bench::Hole);
+                        }
+                        if tool_button(ui, Icon::Hole, "Pass", bench == Bench::Pass, store_free)
+                            .on_hover_text(
+                                "Cut a bent plate with a directional pass along a set direction",
+                            )
+                            .clicked()
+                        {
+                            pick = Some(Bench::Pass);
                         }
                         if tool_button(ui, Icon::Weld, "Weld", bench == Bench::Weld, store_free)
                             .clicked()
@@ -1269,6 +1281,7 @@ impl App {
                         | Bench::Fit
                         | Bench::Cut
                         | Bench::Hole
+                        | Bench::Pass
                         | Bench::Move
                         | Bench::Copy
                         | Bench::Delete
@@ -1302,6 +1315,7 @@ impl App {
                             Bench::Fit => self.fit_actions(ui),
                             Bench::Cut => self.cut_part_actions(ui),
                             Bench::Hole => self.hole_actions(ui),
+                            Bench::Pass => self.pass_actions(ui),
                             Bench::Move | Bench::Copy | Bench::Delete => self.edit_actions(ui),
                             Bench::Plate | Bench::Beam | Bench::Column | Bench::Brace => {
                                 self.creation_actions(ui)
@@ -1366,6 +1380,7 @@ impl App {
                             Bench::Fit => self.fit_panel(ui),
                             Bench::Cut => self.cut_part_panel(ui),
                             Bench::Hole => self.hole_panel(ui),
+                            Bench::Pass => self.pass_panel(ui),
                             Bench::Bolt => self.bolt_panel(ui),
                             Bench::Assembly => self.assembly_panel(ui),
                             Bench::Numbering => self.numbering_panel(ui),
@@ -1387,6 +1402,7 @@ impl App {
             Bench::Bolt => self.tool_note.as_ref().or(self.bolt.note.as_ref()),
             Bench::Weld => self.weld.note.as_ref(),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.note.as_ref(),
+            Bench::Pass => self.pass.note.as_ref(),
             Bench::Assembly => self.assembly.note.as_ref(),
             Bench::Numbering => self.numbering.note.as_ref(),
             Bench::Reference => self.reference.note.as_ref(),
@@ -2503,6 +2519,7 @@ mod tests {
             Bench::Cut,
             Bench::Fit,
             Bench::Hole,
+            Bench::Pass,
             Bench::Numbering,
             Bench::Reference,
         ] {

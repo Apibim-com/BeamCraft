@@ -8,7 +8,7 @@
     clippy::panic
 )]
 
-//! `run-script` end to end (`#738`): one real `beamcraft run-script` process executes a
+//! `run-script` end to end (`axisrow/BeamCraft#738`): one real `beamcraft run-script` process executes a
 //! JSON script file through the session machinery, so every command answers with the
 //! same JSON shape the one-process CLI prints, a refusal is a summary entry rather than
 //! a process status, the batch words publish one revision, and a broken script is a
@@ -189,7 +189,7 @@ fn a_batch_publishes_one_revision_and_the_words_work_in_a_script() {
 
 #[test]
 fn a_batched_attach_resolves_a_part_created_earlier_in_the_same_script() {
-    // #767: a command inside a batch resolves its targets from the script's working state,
+    // axisrow/BeamCraft#767: a command inside a batch resolves its targets from the script's working state,
     // exactly as the interactive path does. The assembly commits alone, then the plate is
     // created inside the batch and the attach in a later command of the same script must
     // resolve it from the draft — refusing it against the committed head used to kill the
@@ -273,7 +273,7 @@ fn a_batched_attach_resolves_a_part_created_earlier_in_the_same_script() {
 
 #[test]
 fn a_batched_update_resolves_the_plate_created_earlier_in_the_same_script() {
-    // Review round of #767: `update-element` is a `Route::Plate` command and batchable like
+    // Review round of axisrow/BeamCraft#767: `update-element` is a `Route::Plate` command and batchable like
     // the attach, so the same seam flip fixes it. The plate exists only in the draft when
     // the later command of the same script patches it; the committed store must end up with
     // the patched thickness, published as one revision.
@@ -636,4 +636,57 @@ fn a_nested_script_and_a_session_are_refused_inside_a_script() {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn a_script_token_may_be_a_number_a_boolean_or_an_inline_option() {
+    // axisrow/BeamCraft#854: a token that is not a string refused the whole script before any line ran,
+    // and an option only took the separated `--key VALUE` spelling. A number's spelling
+    // and a boolean's name are option text, and `--key=value` expands into the pairs.
+    let f = fixture("script-scalars");
+    let store_arg = f.root.join("store").to_str().unwrap().to_owned();
+    let file = f.root.join("scalars.json");
+    fs::write(
+        &file,
+        format!(
+            r#"[
+                ["id-new", "--count", 2],
+                ["create-plate", "--store", "{store_arg}", "--width", 300, "--length", 400,
+                 "--thickness", 10, "--normalize-winding", true],
+                ["create-plate", "--store={store_arg}", "--thickness=5",
+                 "--contour=-150,-200;150,-200;150,200;-150,200"]
+            ]"#
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_beamcraft"))
+        .args([
+            "run-script",
+            "--store",
+            &store_arg,
+            "--file",
+            file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let summary = beamcraft_json::decode(&output.stdout, &Limits::DEFAULT).unwrap();
+    assert_eq!(text(&summary, "outcome"), "script_complete");
+    assert_eq!(at(&summary, &["failed"]).unsigned().unwrap(), 0);
+    let replies = list(&summary, "replies");
+    assert_eq!(replies.len(), 3);
+    assert_eq!(text(at(&replies[0], &["reply"]), "outcome"), "ids_minted");
+    assert_eq!(list(at(&replies[0], &["reply"]), "ids").len(), 2);
+    assert_eq!(
+        text(at(&replies[1], &["reply"]), "outcome"),
+        "plate_created"
+    );
+    assert_eq!(
+        text(at(&replies[2], &["reply"]), "outcome"),
+        "plate_created"
+    );
+    // The store holds both plates: the scalar and inline spellings reached the adapters.
+    let (code, head) = f.run("inspect-elements", &[]);
+    assert_eq!(code, 0);
+    assert_eq!(list(&head, "plates").len(), 2);
 }

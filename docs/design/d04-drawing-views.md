@@ -1,6 +1,6 @@
 # D04: drawing views — slice 1, view placement core; slice 2, section and detail views
 
-Scope: fork #228 (epic #224, roadmap M4). The issue splits D04 into 2–3 slice PRs:
+Scope: fork axisrow/BeamCraft#228 (epic axisrow/BeamCraft#224, roadmap M4). The issue splits D04 into 2–3 slice PRs:
 view placement core → section/detail views → titles and scales. This note records
 slice 1 only. Sheets, frames and title blocks are D05; rendering several views onto
 one output stays with D05.
@@ -55,7 +55,7 @@ placement surface is a later slice of this issue.
 
 ## Slice 2: section and detail views
 
-Baseline: verified fork `master` `587e2812` (2026-10-31), i.e. after D07 slice 3 (#347)
+Baseline: verified fork `master` `587e2812` (2026-10-31), i.e. after D07 slice 3 (axisrow/BeamCraft#347)
 already owned the layers and line types in this same document model; slice 2 rebased onto it
 and keeps the placement discipline, adding two hand-placed derived views beside it.
 
@@ -84,7 +84,7 @@ both replacement directions. The one-page intent budget counts all five collecti
 their optional scopes; the caps stay 16/16/16/60/16 and the page (64 prims) arbitrates. The
 wire format gains optional `/Drawing/Sections` (`S1..Sn`) and `/Drawing/Details`
 (`D1..Dn`) scopes beside `/Drawing/Views` and `/Drawing/Layers`; the slice extends the
-drawing schema descriptor that #347 carries (`beamcraft-drawing-usd/4`) with the
+drawing schema descriptor that axisrow/BeamCraft#347 carries (`beamcraft-drawing-usd/4`) with the
 `sections=`/`details=` entries rather than bumping it again. `edit-views` replaces all
 three view collections in one fingerprinted document operation via
 `--placed-section UUID:plane:cut:side:scale:x,y` and
@@ -95,4 +95,37 @@ Boundary update: the whole-sheet renderer (`drawing::sheet`, D05) draws placed v
 sections and details in document order beside the primary dimension groups, and the labels,
 titles and title block are laid out on the paper they describe. The UI hand-placement of
 views lives in the sheet editor; a native drafting-tool surface stays outside the delivered
-headless scope and is tracked in issue #333.
+headless scope and is tracked in issue axisrow/BeamCraft#333.
+
+## Slice 3: the subject resolved from a model view's filter
+
+Baseline: verified fork `master` `3042e173` (2026-12-21), after the assembly-subject slices
+(axisrow/BeamCraft#830: the subject in the engine, drawn by every view beside the primary member with its
+position mark; axisrow/BeamCraft#839: the CLI authoring with repeatable `--subject`). This slice is delivery
+item 1 of the upstream drawings epic (axisrow/BeamCraft#899) as this issue frames it: create a drawing from a
+model view through its view filter. Fork issue 825.
+
+The subject stays the explicit element set; the view filter is an **authoring path that
+resolves to it** at create/refresh time. The document records the resolved set, never the
+filter: freshness stays the document-level source pin, the filter's name becomes no document
+field, and every edit, publish and export contract is untouched. The view's camera and
+display state (plane, projection, span, depth, work area, representation) stays display
+state — it does not become the drawing's basis, and the drawing view keeps the axis-aligned
+D04 contract.
+
+`create-drawing` and `refresh-drawing` take `--views-file FILE --view SELECTOR` as the
+subject source, alternative to repeatable `--subject` (given together, refused). The named
+view of the views session file admits what the drawn scene shows:
+`views::admitted_by` — kinds the view hides are out, the first override whose named filter
+matches an element decides `visible`, an element no override matches stays visible — over
+the model's filter dataset. Every override's filter is evaluated through the shared filter
+path (`filter_rule`, `decode_rule`, `Dataset`), so there is no second evaluation to keep in
+step; a view naming a filter the book lacks refuses instead of silently drawing more members
+than the view shows. The primary member must be admitted (a hidden member cannot anchor the
+drawing), an empty admission refuses, and more than `MAX_SUBJECTS` admitted members beside
+the primary refuse. The admitted rest becomes the subjects in stable element-id order, and
+the reply reports them like every document response. The filter is read at the store head,
+so the dataset's manifest digest is checked against the captured source pin before the
+document commits: a model that moved between the two reads refuses stale instead of drawing
+a half-view. Headless only: the native **Create drawing from view** entry point stays a
+later slice of the epic.

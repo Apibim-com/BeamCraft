@@ -159,8 +159,8 @@ material `update-element`). There is no dedicated "recompute quantities" command
 - A rectangle's `kernel_mm2`-style D3 warning is not added (the rectangle keeps its refusing P02.2
   0.1 % check).
 - The IFC contract ([e01-ifc-export-v0.1](../contracts/e01-ifc-export-v0.1.md)) publishes the
-  gross quantities only for an element without operations (IFCX-QTY-004, amended on
-  2026-11-19); a cut or holed element publishes its net figures alone.
+  gross quantities only for an element without operations (IFCX-QTY-004, amended in the fork
+  PR of 2026-11-19); a cut or holed element publishes its net figures alone.
 
 ## Bill of materials: proposal pending the owner
 

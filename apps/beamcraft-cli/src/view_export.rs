@@ -194,6 +194,9 @@ fn run(args: &[OsString]) -> Result<Output, Refusal> {
         let grids = printed(beamcraft_commands::view::guides(&inspection).and_then(render_guides));
         section(&mut head, Some(&grids))?;
     }
+    if crate::check_cmd::task_configured() {
+        report_task_checks(store, &inspection.revision.revision_id);
+    }
     Ok(Output::Framed { head, bundle })
 }
 
@@ -268,6 +271,9 @@ fn run_store(store: &str, out: &str) -> Result<Output, Refusal> {
             Err(error) => return Ok(worker_refusal(error)),
         };
     if out == "-" {
+        if crate::check_cmd::task_configured() {
+            report_task_checks(store, &facts.revision_id);
+        }
         return Ok(Output::Raw(bundle));
     }
     write_bundle(out, &bundle)?;
@@ -283,9 +289,42 @@ fn run_store(store: &str, out: &str) -> Result<Output, Refusal> {
                 "skipped_plates",
                 Json::Array(facts.skipped_plates.into_iter().map(Json::text).collect()),
             ),
+            (
+                "connections",
+                Json::Array(
+                    facts
+                        .connections
+                        .iter()
+                        .map(|connection| {
+                            Json::object([
+                                ("id", Json::text(connection.id.clone())),
+                                ("label", Json::text(connection.label.clone())),
+                                (
+                                    "alignment",
+                                    Json::text(if connection.placed {
+                                        "known"
+                                    } else {
+                                        "unknown"
+                                    }),
+                                ),
+                                ("drawn", Json::Bool(connection.drawn)),
+                                ("elements", Json::uint(connection.elements)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
         ]),
         0,
     ))
+}
+
+/// The follow-up model checks of one store root, reported when a task configured them.
+/// An operational failure reports the checks as unavailable, never green.
+fn report_task_checks(store: &str, revision_id: &str) {
+    let result = Json::object([("revision_id", Json::text(revision_id))]);
+    let checks = crate::check_cmd::summary_for_root(store, &result);
+    crate::check_cmd::write_task_report(checks);
 }
 
 fn write_bundle(out: &str, bundle: &[u8]) -> Result<(), Refusal> {
@@ -317,6 +356,11 @@ fn run_source(source: &str, out: &str) -> Result<Output, Refusal> {
     };
     let beamcraft_commands::worker::ForeignView { bundle, facts, .. } = view;
     if out == "-" {
+        if crate::check_cmd::task_configured() {
+            crate::check_cmd::write_task_report(crate::check_cmd::task_unknown(
+                "the IFC source is not bound to a verified BeamCraft revision",
+            ));
+        }
         return Ok(Output::Raw(bundle));
     }
     write_bundle(out, &bundle)?;

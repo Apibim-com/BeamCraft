@@ -10,7 +10,7 @@ size and depth budgets; the project's own layers are verified by SHA-256 before 
 reads only the layer-schema pins of a project head);
 `create-plate` (P01, below) and the other modelling commands author USD and publish it.
 
-The commands themselves are the library `beamcraft-commands` (`crates/commands`, #208); this
+The commands themselves are the library `beamcraft-commands` (`crates/commands`, axisrow/BeamCraft#208); this
 package is the binary: argument parsing, help, dispatch and JSON rendering.
 
 Build offline with `cargo build --offline -p beamcraft-cli -p beamcraft-usd-worker --bins`.
@@ -67,6 +67,16 @@ Exit codes: 0 success, 2 input or validation refusal or an unavailable command, 
 unavailable, 4 outcome unknown, 124 deadline, 130 cancelled. `--timeout-ms` accepts 1..120000
 (default 30000) and `--cancel-after-ms` accepts 0..120000 on the blob and revision commands
 below.
+
+Every other command that goes through the command dispatch takes the same two options with the
+same bounds; [`COMMANDS.md`](COMMANDS.md) lists them on the command. There `--timeout-ms` is
+the budget of each layer-engine operation the command runs, 60000 by default: a command runs
+several operations, each under its own deadline, and its work outside the layer engine is not
+bounded. A large model or a slow machine needs a larger budget. A command the deadline
+cancelled answers `CANCELLED` with a message that names the budget and says what to raise, and
+nothing is left half-written; `--cancel-after-ms` stops the command's layer-engine operations
+after the delay. Above 120000 the layer engine refuses the deadline (the U01 request-deadline
+maximum).
 
 `put-blob --store ROOT --file FILE` and `verify-blob --store ROOT --digest SHA256`
 use U05 byte storage. They do not publish a project revision.

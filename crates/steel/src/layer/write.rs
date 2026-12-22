@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The steel write helpers (#388 slice): the profile section properties and the cut, corner,
+//! The steel write helpers (axisrow/BeamCraft#388 slice): the profile section properties and the cut, corner,
 //! bend and bolt-group authors of the authored layer. Extracted from the platform's `edit.rs`
 //! unchanged; the discipline reversal moved this file to `crates/steel`, where the hooks write
 //! their attributes through it.
@@ -484,6 +484,7 @@ pub(super) const MHOLE_FIELDS: &[(&str, &str)] = &[
     ("steel:mhole:extentFromMm", "double[]"),
     ("steel:mhole:extentToMm", "double[]"),
     ("steel:mhole:generatedBy", "string[]"),
+    ("steel:mhole:kinds", "token[]"),
     (cut_history::MHOLE_NEXT, "int"),
     (cut_history::MHOLE_RETIRED, "string[]"),
 ];

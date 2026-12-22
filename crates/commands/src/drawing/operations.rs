@@ -8,15 +8,16 @@ use super::document::{
     DocumentRevision, DocumentStore, DocumentWrite, State, store::request_fingerprint,
 };
 use beamcraft_engine::drawing::projection::{
-    self, BodyProjection, DetailProjection, Projection, SectionProjection,
+    self, MembersDetailProjection, MembersProjection, MembersSectionProjection, Projection,
 };
 use beamcraft_engine::drawing::{
-    DetailSpec, DraftingSpec, Drawing, LayerSpec, SectionSpec, ViewSpec, print, sheet, svg,
+    DetailSpec, DraftingSpec, Drawing, DrawingFont, LayerSpec, SectionSpec, ViewSpec, print, sheet,
+    svg,
 };
 use beamcraft_host::revision::ExpectedBase;
 use beamcraft_model::drawing::{Freshness, LiveSource, SourceModelPin};
 use beamcraft_model::error::ErrorCode;
-use beamcraft_model::id::{ActorId, DocumentVersionId, DrawingViewId, OpId, Uuid7};
+use beamcraft_model::id::{ActorId, DocumentVersionId, DrawingViewId, ElementId, OpId, Uuid7};
 use beamcraft_model::sheet::{Sheet, SheetSpec};
 use serde::{Deserialize, Serialize};
 use session::Refusal;
@@ -289,14 +290,19 @@ impl Format {
 }
 
 /// A verified immutable version with projections resolved from its own source archive.
+/// Every view carries the whole document subject: the primary member first, then the
+/// assembly subjects. `marks` holds the member position marks resolved from the same
+/// archive; an empty table draws no marks.
 pub struct PublishedDrawing {
     /// The revision that published the version.
     pub revision: DocumentRevision,
     version: DocumentVersionId,
     projection: Projection,
-    bodies: Vec<BodyProjection>,
-    sections: Vec<SectionProjection>,
-    details: Vec<DetailProjection>,
+    primary_members: MembersProjection,
+    placed_members: Vec<MembersProjection>,
+    section_members: Vec<MembersSectionProjection>,
+    detail_members: Vec<MembersDetailProjection>,
+    marks: BTreeMap<ElementId, String>,
 }
 
 /// Resolves all geometry needed to render an exact published version.
@@ -316,33 +322,41 @@ pub fn resolve_published(
     let snapshot = revision.source.inspect()?.snapshot;
     let drawing = &revision.drawing;
     let projection = projection::resolve(drawing, &snapshot)?;
-    let mut bodies = Vec::new();
-    let mut sections = Vec::new();
-    let mut details = Vec::new();
+    let primary_members = projection::resolve_members(drawing, &drawing.spec().view, &snapshot)?;
+    let mut placed_members = Vec::new();
+    let mut section_members = Vec::new();
+    let mut detail_members = Vec::new();
     if drawing.sheet().is_some() {
         for view in drawing.views() {
-            bodies.push(projection::resolve_view(drawing, view, &snapshot)?);
+            placed_members.push(projection::resolve_members(drawing, view, &snapshot)?);
         }
         for section in drawing.sections() {
-            sections.push(projection::resolve_section(drawing, section, &snapshot)?);
+            section_members.push(projection::resolve_members_section(
+                drawing, section, &snapshot,
+            )?);
         }
         for detail in drawing.details() {
-            details.push(projection::resolve_detail(drawing, detail, &snapshot)?);
+            detail_members.push(projection::resolve_members_detail(
+                drawing, detail, &snapshot,
+            )?);
         }
     }
     Ok(PublishedDrawing {
         revision,
         version,
         projection,
-        bodies,
-        sections,
-        details,
+        primary_members,
+        placed_members,
+        section_members,
+        detail_members,
+        marks: BTreeMap::new(),
     })
 }
 
 impl PublishedDrawing {
-    /// Renders the print-ready page with the same page choice used by PDF export.
-    pub fn pdf(&self, requested: Option<Sheet>) -> Result<Vec<u8>, Refusal> {
+    /// Renders the print-ready page with the same page choice used by PDF export, drawing
+    /// its text from `font`.
+    pub fn pdf(&self, requested: Option<Sheet>, font: DrawingFont) -> Result<Vec<u8>, Refusal> {
         let drawing = &self.revision.drawing;
         if let Some(spec) = drawing.sheet() {
             if requested.is_some_and(|size| size != spec.size) {
@@ -352,9 +366,12 @@ impl PublishedDrawing {
                 drawing,
                 self.version,
                 &self.projection,
-                &self.bodies,
-                &self.sections,
-                &self.details,
+                &self.primary_members,
+                &self.placed_members,
+                &self.section_members,
+                &self.detail_members,
+                &self.marks,
+                font,
             )?)
         } else {
             Ok(print::export(
@@ -362,16 +379,19 @@ impl PublishedDrawing {
                 self.version,
                 &self.projection,
                 requested.unwrap_or(Sheet::A4),
+                font,
             )?)
         }
     }
 
-    /// Renders and writes a file without replacing an existing destination.
+    /// Renders and writes a file without replacing an existing destination, drawing its
+    /// text from `font`.
     pub fn export(
         &self,
         format: Format,
         requested: Option<Sheet>,
         destination: &Path,
+        font: DrawingFont,
     ) -> Result<usize, Refusal> {
         let drawing = &self.revision.drawing;
         let bytes = match format {
@@ -379,12 +399,15 @@ impl PublishedDrawing {
                 drawing,
                 self.version,
                 &self.projection,
-                &self.bodies,
-                &self.sections,
-                &self.details,
+                &self.primary_members,
+                &self.placed_members,
+                &self.section_members,
+                &self.detail_members,
+                &self.marks,
+                font,
             )?,
-            Format::Svg => svg::export(drawing, self.version, &self.projection)?,
-            Format::Pdf => self.pdf(requested)?,
+            Format::Svg => svg::export(drawing, self.version, &self.projection, font)?,
+            Format::Pdf => self.pdf(requested, font)?,
         };
         let mut file = std::fs::OpenOptions::new()
             .write(true)

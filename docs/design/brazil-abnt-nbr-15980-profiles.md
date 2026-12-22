@@ -1,7 +1,7 @@
 # Brazil profile pack: W and HP shapes of the A6 assortment under ABNT NBR 15980:2024
 
-Date: 2026-11-24. Status: shipped slice; the profiles slice of the Brazil regional pack
-(issue axisrow/BeamCraft#710, one of the regional packs of axisrow/BeamCraft#649). It applies the owner decision of 2026-11-23
+Date: 2026-11-24. Status: shipped slice; the profiles slice of the Brazil regional pack (fork
+issue axisrow/BeamCraft#710, one of the regional packs of axisrow/BeamCraft#649). It applies the owner decision of 2026-11-23
 ([decisions](../plan/decisions.md), the regional sourcing principle and the Brazil route) with
 the producer prints verified on 2026-11-24.
 
@@ -30,7 +30,7 @@ linked.
   explicitly: the W shapes are ASTM A6/A6M table A2.1 and ABNT NBR 15980 table A.4 alike, and
   the two light rows it rolls outside both standards (W150×9,2 and W150×10,4) are named as such.
 - **ArcelorMittal Brasil**: its catalogue labels the W series NBR 15980:2024 (verified against
-  the producer's materials in the #877 research of 2026-11-23). The official catalogue PDF is
+  the producer's materials in the axisrow/BeamCraft#877 research of 2026-11-23). The official catalogue PDF is
   JS-gated on the producer's site as of 2026-11-24; no copy of it was downloaded and no value
   was read from it — it is not a source of this pack.
 

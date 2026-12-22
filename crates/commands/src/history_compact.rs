@@ -316,7 +316,7 @@ mod tests {
 
     /// The serving word is part of the lease wiring: a lease held under one command's
     /// own word must not silently return `None` because the argv names another. The
-    /// `run-script` lease was lost exactly this way (`#744` review): the script asked
+    /// `run-script` lease was lost exactly this way (`axisrow/BeamCraft#744` review): the script asked
     /// for the session word, which never matches, so no compaction lease was taken.
     #[test]
     fn each_serving_word_holds_its_own_lease() {

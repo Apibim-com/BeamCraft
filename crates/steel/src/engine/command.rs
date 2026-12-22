@@ -56,38 +56,43 @@ use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::{ElementId, OpId};
 
 /// Version label of the volume algorithm in a [`Quantities`] record.
-pub const VOLUME_ALGORITHM: &str = "kernel-g02-rectangular-plate-volume/1;tolerance-policy-3";
+pub const VOLUME_ALGORITHM: &str = "kernel-g02-rectangular-plate-volume/1;tolerance-policy-4";
 
 /// Version label of the volume algorithm of a plate with a G05 contour and no hole: the analytic
 /// `net_area * thickness` of the extruded simple polygon.
-pub const CONTOUR_VOLUME_ALGORITHM: &str = "kernel-g05-contour-plate-volume/1;tolerance-policy-3";
+pub const CONTOUR_VOLUME_ALGORITHM: &str = "kernel-g05-contour-plate-volume/1;tolerance-policy-4";
 
 /// Version label of the volume algorithm of a plate whose contour carries corner treatments
 /// (A12.2): the analytic `net_area * thickness` of the derived outline, faceted to the reported
 /// chord deviation, so an analytical area of the rounded shape is never claimed.
 pub const TREATED_VOLUME_ALGORITHM: &str =
-    "kernel-a12-corner-treatment-volume/1;tolerance-policy-3";
+    "kernel-a12-corner-treatment-volume/1;tolerance-policy-4";
 
 /// Midpoint of the certified solid's volume enclosure for a plate with raised or lowered corners.
 pub const OFFSET_CORNER_VOLUME_ALGORITHM: &str =
-    "kernel-plate-corner-offset-volume/1;tolerance-policy-3";
+    "kernel-plate-corner-offset-volume/1;tolerance-policy-4";
 
 /// Version label of the volume algorithm of a plate with through holes: the midpoint of the G06
 /// enclosure of the certified result of the G09 hole operation.
-pub const HOLED_VOLUME_ALGORITHM: &str = "kernel-g09-through-hole-volume/1;tolerance-policy-3";
+pub const HOLED_VOLUME_ALGORITHM: &str = "kernel-g09-through-hole-volume/1;tolerance-policy-4";
 
 /// Version label of the volume algorithm of an element with a plane cut (A03): the midpoint of
 /// the G06 enclosure of the certified result of the kernel plane cut, taken after any holes.
 /// The second generation binds the authored operation records into the member's net signature
 /// (the P-Mass rule), so an element record written under the first label is a superseded value.
 pub const CUT_VOLUME_ALGORITHM: &str =
-    "kernel-a03-plane-cut-volume/2;ops-signed;tolerance-policy-3";
+    "kernel-a03-plane-cut-volume/2;ops-signed;tolerance-policy-4";
 
 /// Algorithm label of a bent plate's volume record (A10): the sealed G13 loft of the derived
 /// cross-section, whose analytic value is the unfolded outline area times the thickness.
-pub const BENT_VOLUME_ALGORITHM: &str = "kernel-a10-bent-plate-volume/1;tolerance-policy-3";
+pub const BENT_VOLUME_ALGORITHM: &str = "kernel-a10-bent-plate-volume/1;tolerance-policy-4";
 
-const _: () = assert!(TOLERANCE_POLICY_VERSION == 3);
+/// Algorithm label of a bent plate's volume record once it carries holes (A10): the sealed
+/// G13 loft with the hole records cut normal to their flat runs, each a certified strip cut.
+pub const BENT_HOLED_VOLUME_ALGORITHM: &str =
+    "kernel-a10-bent-plate-hole-volume/1;tolerance-policy-4";
+
+const _: () = assert!(TOLERANCE_POLICY_VERSION == 4);
 
 /// The physical content of a resolved immutable material definition.
 ///
@@ -224,7 +229,7 @@ impl AuthoredPlate {
     }
 
     /// The replay-order through cuts with their prism axes: `(0, 0, 1)` for the vertical
-    /// kinds and the record's own axis for a part cut (A13, epic #556 slice 2). The flag is
+    /// kinds and the record's own axis for a part cut (A13, epic axisrow/BeamCraft#556 slice 2). The flag is
     /// set for a cut (a polygon or part cut), which may cross the plate outline.
     pub fn hole_prisms_in_replay_order(&self) -> Vec<HolePrism> {
         let mut holes = self
@@ -369,7 +374,11 @@ impl PlateBody {
     /// The algorithm label of this body's volume record.
     pub const fn algorithm(&self) -> &'static str {
         if self.bent {
-            BENT_VOLUME_ALGORITHM
+            if self.hole_count != 0 {
+                BENT_HOLED_VOLUME_ALGORITHM
+            } else {
+                BENT_VOLUME_ALGORITHM
+            }
         } else if self.cut_applied {
             CUT_VOLUME_ALGORITHM
         } else if self.hole_count != 0 {

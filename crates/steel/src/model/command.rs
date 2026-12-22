@@ -1837,7 +1837,7 @@ pub enum HoleKind {
     Hole,
     /// A polygon cut authored by `CutByPolygon` (A13).
     PolygonCut,
-    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556 slice
+    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556 slice
     /// 2); its prism may lean against the plate (an oblique part cut).
     PartCut,
 }
@@ -1890,7 +1890,7 @@ pub struct HoleRecord {
     pub owner: Option<ElementId>,
 }
 
-/// What one member-hole record authors (A04.2 and the A13 member cuts of epic #556): a
+/// What one member-hole record authors (A04.2 and the A13 member cuts of epic axisrow/BeamCraft#556): a
 /// fastener hole, a member polygon cut or a member part cut. All three replay through the
 /// same certified member prism subtraction and share the per-member ordinal counter and
 /// the `cut:f.h<ordinal>` wall ids; the kind keeps the operations distinct for numbering,
@@ -1901,7 +1901,7 @@ pub enum MemberHoleKind {
     Hole,
     /// A member polygon cut authored by `CutByPolygon` (A13); a through cut only.
     PolygonCut,
-    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556
+    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556
     /// slice 2); a through cut whose axis may lean along the member.
     PartCut,
 }
@@ -2354,6 +2354,149 @@ impl BendPlate {
     }
 }
 
+/// F04 section 7 `CutByPass` (A10, the directional pass): drills a bent plate with a round
+/// pass that starts at `point_mm`, runs along the unit `direction` over the penetration
+/// `depth_mm` and cuts every flat portion of the fold it runs right through. The command
+/// derives one ordinary A04 hole record per cut portion, authored on the developed blank and
+/// centred where the pass axis crosses the portion's mid-surface; the record of the first
+/// portion keeps `operation_id`, each later one derives its id from it. Whether the pass
+/// meets a portion, leaves it again and stays inside it is the engine's decision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutByPass {
+    /// The bent plate to drill; anything else is `UNSUPPORTED_GEOMETRY`.
+    pub target_id: ElementId,
+    /// Full UUIDv7 of the record of the first portion the pass cuts, unused in the project.
+    pub operation_id: OpId,
+    /// Where the pass starts, element-local millimetres.
+    pub point_mm: [f64; 3],
+    /// The unit direction the pass runs along, element-local.
+    pub direction: [f64; 3],
+    /// How far the pass reaches from its start, in millimetres.
+    pub depth_mm: f64,
+    /// The diameter of the round pass, in millimetres.
+    pub diameter_mm: f64,
+}
+
+impl CutByPass {
+    /// Admits the arguments that do not depend on geometry or model state: finite values,
+    /// the coordinate cap, a unit direction, and a positive depth and diameter within the
+    /// dimension cap.
+    pub fn validate_arguments(&self) -> Result<(), CommandError> {
+        for (values, field) in [(&self.point_mm, "point_mm"), (&self.direction, "direction")] {
+            if values.iter().any(|v| !v.is_finite()) {
+                return Err(CommandError::new(
+                    ErrorCode::NonFiniteNumber,
+                    field,
+                    "value is not finite",
+                )
+                .with_rule("DV-ATTR-003"));
+            }
+        }
+        if self.point_mm.iter().any(|v| v.abs() > COORDINATE_CAP_MM) {
+            return Err(CommandError::new(
+                ErrorCode::LimitExceeded,
+                "point_mm",
+                "the pass point exceeds the coordinate cap",
+            )
+            .with_rule("DV-LIM-001"));
+        }
+        let squared = self.direction.iter().map(|v| v * v).sum::<f64>();
+        if !squared.is_finite() || (squared - 1.0).abs() > ORIENTATION_NORM_TOLERANCE {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "direction",
+                "the pass direction must be a unit vector",
+            ));
+        }
+        for (value, field) in [
+            (self.depth_mm, "depth_mm"),
+            (self.diameter_mm, "diameter_mm"),
+        ] {
+            if !value.is_finite() {
+                return Err(CommandError::new(
+                    ErrorCode::NonFiniteNumber,
+                    field,
+                    "value is not finite",
+                )
+                .with_rule("DV-ATTR-003"));
+            }
+            if value <= 0.0 {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    field,
+                    "the pass depth and diameter are positive",
+                ));
+            }
+            if value > DIMENSION_CAP_MM {
+                return Err(CommandError::new(
+                    ErrorCode::LimitExceeded,
+                    field,
+                    "the pass depth and diameter stay within the dimension cap",
+                )
+                .with_rule("DV-LIM-001"));
+            }
+        }
+        Ok(())
+    }
+
+    /// SHA-256 of a versioned binary encoding of the validated arguments, with signed zero
+    /// normalized, as for [`AddHole::content_fingerprint`]. It is *not* the F04 canonical
+    /// form and must not be sent over a wire.
+    pub fn content_fingerprint(&self) -> Result<ContentDigest, CommandError> {
+        self.validate_arguments()?;
+        let bad = || {
+            CommandError::new(
+                ErrorCode::NonFiniteNumber,
+                "pass",
+                "value cannot be encoded",
+            )
+            .with_rule("DV-ATTR-003")
+        };
+        let mut bytes = Vec::with_capacity(112);
+        bytes.extend_from_slice(b"BeamCraft/A10/CutByPass/v1\0");
+        bytes.extend_from_slice(self.target_id.as_bytes());
+        bytes.extend_from_slice(self.operation_id.as_bytes());
+        for v in self
+            .point_mm
+            .iter()
+            .copied()
+            .chain(self.direction)
+            .chain([self.depth_mm, self.diameter_mm])
+        {
+            bytes.extend_from_slice(&canonical_f64_bytes(v).map_err(|_| bad())?);
+        }
+        Sha256::digest(&bytes).map_err(|_| {
+            CommandError::new(ErrorCode::LimitExceeded, "content", "content is too large")
+                .with_rule("DV-LIM-001")
+        })
+    }
+}
+
+/// The identity derived from `op` for its generated record `index` (the bolt group's holes of
+/// A14.4 and the portions a directional pass cuts): the operation's UUIDv7 with its random
+/// bits replaced by the hash of the pair. The same operation derives the same identities, so
+/// a retry authors the same records and the committed result never depends on where fresh ids
+/// would come from.
+pub fn derived_op_id(op: OpId, index: usize) -> Result<OpId, CommandError> {
+    let mut seed = Vec::with_capacity(24);
+    seed.extend_from_slice(op.as_bytes());
+    seed.extend_from_slice(&(index as u64).to_le_bytes());
+    let unreadable = |message: &'static str| {
+        CommandError::new(ErrorCode::IntegrityError, "operation_id", message)
+    };
+    let digest = Sha256::digest(&seed)
+        .map_err(|_| unreadable("the generated record identity cannot be hashed"))?;
+    let mut bytes = *op.as_bytes();
+    for (slot, value) in bytes.iter_mut().skip(6).zip(digest.as_bytes()) {
+        *slot = *value;
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let uuid = beamcraft_model::id::Uuid7::from_bytes(bytes)
+        .map_err(|_| unreadable("the generated record identity is not a UUIDv7"))?;
+    Ok(OpId::from_uuid(uuid))
+}
+
 /// F04 section 7 `CutByLine` (A13): cuts a valid plate, beam or column with the plane through
 /// the line `point_a_mm`–`point_b_mm` and the given axis direction, keeping one side. The plane
 /// is derived once at admission and stored as an ordinary `plane_cut` record; the line itself is
@@ -2542,7 +2685,7 @@ impl FitEndToLine {
 
 /// F04 section 7 `CutByPolygon` (A13): cuts a valid plate with the prism of a closed polygon in
 /// plate-local XY swept through the whole thickness, removing the material inside it — or, since
-/// the member slice of epic #556, a valid member with the prism of a closed polygon in the
+/// the member slice of epic axisrow/BeamCraft#556, a valid member with the prism of a closed polygon in the
 /// member-hole frame swept through the whole body along a section-plane direction. The polygon
 /// admission is the kernel's (clockwise, simple, strictly inside the walls, clear of every other
 /// record), exactly as for a hole; the record is a cut, not a hole. A member cut is a through
@@ -7429,6 +7572,113 @@ mod tests {
         assert_eq!(move_error.code, ErrorCode::NonFiniteNumber);
         assert_eq!(move_error.field, "move_mm");
         assert_eq!(move_error.rule_id, Some("DV-ATTR-003"));
+    }
+
+    /// Pins the identities `derived_op_id` derives. The bolt adapter derived its generated
+    /// holes' identities with the same rule before it moved here, so records that stores
+    /// already hold keep their identities only while these values stay put.
+    #[test]
+    fn a_derived_record_identity_is_pinned() {
+        let op = OpId::parse("019a7bf0-0000-7000-8000-0000000000c0").unwrap();
+        for (index, expected) in [
+            (0_usize, "019a7bf0-0000-73de-bf9a-6578ba57ad2a"),
+            (1, "019a7bf0-0000-7e07-9b1c-174026556f29"),
+            (2, "019a7bf0-0000-7395-9847-50c957c22847"),
+            (17, "019a7bf0-0000-7ea5-92ab-cdc9630292fa"),
+        ] {
+            assert_eq!(
+                derived_op_id(op, index).unwrap().to_string(),
+                expected,
+                "index {index}"
+            );
+        }
+    }
+
+    /// Pins the `A10/CutByPass/v1` bytes and the argument rules of the directional pass: a
+    /// changed byte layout here would replay an accepted pass as `OP_ID_REUSE`.
+    #[test]
+    fn the_cut_by_pass_v1_fingerprint_is_pinned_and_its_arguments_are_admitted() {
+        let pass = CutByPass {
+            target_id: id(5),
+            operation_id: OpId::parse("019a7bf0-0000-7000-8000-0000000000c0").unwrap(),
+            point_mm: [250.0, 400.0, 1.0],
+            direction: [0.0, 0.0, -1.0],
+            depth_mm: 12.5,
+            diameter_mm: 22.0,
+        };
+        let base = pass.content_fingerprint().unwrap();
+        assert_eq!(
+            base.to_string(),
+            "e6cb5ffbf6fcb599a636450d7a7e22bb08fa7cdd6147d98f02661d6352db31f2"
+        );
+        // Every distinct argument changes the digest.
+        for changed in [
+            CutByPass {
+                target_id: id(6),
+                ..pass
+            },
+            CutByPass {
+                operation_id: OpId::parse("019a7bf0-0000-7000-8000-0000000000c1").unwrap(),
+                ..pass
+            },
+            CutByPass {
+                point_mm: [250.0, 401.0, 1.0],
+                ..pass
+            },
+            CutByPass {
+                direction: [0.0, 0.0, 1.0],
+                ..pass
+            },
+            CutByPass {
+                depth_mm: 12.6,
+                ..pass
+            },
+            CutByPass {
+                diameter_mm: 23.0,
+                ..pass
+            },
+        ] {
+            assert_ne!(changed.content_fingerprint().unwrap(), base);
+        }
+        // A unit direction, a positive depth and diameter within the cap, a finite point.
+        let field = |pass: CutByPass| pass.validate_arguments().unwrap_err().field;
+        let code = |pass: CutByPass| pass.validate_arguments().unwrap_err().code;
+        assert_eq!(
+            field(CutByPass {
+                direction: [0.0, 0.0, 2.0],
+                ..pass
+            }),
+            "direction"
+        );
+        assert_eq!(
+            field(CutByPass {
+                depth_mm: 0.0,
+                ..pass
+            }),
+            "depth_mm"
+        );
+        assert_eq!(
+            field(CutByPass {
+                diameter_mm: -1.0,
+                ..pass
+            }),
+            "diameter_mm"
+        );
+        assert_eq!(
+            code(CutByPass {
+                point_mm: [f64::NAN, 0.0, 0.0],
+                ..pass
+            }),
+            ErrorCode::NonFiniteNumber
+        );
+        assert_eq!(
+            code(CutByPass {
+                depth_mm: DIMENSION_CAP_MM + 1.0,
+                ..pass
+            }),
+            ErrorCode::LimitExceeded
+        );
+        assert!(pass.validate_arguments().is_ok());
     }
 
     /// Pins the `A10/BendPlate/v1` and `A11/CreateLoftedPlate/v1` bytes: the digests of one

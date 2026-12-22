@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The steel readers of a stored layer (#388 slice): the loaded-content checks of a plate's
+//! The steel readers of a stored layer (axisrow/BeamCraft#388 slice): the loaded-content checks of a plate's
 //! contour, holes, hole records, member-hole records and cut records, the connection checks,
 //! the cross-element `bim:connects` rules and the cut-record admission. Extracted from the
 //! platform's `validate.rs` unchanged; the discipline reversal moved them to `crates/steel`,
@@ -293,6 +293,7 @@ pub(super) fn member_hole_records(prim: &Prim) -> Result<(), Diagnostic> {
         "steel:mhole:extentFromMm",
         "steel:mhole:extentToMm",
         "steel:mhole:generatedBy",
+        "steel:mhole:kinds",
     ];
     let declared: Vec<bool> = names.iter().map(|name| present(name)).collect();
     if declared.iter().all(|seen| !seen) {
@@ -333,6 +334,7 @@ pub(super) fn member_hole_records(prim: &Prim) -> Result<(), Diagnostic> {
         || counts.len() != from.len()
         || counts.len() != to.len()
         || counts.len() != owners.len()
+        || counts.len() != kinds.len()
     {
         return Err(invalid());
     }
@@ -352,6 +354,15 @@ pub(super) fn member_hole_records(prim: &Prim) -> Result<(), Diagnostic> {
             return Err(invalid());
         };
         if !owner.is_empty() && !uuid7(owner) {
+            return Err(invalid());
+        }
+    }
+    // Every record kind is the amendment's hole token or the A13 polygon-cut one.
+    for kind in kinds {
+        let Value::Text(kind) = kind else {
+            return Err(invalid());
+        };
+        if crate::model::command::MemberHoleKind::parse(kind).is_none() {
             return Err(invalid());
         }
     }

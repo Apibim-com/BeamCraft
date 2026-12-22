@@ -1,9 +1,9 @@
 # Q03: model checks contract draft (`check-model`), version 0.1.0
 
-Status: **draft.** This document is the slice 1 contract of [axisrow/BeamCraft#634](https://github.com/axisrow/BeamCraft/issues/634)
-(delivery task [axisrow/BeamCraft#661](https://github.com/axisrow/BeamCraft/issues/661)): it defines what the
+Status: **draft.** This document is the slice 1 contract of [fork issue axisrow/BeamCraft#634](https://github.com/axisrow/BeamCraft/issues/634)
+(delivery task [fork issue axisrow/BeamCraft#661](https://github.com/axisrow/BeamCraft/issues/661)): it defines what the
 `check-model` harness checks, against what basis, with what tolerances and report semantics.
-Slices 2–5 and the follow-ups of epic #634 (#721–#728, #741) implement it; every change of
+Slices 2–5 and the follow-ups of epic axisrow/BeamCraft#634 (axisrow/BeamCraft#721–axisrow/BeamCraft#728, axisrow/BeamCraft#741) implement it; every change of
 behaviour changes the code and this document together, and the "Validated" and "Amended"
 paragraphs of section 7.1 record what each delivery proved. The normative research of
 section 3 was retrieved on 2026-11-15; unverified rules stay outside the supported set.
@@ -63,7 +63,8 @@ Each planned check is classified by what kind of basis it may consume:
 | `WELD_WITHOUT_CONTACT` | owner constraint or normative | gap at the validated local joint outside the permitted range; v0.1 checks it only against an explicit owner gap requirement — no normative permitted-gap rule is supported yet (section 3.3): a declared weld connection with neither a recorded gap requirement nor a supported rule is `unknown` (`no_supported_rule`), and with no declared connection to judge the check is `not_applicable`; unvalidated local attachment is `unknown` too |
 | `CONTACT_WITHOUT_CONNECTION` | owner constraint + geometric | a contact that declared joint intent requires to be connected has no such connection; contact alone never proves a weld is needed |
 | `CORNER_NOT_CUT` | owner constraint + geometric | a required corner cut is absent, undersized, or does not provide the recorded local clearance — including the dependent weld-clearance judgement of section 4.4, which rides this token; v0.1 checks existence and size only against recorded requirements — no normative existence rule for this joint is supported (section 3.2) |
-| `CORNER_OVERCUT` | owner constraint | a cut exceeds the upper edge of the recorded requirement's acceptance band (section 7.3): the explicitly recorded size is itself the upper bound #634 allows, and a recorded standalone maximum tightens it; no normative upper bound exists (section 3.2); with no recorded corner-cut requirement at all the check is `not_applicable` |
+| `CORNER_OVERCUT` | owner constraint | a cut exceeds the upper edge of the recorded requirement's acceptance band (section 7.3): the explicitly recorded size is itself the upper bound axisrow/BeamCraft#634 allows, and a recorded standalone maximum tightens it; no normative upper bound exists (section 3.2); with no recorded corner-cut requirement at all the check is `not_applicable` |
+| `DERIVED_MISMATCH` | owner constraint + geometric | the extent of the target's final evaluated body along a recorded world axis lies outside the recorded size widened by its recorded tolerance (section 7.3); the size is a recorded derivation — a pinned calculator rule, its inputs and what they were read from (section 15.5) — which the calculator re-derives when it is recorded and the check never recomputes; with no recorded derived requirement the check is `not_applicable`; a target that is no evaluated part of the checked revision is `unknown` (`target_unresolved`) |
 
 A check requested but not in this table is `unknown` with reason `unsupported_rule`; it never
 enters the supported set and never reports pass or fail. Unverified rules stay unknown: that is
@@ -79,8 +80,8 @@ automatic fixing or automatically changing cut geometry when related dimensions 
 
 ## 3. Normative research: the column-base joint
 
-The sample joint (from [axisrow/BeamCraft#559](https://github.com/axisrow/BeamCraft/issues/559), corrected by
-[axisrow/BeamCraft#634](https://github.com/axisrow/BeamCraft/issues/634)): a base plate on a foundation, a column
+The sample joint (from [fork issue axisrow/BeamCraft#559](https://github.com/axisrow/BeamCraft/issues/559), corrected by
+[fork issue axisrow/BeamCraft#634](https://github.com/axisrow/BeamCraft/issues/634)): a base plate on a foundation, a column
 standing on it, and vertical stiffener ribs between the column flanges. Each rib's **lower inner
 corner** — where the rib meets both the column flange and the base plate — carries a corner cut
 (clearance notch). The owner requested a **10 mm** cut for this example; that dimension is a user
@@ -177,6 +178,12 @@ A **gap requirement** records, for one declared connection (section 5): permitte
 maximum gap with tolerances, and basis `{ source: "owner" }`. It feeds `WELD_WITHOUT_CONTACT`
 in v0.1 without any normative rule.
 
+A **derived requirement** (section 15.5) records, for one target element and one world axis,
+one size the calculator derived: the pinned rule, the inputs as given, the name of the rule's
+result, the value, the tolerance on the comparison and what the inputs were read from. Its
+basis is the rule, not the owner's word: the calculator re-derives the value from the recorded
+rule and inputs when the requirement is created, and refuses what the rule does not give.
+
 Other requirement kinds are refused at admission in v0.1; unknown kinds never pass silently.
 
 ### 4.2 Independence and recalculation
@@ -208,7 +215,7 @@ the requirement's target is the corner, and a distant weld does not address it.
 The corner-cut requirement of section 4.1 locates one corner; the weld that passes it is a
 model fact, and the space the cut frees for that weld is a **dependent check** (section 4.2):
 changing a weld leg recomputes it, and the recorded requirement is never rewritten from it
-(#723). The basis is geometric; no normative number enters it, and a green clearance never
+(axisrow/BeamCraft#723). The basis is geometric; no normative number enters it, and a green clearance never
 certifies the weld.
 
 **Which weld counts.** Among the model's welds connecting the two recorded neighbours, the
@@ -231,7 +238,7 @@ along the two neighbour surfaces — translated along the qualifying weld's vali
 without re-orientation. That placement is the one placement of this check; the recorded A15
 solid itself sits at its own path start by the A15 frame rule and is not the judging geometry
 (section 7.1). The verdict is read on the **admitted leg**, the measure of section 7.1
-(#725): the largest `k` for which the fillet triangle of leg `k` at this corner — one vertex
+(axisrow/BeamCraft#725): the largest `k` for which the fillet triangle of leg `k` at this corner — one vertex
 at the corner, the other two at distance `k` along the two contact lines — contains no rib
 material of the final evaluated body **over the rib's full thickness**. The recorded leg `K`
 is compared with the admitted leg through the unchanged near-threshold rule of section 7.3,
@@ -255,7 +262,7 @@ its measurement with the recorded weld leg `K` as the bound it was compared agai
 coming from the weld record, so it cannot be mistaken for the explicit size requirement. The
 basis names the judged weld by its id.
 
-**No fix, and the conflict stated** (#723). A clearance finding never carries a fix: a larger
+**No fix, and the conflict stated** (axisrow/BeamCraft#723). A clearance finding never carries a fix: a larger
 cut and a smaller weld both repair it, and geometry does not choose a weld size (section 9) —
 a chamfer of the weld leg can itself overcut the recorded requirement. Its message says which
 repairs remain. A cut `c` clears the weld when `K + δ − t < c` and passes the size check when
@@ -294,7 +301,7 @@ missing. Consequences:
 
 Finding a weld record between two element IDs does not locate it at the joint. A weld's local
 attachment is **validated** against the final evaluated bodies, one authored path point at a
-time (#724): a point lies at the declared contact of the two connected parts when either
+time (axisrow/BeamCraft#724): a point lies at the declared contact of the two connected parts when either
 
 - it lies within the product tolerance of **both** surfaces — a tight fit; or
 - it lies **between the two facing surfaces**: it is outside the material of both parts, the
@@ -302,7 +309,7 @@ time (#724): a point lies at the declared contact of the two connected parts whe
   product tolerance with the distance between the two nearest surface points, so the point
   spans the contact rather than air beside it, and those two surface points **face each
   other**: each is the other's nearest point on its own part, within the product tolerance
-  (#724). A point lying on one part's surface away from the joint fails the last condition —
+  (axisrow/BeamCraft#724). A point lying on one part's surface away from the joint fails the last condition —
   its own surface point is the point itself, and the other part's nearest point lies elsewhere
   on that surface, not across an opening — and so does a point on a part's far face, whose
   nearest point on the other part lies across that part's own material.
@@ -360,18 +367,18 @@ cap triangles and plane-cut half-spaces, then compare with the final closed mesh
 part. Slice 2 validated a simpler method that satisfies the same requirements, and the contract
 below stays what any implementation must satisfy, not the algorithm:
 
-**Validated in slice 2 (2026-11-15), amended for #722 and #740 (2026-11-17).** The
+**Validated in slice 2 (2026-11-15), amended for axisrow/BeamCraft#722 and axisrow/BeamCraft#740 (2026-11-17).** The
 implementation compares the two **final evaluated closed meshes** directly (`kernel::contact`):
 the surface facts — strict crossing, coplanar face contact, edge/point touch, separation,
 full containment — are decided by the kernel's exact predicates and are properties of the
 surfaces, so they cannot depend on a triangulation or on an artificial decomposition; there
-are no internal faces to offset. The measured depth is the sampled measure (#740): the two
+are no internal faces to offset. The measured depth is the sampled measure (axisrow/BeamCraft#740): the two
 meshes' vertices, per-face interior probes (exact midpoint chains), and — per surface edge
 (an edge whose adjacent triangles are not coplanar, so the edge set is a property of the
 surface) — the midpoint between that edge's consecutive strict crossings of the other shell
-(#722's crossing reading, folded into the samples). The edge traversal reaches both a
-through-penetration whose overlap carries no vertex or probe of either body (#722) and a
-last-place placement dip whose sliver is thinner than a coordinate step (#721); the value is
+(axisrow/BeamCraft#722's crossing reading, folded into the samples). The edge traversal reaches both a
+through-penetration whose overlap carries no vertex or probe of either body (axisrow/BeamCraft#722) and a
+last-place placement dip whose sliver is thinner than a coordinate step (axisrow/BeamCraft#721); the value is
 a deterministic lower bound, invariant under re-triangulations that keep the vertex set, and
 never depends on where vertices or probes happen to lie. The crossing run — the largest
 inside run of a strictly crossing surface edge, with the intervals decided by exact midpoint
@@ -379,7 +386,7 @@ classifications — stays the last resort for a proven surface crossing the samp
 read at all; a run that cannot be decided (a flush wall or a graze puts an interval midpoint
 on a surface, or a pierce parameter is not representable) reports no value. A proven
 crossing that neither measure can read reports `unknown` (`indeterminate`), never a guess.
-The adversarial cases of #634 are exercised in `kernel::contact::tests` and
+The adversarial cases of axisrow/BeamCraft#634 are exercised in `kernel::contact::tests` and
 `steel::engine::check::tests`: face contact, edge/point contact, separation, containment
 without a surface meeting, corner overlap, rotated placements, diagonal-flip
 re-triangulations, and the through-penetration with no vertex of either body inside the
@@ -410,7 +417,7 @@ The requirements any implementation must satisfy:
 **Validated in slice 3 (2026-11-15).** Local weld attachment and the local gap are measured
 against the two final evaluated meshes with the kernel's exact point-to-triangle distances: a
 weld is locally attached when every authored path point lies at the declared contact — within
-the product tolerance of both surfaces, or between the two facing surfaces (section 5.1, #724)
+the product tolerance of both surfaces, or between the two facing surfaces (section 5.1, axisrow/BeamCraft#724)
 — and a pathless A06 weld has no placed solid at the joint, so it is never locally attached.
 The opening at a path point is the sum of its distances to the two surfaces. The gap
 requirement applies over the **whole polyline**, not its smallest sample: the lower bound
@@ -418,7 +425,7 @@ judges the minimum opening, and the upper bound judges the maximum. A measured p
 the acceptance band proves a failure. Passing requires bounds covering every segment;
 unresolved coverage or an exhausted work budget stays `unknown` (`indeterminate`).
 
-**Amendment for #749.** Segment bounds use the distance function's geometry: distance to a
+**Amendment for axisrow/BeamCraft#749.** Segment bounds use the distance function's geometry: distance to a
 surface is 1-Lipschitz, so the summed opening is 2-Lipschitz; distance to any one closed triangle
 is convex, so its maximum on a segment is bounded by the larger endpoint distance. Adaptive
 subdivision tightens these conservative bounds, with the same mesh uncertainty and physical
@@ -426,12 +433,12 @@ band of section 7.3. Exact zero needs a surface proof covering the entire path; 
 membership alone cannot prove it across a hole or retreat. A coverage proof that the bounded
 method cannot establish remains unknown, never green. Local attachment still consumes the
 validated points of section 5.1, including any additional points the gap check visits. The slice-3 ceiling "a permitted range beyond roughly twice the
-contact tolerance can never be satisfied by an attached weld" is dropped by #724 (2026-11-16):
+contact tolerance can never be satisfied by an attached weld" is dropped by axisrow/BeamCraft#724 (2026-11-16):
 the between-surfaces attachment test spans openings of any size, and the span's agreement
 check (summed distances versus the distance between the nearest surface points) is what the
 near-threshold rule decides.
 
-**Validated in slice 4 (2026-11-16), amended for #725 and #746.** The corner-cut rules derive
+**Validated in slice 4 (2026-11-16), amended for axisrow/BeamCraft#725 and axisrow/BeamCraft#746.** The corner-cut rules derive
 the requirement's corner from the final evaluated geometry and the two neighbour bodies on every
 run, never from an authored contour vertex: an authored contour edge is a **contact line** of
 the neighbour its evaluated wall provably touches along a stretch (at least two distinct
@@ -445,7 +452,7 @@ or as a plane cut leaves the same contact lines and receives the same candidates
 candidate set from being established (`indeterminate`); a faceted arc vertex between a
 rounding's tangent points lies on no contact line and decides nothing.
 
-The cut is measured on the rib's final body over its full thickness by two values (#725's
+The cut is measured on the rib's final body over its full thickness by two values (axisrow/BeamCraft#725's
 measure): the **admitted leg** — the largest `k` for which the triangle with one vertex at
 the derived corner and the other two at distance `k` from it along each neighbour's surface
 contains no rib material; for a chamfer it is the smaller leg, for a rounding of radius `R`
@@ -458,7 +465,7 @@ follow the arc faceting. The admitted leg is the least projection sum onto the c
 contact lines over all evaluated mesh vertices inside the corner's forward quadrant, scaled
 by the corner angle — sampled on the body, so a value sits within the body's reported mesh
 bound. A rounding and a chamfer with the same setbacks differ in the admitted leg: that is
-the non-equivalence #634 describes. The admitted leg goes through the acceptance band
+the non-equivalence axisrow/BeamCraft#634 describes. The admitted leg goes through the acceptance band
 `[required − tolerance, upper edge]`'s lower edge — determinately below is `CORNER_NOT_CUT`
 with `measured_mm` the admitted leg — and the largest setback through its upper edge, which
 the recorded standalone `upper_bound` replaces — determinately above is `CORNER_OVERCUT`
@@ -476,7 +483,7 @@ when the rib carries no plane cut, that vertex exists, its treatment is absent o
 the adjacent vertices carry no treatments, the corner really turns, and the required leg fits
 both adjacent edges.
 
-**Added by #723 (2026-11-16).** The dependent clearance check (section 4.4) reads its
+**Added by axisrow/BeamCraft#723 (2026-11-16).** The dependent clearance check (section 4.4) reads its
 admitted leg from the final body with the kernel's contact facts: the fillet triangle of leg
 `k` grows from the derived corner along the corner's two contact lines — the contact lines
 the corner derivation (above) establishes for the two neighbours, which run along the
@@ -491,7 +498,7 @@ re-orientation and does not re-orient by the weld's recorded `side` (the sides a
 the corner's geometry, section 4.4), and the recorded A15 solid stays the weld's own placed
 body — anchored at its path start by the A15 frame rule — not the judging geometry.
 
-**Amended by #741 (2026-11-17).** A **coincident face** — a pair of meeting triangles, one
+**Amended by axisrow/BeamCraft#741 (2026-11-17).** A **coincident face** — a pair of meeting triangles, one
 of each shell, in one exact plane, overlapping in area and facing the same way — proves an
 interior overlap: both closed, consistently oriented shells keep their material on the inward
 side of the shared area. A duplicate part shares every face this way, and no edge crosses the
@@ -512,7 +519,7 @@ midpoint the classification leaves unresolved, contributes nothing; and rotated 
 re-admitted from their evaluated vertices without re-certification, so a near-degenerate
 sliver whose orientation flips in rounding could read as a coincident face.
 
-**Amended by #721 (2026-11-17).** The contact decision's boundary case is decided at the
+**Amended by axisrow/BeamCraft#721 (2026-11-17).** The contact decision's boundary case is decided at the
 shell level: a segment that pierces the other shell's plane exactly on a triangle's edge or
 vertex proves a crossing only through the local surface around the point — the star of
 triangles sharing that edge, or all triangles at the shared vertex — each of whose planes the
@@ -558,11 +565,11 @@ mesh approximation and half the contact tolerance together. Then:
 - pass/fail only when the interval lies **strictly inside** the acceptance region or **strictly
   outside** it — that is, `δ` is tested at the band edges of the acceptance region, and the
   recorded `tolerance_mm` therefore widens what is accepted, not just what is reported;
-- a band edge at or below the physical floor of the measured quantity cannot straddle (#724):
+- a band edge at or below the physical floor of the measured quantity cannot straddle (axisrow/BeamCraft#724):
   no physical value lies beyond it. A measured gap is never negative, so a permitted-range
   lower edge at or below zero is never tested — only the upper edge decides there. A measured
   zero still carries `δ`, so it passes `[0, max]` only when `max + tolerance` exceeds `δ`;
-- an **exact contact at the weld** is not a measurement (#724): when the exact predicates prove that every segment of the
+- an **exact contact at the weld** is not a measurement (axisrow/BeamCraft#724): when the exact predicates prove that every segment of the
   polyline lies on both surfaces, the parts meet along the whole path and the opening is exactly zero, with no physical tolerance band around it.
   It passes any range whose lower edge `min − tolerance` is at or below zero — "contact
   required" `[0, 0]` with no tolerance included — and fails a range that requires an opening.
@@ -635,7 +642,7 @@ require recorded inputs the model must already contain.
   `null`. Parameterized chamfers, contour-authored chamfers and plane cuts that produce
   equivalent final geometry receive equivalent results; a rounding with equal setbacks is **not**
   equivalent (different freed space at a right-angle corner) and must not receive the same fix.
-  The dependent weld-clearance finding of section 4.4 carries no fix at all (#723).
+  The dependent weld-clearance finding of section 4.4 carries no fix at all (axisrow/BeamCraft#723).
 - The workflow is: apply one fix, **recheck**, then select the next fix — commands from an
   earlier report may no longer apply. There is no promise that blindly executing every hint
   reaches green; a contact that does not require a weld never receives an unconditional
@@ -762,3 +769,259 @@ The acceptance fixtures follow axisrow/BeamCraft#634's acceptance list; what sli
    leave them unknown; a context selection alone (section 6) never activates a rule.
 4. The owner decision on automatic cut geometry (recalculation versus editing) stays open and
    is recorded in `docs/plan/decisions.md`; this contract assumes it is not granted.
+
+## 14. Approved task requirements
+
+The task runner binds a specification to an initialized project before modelling begins. The
+owner or a trusted template workflow prepares and approves the file. The runner supplies the
+file path as `BEAMCRAFT_TASK_SPEC` and the approved SHA-256 of its exact bytes as
+`BEAMCRAFT_TASK_SPEC_SHA256`. Keep the digest in the runner's trusted configuration and supply
+both settings to every BeamCraft process for the task. The process snapshots the validated
+specification on first use. An approved change supplies a new digest and starts a new process
+or session.
+
+The file is UTF-8 JSON, at most 64 KiB. Version 1 has a `version` of `1`, a `project_id`
+UUIDv7, a `requirements` array and an optional `template` object. After template expansion
+there must be 1 to 128 requirements. Each requirement applies to the specified model fact
+even if the builder omits its target or associated record. This follows the distinction
+between applicability and requirements in the [buildingSMART IDS specification guide](https://github.com/buildingSMART/IDS/blob/development/Documentation/UserManual/specifications.md).
+
+| Requirement `type` | Other fields | Evidence checked |
+| --- | --- | --- |
+| `element` | `id`, `kind` | An active element has the specified UUID and element kind. |
+| `absent_element` | `id` | No active element carries the specified UUID. |
+| `attribute` | `path`, `name`, `value` | A composed prim has the specified typed value. Value checks can require an authored operation record, such as `steel:cut:operationId`. |
+| `relationship` | `path`, `name`, `targets` | The composed relationship has exactly the specified ordered prim paths. |
+| `layer` | `name`, `sha256` | The verified manifest contains the named layer with the approved digest. |
+| `corner_cut` | `target`, `neighbours`, `required_mm`, `tolerance_mm`, `purpose`, optional `upper_bound` | The active rib and both neighbours are present. A unique model record agrees with the approved requirement. The final geometry independently meets the approved dimension. The optional `upper_bound` carries `max_mm` and `tolerance_mm`. |
+| `required_check` | `target`, `check` | An explicitly requested assessment outside the supported evaluators is reported as `unknown` with `TASK_CHECK_UNSUPPORTED`. |
+
+The `column_base_v1` template requires `type`, seven distinct element IDs in the fields
+`footing`, `pedestal`, `base_plate`, `column`, `rib_a`, `rib_b`, `assembly`, and the
+dimensions `required_mm` and `tolerance_mm`. It requires the six parts in the same assembly
+and a clearance cut at both inner rib corners adjoining the base plate and the column. This
+template represents the axisrow/BeamCraft#559 model with the footing and pedestal authored as columns. Its
+dimensions are supplied by the approved task. Extra requirements can specify the plate
+thickness or a recorded column trim. [fork issue axisrow/BeamCraft#559](https://github.com/axisrow/BeamCraft/issues/559)
+
+For each approved corner, a missing record produces `TASK_CORNER_RECORD_MISSING`. A different
+size, tolerance, purpose or bound produces `TASK_CORNER_RECORD_MISMATCH`. BeamCraft measures
+the final solid against the approved dimensions in either case. A missing part or a contradicted
+model fact produces `TASK_MODEL_MISMATCH`. The verdict is `red` if any known requirement
+fails. Ambiguous geometry, invalid or unreadable approval, partial scope and unsupported
+assessments produce `unknown` when no known failure applies. A standalone geometry check with
+no task configuration reports `task.status: "unknown"` and `TASK_APPROVAL_MISSING` alongside
+the ordinary geometry status.
+
+Task-bound replies carry the verified revision ID, manifest digest, status and approval
+digest when available. `task.findings` reports task facts with a stable code, target, expected
+and actual values. A requirement index addresses the approved array followed by the template's
+expanded requirements. Large values may be summarized in diagnostics. `findings` contains
+the Q03 geometry diagnostics and `findings_total` counts those diagnostics. Write and export
+summaries include `unchecked` rows with the affected elements and reasons for unavailable
+geometry checks.
+`check-model --revision UUID --offset N` reads a retained result even if the head has moved.
+
+Successful model writes and store-backed exports return `checks` alongside their operation
+outcome. They keep their normal exit codes for red and unknown results. An open batch
+reports `draft_not_evaluated` until the commit evaluates the published revision. A completed
+check of the committed store preserves the open batch even when the check is red. When an
+adapter cannot identify a verified model revision, its successful result carries an
+`unknown` reason.
+
+Task-bound write and export replies include the first 32 geometry findings and unchecked
+element rows. BeamCraft sends subsequent pages
+automatically as JSON lines on stderr with `outcome: "task_checks"`. Each page identifies
+the same revision and approval digest, with an `offset` and `next_offset`. A binary
+`export-view --out -` result keeps its bytes on stdout and sends its checks on stderr. The
+same channel carries checks that exceed a command or script reply's budget. The task runner
+must capture both streams and deliver the check reports to the model. The legacy
+`BEAMCRAFT_CHECKS_SUMMARY=off` setting applies to standalone model checks.
+
+The CLI command registry is the operation inventory. `beamcraft commands` exposes the
+current command names, families, access and options. The axisrow/BeamCraft#559 audit covers write entries
+taking `--store`, `--workspace-dir` or `--model-store`, as well as the project creation, batch
+commit, script and early export routes. Real-binary coverage of the axisrow/BeamCraft#559 reproduction
+exercises part creation and deletion, trim, assembly membership, authored records, revision
+reads, session and batch updates, publication, and IFC and view exports.
+
+### 14.1 Delivering a checked task screenshot
+
+The task launcher supplies the approved inputs to the builder before it prepares the script.
+It invokes `beamcraft run-script --store ROOT --file COMMANDS.json --task-screenshot FILE.png`
+and uses this command's result for delivery. For axisrow/BeamCraft#559 the approved inputs name both ribs
+and require 10 mm inner corner cuts with a 1 mm tolerance.
+
+Before executing any script line, the command validates the approval and checks that its
+project ID matches the initialized store. Missing or invalid approval returns a rejection
+with `checks.status: "unknown"` (reason `TASK_APPROVAL_MISSING` when both settings are absent).
+A valid specification for another project returns `red` with `TASK_PROJECT_MISMATCH`.
+Both refusals exit 2.
+
+After the script, the command checks the whole committed result and includes the final
+`checks` summary in the script reply. That summary names the checked revision, manifest
+digest and approved specification digest. A final verdict of `red` or `unknown`, a refused
+script command, or a batch abandoned at the end of the script exits 2 before rendering.
+The committed revisions and their diagnostics are available for correction.
+
+For a successful script with a `green` verdict, the native renderer checks the loaded view
+snapshot against the checked manifest digest before writing the PNG. It draws the snapshot
+with the default camera, catalogue colours and grids from that snapshot. The screenshot
+result appears under `task_screenshot`; a mismatch refuses with `BASE_REVISION_MISMATCH` and
+creates no PNG. Exit 0 in this mode requires a saved screenshot for the checked revision.
+The launcher delivers the PNG together with its check result. Ordinary scripts, saves,
+publication and diagnostic exports retain their check and exit behaviour.
+
+## 15. The dimension calculator (fork issue 858)
+
+Added 2026-12-18 by slice 1 of [fork issue axisrow/BeamCraft#858](https://github.com/axisrow/BeamCraft/issues/858). Rule 1 of
+section 1 keeps its meaning — the product invents nothing — and gains a second source beside the
+recorded requirement: **a derivation by a pinned rule from stated inputs**. `calc` is read-only:
+it changes no model and records nothing. The derived requirement as a `record-create` kind and
+`check-model` against it are section 15.5 (added 2026-12-19); the `check-calculations` audit and
+the rest of the `model` skill remain open. The design note is
+[`docs/design/calc.md`](../design/calc.md).
+
+### 15.1 Rules
+
+- **Geometry** rules rest on a geometric identity or on the engine's member frame
+  (`geom::MemberFrame`, F06 section 4) and carry no normative number.
+- **A standard rule enters the supported set only with a row of section 15.2**: document,
+  edition, clause, inputs and retrieval. A rule id that is not pinned is refused (`NOT_FOUND`)
+  with the pinned ids named, never guessed.
+- **A number the clause leaves to a design calculation is refused** (`DEPENDENCY_UNAVAILABLE`)
+  with that named. It is a missing input like any other, never "unreadable".
+- **A section is its centred rectangle.** The member rules assume material at +h/2 and −h/2 on
+  the vertical through the axis. `--profile` refuses for them a family without those faces — an
+  angle, a Z, an omega section, a custom outline — and says why; `section-frame`, which needs
+  only the box, takes every shape. A zero-length vector between two points is refused too: it
+  has no direction.
+- The applicable standard is a per-project choice (section 3.2, finding 4). Every pinned rule
+  carries its standard in its id, and no standard is selected by default.
+
+### 15.2 Pinned rules of SP 16.13330.2017
+
+Retrieved 2026-12-18 from the public text mirror of section 3.1 (the mirror axisrow/BeamCraft#634 cites), read as
+consolidated with its amendments up to No. 6. Facts are re-entered as our own data; no text or
+table is copied. `d` is the **hole** diameter, `t` the thinner and `T` the thicker element.
+
+| Rule | Clause | What it establishes | Inputs | Not computed |
+|------|--------|---------------------|--------|--------------|
+| `sp16-2017-bolt-spacing` | 14.2.2; Table 40, items 1 and 2, as amended by Changes No. 5 and No. 6 | least centre distance in any direction 2,5d, and 3d at Ryn of 540 N/mm² and above; least edge distance along the force 2d, and 2,5d on the same condition; across the force 1,5d at a cut edge and 1,2d at a rolled edge; greatest distances: the smaller of 8d or 12t in outer rows, 16d or 24t in middle rows in tension, 12d or 18t in compression, and 4d or 8t from an edge | `d`, `ryn`, `edge`, `t` | item 3 (staggered bolts, u + 1,5d), item 2g (1,3d in a friction connection), note 2 (1,35d for a single-bolt lattice connection) and note 5 (reduction by 14.2.9) |
+| `sp16-2017-hole-diameter` | 14.2.8; Table 40, note 1 | class A: d = db; class B: db + 1 mm in the structures the note names, db + 1, 2 or 3 mm otherwise | `db`, `class`, `clearance` | the clause leaves the choice among 1, 2 and 3 open: the clearance is an input, and one outside that set is refused |
+| `sp16-2017-fillet-weld` | 14.1.7 a), b) and d); Table 38 in the edition of Change No. 2 | kf at most 1,2t; least by joint type and T: 3, 4, 6, 10, 12, 16 mm for a T-joint with two-sided fillets, a lap and a corner joint and 3, 5, 8, 12, 16, 22 mm for a one-sided joint at T of 4–5, 6–10, 11–16, 17–22, 23–32 and 33–40 mm, while t is at least 0,6T; a lap of at least 5t | `t`, `T`, `joint` | above 40 mm, and when t is below 0,6T, the least leg is fixed by the calculation (notes 2 and 3) and is refused as named; 0,9t on a rounded edge (a), second sentence), the least length of c), and e) to g) |
+| `sp16-2017-truss-gap` | 15.2.3 | the gap between the edges of a lattice member and the chord at a node of a welded truss with gussets: (6t − 20) mm, at most 80 mm | `t`, the gusset | welded trusses with gussets only |
+
+### 15.3 Correction to section 3.1
+
+Source S2 describes the Table 38 minimum as given "by element thickness and steel strength
+class". In the edition of Change No. 2 the table has no strength column: its rows are the joint
+type and its columns T. Whether the table applies is decided by t against 0,6T (its footnote and
+note 3), not by the steel grade.
+
+### 15.4 Not pinned
+
+- The stiffener proportions of 8.5.9 and 7.3.3: the width formulas were read, but the thickness
+  formula is an image in the retrieved mirror, so no stiffener rule enters the supported set
+  until a text retrieval records it.
+- Every clause of EN 1993, AISC, RCSC and the other standards.
+- Structural design and the choice of a section by its loads are out of scope (issue 858); the
+  audit of slice 2 names the inputs such a design needs.
+
+### 15.5 Recorded derived requirements
+
+Added 2026-12-19 by the next slice of [fork issue axisrow/BeamCraft#858](https://github.com/axisrow/BeamCraft/issues/858),
+and extended the same day to points by its following slice. A value that a source does not show
+becomes a requirement once the model must meet it. A value is a size — a length of a rule — or a
+point:
+
+```text
+record-create --store ROOT --name TEXT --kind derived_requirement --target UUID
+    [--axis x|y|z | --measure axis-start|axis-end|top|underside]
+    --rule ID --input NAME=VALUE [--input NAME=VALUE ...] --result NAME --required-mm MM|X,Y,Z
+    --tolerance-mm MM --read-from TEXT
+```
+
+**What is recorded.** One value of one element: the target, the measure, the pinned calculator
+rule, the inputs as `calc` took them, the name of the rule's result, the value, the tolerance on
+the comparison (section 7.3) and what the inputs were read from — the drawing, the catalogue,
+the video, with their places. The measure is what the target's final evaluated body must give:
+
+| Form | Measure | What is judged |
+|------|---------|----------------|
+| a size, `--axis x`, `y` or `z` | the extent of the body along that world axis | the recorded size |
+| a point, `--measure axis-start` | where the member's axis meets the end face of its body at its first axis point | the recorded point `X,Y,Z` |
+| a point, `--measure axis-end` | where the member's axis meets the end face of its body at its second axis point | the recorded point `X,Y,Z` |
+| a point, `--measure top` | the top surface of the body on the vertical line through the recorded point | the recorded point `X,Y,Z`; its horizontal position is the station |
+| a point, `--measure underside` | the underside of the body on the vertical line through the recorded point | the recorded point `X,Y,Z`; its horizontal position is the station |
+
+The record carries the parts of the basis the issue names: the
+rule, the inputs and their provenance, and the value they derive. `--read-from` is required: a
+derivation rests on inputs that were read somewhere. The record is model data like the other
+requirements (section 4.1): it is created only by this command, removed only by `delete-element`,
+and nothing in the check writes it.
+
+**Admission re-derives the value.** Before anything is stored, the calculator runs the recorded
+rule over the recorded inputs and takes the recorded result. A rule that is not pinned
+(`NOT_FOUND`), an input the rule does not take or that is missing, a result the rule does not
+give, a result that is neither a length in millimetres nor a world point (an angle, a ratio, a
+direction), a value of the other form (a point recorded as a size, a size recorded as a point)
+and a value the rule does not derive are refused; the last refusal names both values. The agent
+records a value it has already computed, and the product proves it to be the rule's own: a
+number computed by hand, or copied from another calculation, never becomes a requirement. The
+stored value is then the recorded requirement (rule 2 of section 1): `check-model` compares the
+model with it and never recomputes or replaces it.
+
+**The check.** A size: `DERIVED_MISMATCH` measures the extent of the target's final evaluated
+body along the recorded world axis — the difference between its largest and smallest coordinates
+on that axis, the body's world box — and judges it against the recorded size through the
+recorded tolerance and the near-threshold rule (section 7.3), with the body's mesh approximation
+bound as the uncertainty of the measurement. A point: the rule reads the point of the target's
+final evaluated body that the measure names and judges its distance from the recorded point —
+the measured point must lie within the recorded tolerance of the recorded one — through the same
+near-threshold rule and with the same uncertainty. A pass is no finding. A failure carries the
+rule, the inputs, where they were read from and both values — for a point, both points and
+their distance — and no fix: whether the geometry or the inputs are wrong is not the check's to
+decide. A target inside the checked scope that is no evaluated part, or that the model does not
+carry at all, is `unknown` (`target_unresolved`); a target the model carries but the scope omits
+is not judged, like any element outside a subtree check. With no recorded derived requirement
+the rule is `not_applicable` for every element, and the coverage paragraph says so.
+
+**How a point is read.** Both measures read the final evaluated body, never the authored inputs
+alone.
+
+- *The axis end is one plane.* It is the plane of the body that faces the end of the axis, has
+  the whole body on one side, and is crossed by the axis inside the body's length. A member
+  trimmed by a plane cut therefore ends where the cut is, and the axis of a hollow or an open
+  section, which crosses no material, ends where its end face is.
+- *A surface is the last point of the line that is on or in the body.* The crossing of the
+  vertical line with the body is looked for on the mesh's triangles, which are a measurement
+  (section 7.2), and the kernel's exact point classification decides it: the point just beyond
+  must be strictly outside the body, the point just before on or inside it.
+
+A point the body does not give is `unknown` (`measure_unresolved`): the target is not a straight
+member (a plate, a polybeam, a curved member), no plane or several answer for an axis end (an
+end of faces that meet off the axis, as a cutting tool leaves them; a curved cut), the vertical
+line meets no surface of the body, or the classification cannot prove the crossing.
+
+**Recorded ceilings.**
+
+- A point is judged by its distance from the recorded point: an error along a surface, where the
+  measured point slides on the surface the recorded one lies on, counts like an error into it.
+  The world axes are not judged apart.
+- An axis end needs one planar end face, and a surface is read on a vertical line: the corners
+  of an end face, the axis of a member at a station and every other measure (a weld leg, a bolt
+  distance) have no recorded form yet.
+- The uncertainty of the measurement is at least half the contact tolerance (0.25 mm), so a
+  recorded tolerance at or below it can never pass: a body that meets the value exactly stays
+  `unknown` (`indeterminate`).
+- The size measure reads the world box of the final evaluated body, so a plane cut, a hole or an
+  end treatment that moves no extreme vertex of that axis changes nothing in what it measures.
+- `record-create` reads no library: the section size enters as the inputs `h` and `b`, and the
+  catalogue is named in `--read-from`.
+- A size is stored as the size slice stored it, with its axis and its value and no measure
+  attribute, and reads as it did. A point is stored with `bim:record:measure` and
+  `bim:record:requiredPointMm`, and no axis.
+- Not delivered: `check-calculations`, the audit that recomputes every derived value against the
+  authored geometry and lists a dimension without a basis; the `model` skill; every other
+  measure.

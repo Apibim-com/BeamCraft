@@ -7,14 +7,15 @@
 //! deterministic PDF page. Layout places the geometry 1:1 in paper millimetres, centred on
 //! the sheet. A drawing that cannot fit its sheet refuses instead of silently rescaling,
 //! because a rescaled print would misstate every drawn size against its model-millimetre
-//! label. The rendered page goes through the shared PDF writer, so fonts and symbols stay
-//! BeamCraft's own stroke geometry.
+//! label. The rendered page goes through the shared PDF writer, so text stays resolved
+//! filled glyph polygons and no font reaches the page.
 //!
 //! The page submits to the printer through CUPS `lp`, the native print service of macOS
 //! and Linux desktops: the PDF travels on stdin, so a submission leaves no temporary file.
 //! Any other platform refuses `BackendUnavailable` until a submission backend exists there.
 
 use super::Drawing;
+use super::font::DrawingFont;
 use super::pdf::{self, PagePath};
 use super::projection::{ALGORITHM, Projection};
 use super::svg::{bounds, dash_array, drafting_layers, stroke_groups};
@@ -32,25 +33,46 @@ pub const SHEET_MARGIN_MM: f64 = 10.0;
 
 /// Lays the exact resolved published geometry out 1:1, centred on `sheet`, with every
 /// drawn object on a visible layer, and renders the print-ready page through the PDF
-/// writer. The output stays bound to `version`; the caller's model and document are never
-/// touched. Content beyond the sheet margin refuses.
+/// writer. Text draws as filled glyph paths from `font`. The output stays bound to
+/// `version`; the caller's model and document are never touched. Content beyond the sheet
+/// margin refuses.
 pub fn export(
     drawing: &Drawing,
     version: DocumentVersionId,
     projection: &Projection,
     sheet: Sheet,
+    font: DrawingFont,
 ) -> Result<Vec<u8>, CommandError> {
     // A stored revision with a now-undrawable name or title exports as blanks; refuse the
     // drawn surface honestly instead (visual audit finding 11).
     drawing.ensure_drawable_text()?;
-    let (groups, _) = stroke_groups(projection)?;
-    let drafting = drafting_layers(drawing)?;
-    let [min_x, min_y, max_x, max_y] = bounds(
+    let (groups, label_fills, _) = stroke_groups(projection, font)?;
+    let drafting = drafting_layers(drawing, font)?;
+    let mut page_fills: Vec<super::svg::TextFills> = vec![label_fills];
+    page_fills.extend(drafting.iter().map(|layer| layer.fills.clone()));
+    let fills: Vec<pdf::PageFill> = page_fills
+        .iter()
+        .filter(|run| !run.is_empty())
+        .map(|run| pdf::PageFill {
+            contours: run.clone(),
+        })
+        .collect();
+    let [mut min_x, mut min_y, mut max_x, mut max_y] = bounds(
         groups
             .iter()
             .flatten()
             .chain(drafting.iter().flat_map(|layer| layer.strokes.iter())),
     );
+    for run in &page_fills {
+        for contour in run {
+            for [x, y] in contour {
+                min_x = min_x.min(*x);
+                min_y = min_y.min(*y);
+                max_x = max_x.max(*x);
+                max_y = max_y.max(*y);
+            }
+        }
+    }
     let [width_mm, height_mm] = sheet.size_mm();
     if max_x - min_x > width_mm - 2.0 * SHEET_MARGIN_MM
         || max_y - min_y > height_mm - 2.0 * SHEET_MARGIN_MM
@@ -89,7 +111,9 @@ pub fn export(
         strokes: layer.strokes.clone(),
         dash_mm: dash_array(layer.line_type),
     }));
-    pdf::write_page(width_mm, height_mm, &paths, origin, &spec.name, &keywords)
+    pdf::write_page(
+        width_mm, height_mm, &paths, &fills, origin, &spec.name, &keywords,
+    )
 }
 
 /// One printer submission request for an exact rendered page: the PDF bytes, the job name
@@ -286,6 +310,7 @@ mod tests {
                 generation: 42,
             },
             member: ElementId::parse(MEMBER).unwrap(),
+            subjects: Vec::new(),
             view: ViewSpec {
                 id: DrawingViewId::parse(B).unwrap(),
                 plane: Plane::Front,
@@ -323,6 +348,17 @@ mod tests {
                 label_mm: "1000".to_owned(),
             }),
         }
+    }
+
+    // These tests pin the default drawing font's bytes; a choice test lives in the font
+    // module, where the choice is made.
+    fn export(
+        drawing: &Drawing,
+        version: DocumentVersionId,
+        projection: &Projection,
+        sheet: Sheet,
+    ) -> Result<Vec<u8>, CommandError> {
+        super::export(drawing, version, projection, sheet, DrawingFont::Liberation)
     }
 
     #[test]

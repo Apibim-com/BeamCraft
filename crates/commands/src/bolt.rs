@@ -119,6 +119,10 @@ struct Model {
     /// The element-local box of every plate (contour extents and the material band of its
     /// `thickness_side`): the frame a generated hole is decided in (A14.4, issue 555).
     slabs: BTreeMap<ElementId, Bounds>,
+    /// The plates that carry bend records (A10): their material is folded out of the plane
+    /// the slab and the generated-hole decision read, so a group that generates holes does
+    /// not drill them.
+    folded: std::collections::BTreeSet<ElementId>,
     /// The world placement of every part: the frame a generated hole's polygon is mapped into
     /// (A14.4); any rotation is carried into the plate-local frame (issue 555).
     placements: BTreeMap<ElementId, Placement>,
@@ -472,6 +476,7 @@ type Geometry = (
     BTreeMap<ElementId, Placement>,
     std::collections::BTreeSet<ElementId>,
     BTreeMap<ElementId, Bounds>,
+    std::collections::BTreeSet<ElementId>,
     BTreeMap<ElementId, MemberHoleInput>,
 );
 
@@ -542,7 +547,7 @@ pub(crate) fn attach_bolt_scene(
         let mut placed = view.spec.placed()?;
         let far = geometry
             .as_ref()
-            .map(|(bounds, faces, _, _, _, members)| {
+            .map(|(bounds, faces, _, _, _, _, members)| {
                 steel::engine::bolt::far_faces_with_members(
                     &mut placed,
                     &spec,
@@ -592,6 +597,7 @@ fn world_geometry_for(
     let mut placements = BTreeMap::new();
     let mut members = std::collections::BTreeSet::new();
     let mut slabs = BTreeMap::new();
+    let mut folded = std::collections::BTreeSet::new();
     let mut member_inputs = BTreeMap::new();
     let profiles = profile_lookup(&decoded.definitions);
     for (authored, mesh) in &decoded.plates {
@@ -618,6 +624,9 @@ fn world_geometry_for(
             return Err(integrity("a committed plate has no contour points"));
         };
         slabs.insert(authored.id, [min, max]);
+        if !authored.bends.is_empty() {
+            folded.insert(authored.id);
+        }
         // The placement turns the local box: its world bounds contain every turned corner.
         let mut world_min = [f64::INFINITY; 3];
         let mut world_max = [f64::NEG_INFINITY; 3];
@@ -707,7 +716,35 @@ fn world_geometry_for(
             )?,
         );
     }
-    Ok((bounds, faces, placements, members, slabs, member_inputs))
+    Ok((
+        bounds,
+        faces,
+        placements,
+        members,
+        slabs,
+        folded,
+        member_inputs,
+    ))
+}
+
+/// A group that generates holes does not drill a folded plate (A10): the generated-hole
+/// decision reads the developed outline's box in the flat, which is not where the folded
+/// material lies. The plate stays a part the group connects; its holes are authored on the
+/// developed blank, by `add-hole` or by the directional pass.
+fn admit_drilled(model: &Model, inputs: &BoltGroupInputs) -> Result<(), Refusal> {
+    if inputs.resolved_hole_mode() == steel::model::fastener::HoleMode::None {
+        return Ok(());
+    }
+    if inputs.parts.iter().any(|part| model.folded.contains(part)) {
+        return Err(CommandError::new(
+            ErrorCode::UnsupportedGeometry,
+            "hole_mode",
+            "a bolt group does not drill a folded plate; add its holes with add-hole or the \
+             directional pass",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> {
@@ -717,6 +754,41 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
     let mut reader = Reader::default();
     let opened = reader.open(request.clone(), control)?;
     let prims = read_prims(&reader, &opened.context, control)?;
+    let (parts, bolts, groups) = records_of(&prims)?;
+    let mut model = Model {
+        parts,
+        bolts,
+        groups,
+        definitions: BTreeMap::new(),
+        bounds: BTreeMap::new(),
+        placements: BTreeMap::new(),
+        members: std::collections::BTreeSet::new(),
+        faces: BTreeMap::new(),
+        slabs: BTreeMap::new(),
+        folded: std::collections::BTreeSet::new(),
+        member_inputs: BTreeMap::new(),
+    };
+    let decoded = decode(&reader, &opened, control)?;
+    let (bounds, faces, placements, members, slabs, folded, member_inputs) =
+        world_geometry(&decoded)?;
+    model.bounds = bounds;
+    model.slabs = slabs;
+    model.folded = folded;
+    model.faces = faces;
+    model.placements = placements;
+    model.members = members;
+    model.member_inputs = member_inputs;
+    model.definitions = decoded.definitions;
+    Ok(model)
+}
+
+/// The records of one head before any plate geometry: the kind of every part, the placed A05
+/// bolts and the A14.3 groups, from the element records alone. A caller that needs only what
+/// a group lists and its hole mode takes none of the world geometry of the plates along, and
+/// so none of the ceiling of the bolt slice (a framed plate refuses a group).
+pub(crate) fn records_of(
+    prims: &[beamcraft_layer_engine::Prim],
+) -> Result<(Parts, Vec<BoltView>, Vec<BoltGroupView>), Refusal> {
     let by_path: BTreeMap<&str, ElementId> = prims
         .iter()
         .filter_map(|p| {
@@ -724,19 +796,10 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
             Some((p.path.as_str(), id))
         })
         .collect();
-    let mut model = Model {
-        parts: Parts::default(),
-        bolts: Vec::new(),
-        groups: Vec::new(),
-        definitions: BTreeMap::new(),
-        bounds: BTreeMap::new(),
-        placements: BTreeMap::new(),
-        members: std::collections::BTreeSet::new(),
-        faces: BTreeMap::new(),
-        slabs: BTreeMap::new(),
-        member_inputs: BTreeMap::new(),
-    };
-    for prim in &prims {
+    let mut parts = Parts::default();
+    let mut bolts = Vec::new();
+    let mut groups = Vec::new();
+    for prim in prims {
         let Some(id) = by_path.get(prim.path.as_str()).copied() else {
             continue;
         };
@@ -760,29 +823,20 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
             // The definition digest discriminates an A14.3 group from an A05 annotation group;
             // the structural validator has already refused a mixed property set.
             Some("connection") if property(prim, "steel:bolt:point1Mm").is_some() => {
-                model.groups.push(bolt_group_of(prim, id, &by_path)?);
+                groups.push(bolt_group_of(prim, id, &by_path)?);
                 PartKind::Other
             }
             Some("connection") => {
-                model.bolts.push(bolt_of(prim, id, &by_path)?);
+                bolts.push(bolt_of(prim, id, &by_path)?);
                 PartKind::Other
             }
             _ => PartKind::Other,
         };
-        model.parts.insert(id, kind);
+        parts.insert(id, kind);
     }
-    model.bolts.sort_by_key(|b| b.id);
-    model.groups.sort_by_key(|g| g.id);
-    let decoded = decode(&reader, &opened, control)?;
-    let (bounds, faces, placements, members, slabs, member_inputs) = world_geometry(&decoded)?;
-    model.bounds = bounds;
-    model.slabs = slabs;
-    model.faces = faces;
-    model.placements = placements;
-    model.members = members;
-    model.member_inputs = member_inputs;
-    model.definitions = decoded.definitions;
-    Ok(model)
+    bolts.sort_by_key(|b| b.id);
+    groups.sort_by_key(|g| g.id);
+    Ok((parts, bolts, groups))
 }
 
 /// The bolt group `id` as the operation committed at `sequence` created it: present in that
@@ -917,25 +971,13 @@ fn expected_spec(
     }
 }
 
-/// Deterministic record identity of generated hole `index` of the operation (A14.4): the
-/// operation's UUIDv7 with its random bits replaced by the hash of the pair. A retry of the
-/// same operation authors the same record identities, so the committed result never depends
-/// on where fresh ids would come from.
+/// Deterministic record identity of generated hole `index` of the operation (A14.4), as
+/// [`steel::model::command::derived_op_id`] derives it. A retry of the same operation authors
+/// the same record identities, so the committed result never depends on where fresh ids would
+/// come from.
 fn derived_op_id(op: OpId, index: usize) -> Result<OpId, Refusal> {
-    let mut seed = Vec::with_capacity(24);
-    seed.extend_from_slice(op.as_bytes());
-    seed.extend_from_slice(&(index as u64).to_le_bytes());
-    let digest = beamcraft_model::digest::Sha256::digest(&seed)
-        .map_err(|_| integrity("the generated hole identity cannot be hashed"))?;
-    let mut bytes = *op.as_bytes();
-    for (slot, value) in bytes.iter_mut().skip(6).zip(digest.as_bytes()) {
-        *slot = *value;
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x70;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let uuid = beamcraft_model::id::Uuid7::from_bytes(bytes)
-        .map_err(|_| integrity("the generated hole identity is not a UUIDv7"))?;
-    Ok(OpId::from_uuid(uuid))
+    steel::model::command::derived_op_id(op, index)
+        .map_err(|_| integrity("the generated hole identity is not a UUIDv7"))
 }
 
 /// The changes a group's generated holes add (A14.4 and the F06 member-hole amendment): the
@@ -1359,6 +1401,7 @@ pub fn create_bolt_group(
     // The hole decision shares the transaction: generate writes one record per crossing
     // fastener on every plate and on every member whose stack a fastener crosses, none
     // writes no part (A14.4, the F06 member-hole amendment).
+    admit_drilled(&model, &command.inputs)?;
     let holes = steel::engine::bolt::generate_holes(
         &command.inputs,
         &placed.row(),
@@ -1542,6 +1585,7 @@ pub fn update_bolt_group(
     // Editing regenerates the holes (bolt amendment section 6): the new decision replaces the
     // group's old records in the same transaction, and turning generate off removes them. A
     // group that never generated and stays quiet touches no part.
+    admit_drilled(&model, &command.inputs)?;
     let holes = steel::engine::bolt::generate_holes(
         &command.inputs,
         &placed.row(),
@@ -1885,6 +1929,7 @@ pub(crate) fn follow_moved_part(
             &model.member_inputs,
         )?;
         footprint = footprint.union(group_footprint)?;
+        admit_drilled(&model, &command.inputs)?;
         let holes = steel::engine::bolt::generate_holes(
             &command.inputs,
             &placed.row(),

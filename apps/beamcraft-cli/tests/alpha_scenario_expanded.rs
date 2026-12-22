@@ -5,7 +5,7 @@
 //! Expanded Q01 (fork issue axisrow/BeamCraft#318, upstream issue #334): one real-binary story that extends the
 //! delivered alpha scenario into the model tools, member holes, views/filters, user attributes
 //! and schedules, grids/levels, invalid-input and cancellation regressions, and exact stored
-//! outputs. Every command runs through the real binary's own dispatch; since `#738` the
+//! outputs. Every command runs through the real binary's own dispatch; since `axisrow/BeamCraft#738` the
 //! authoring segments ride `run-script` invocations (one process per segment, the session's
 //! own batch words compressing independent commands into one revision), while reads that
 //! carry assertions keep their own processes. No mock storage, renderer or geometry is
@@ -92,6 +92,9 @@ impl Story {
         fs::create_dir(root.join("instances-published")).unwrap();
         fs::create_dir(root.join("placement-published")).unwrap();
         fs::create_dir(root.join("empty-store")).unwrap();
+        // The fixture-owned empty configuration directory every spawn pins
+        // `BEAMCRAFT_CONFIG_DIR` to (the firm_layer pattern).
+        fs::create_dir(root.join("config")).unwrap();
         Self(root)
     }
 
@@ -103,6 +106,7 @@ impl Story {
     fn execute(&self, args: &[&str]) -> (i32, Json) {
         let output = Command::new(env!("CARGO_BIN_EXE_beamcraft"))
             .args(args)
+            .env("BEAMCRAFT_CONFIG_DIR", self.path("config"))
             .output()
             .unwrap();
         (
@@ -126,7 +130,7 @@ impl Story {
 
     /// Runs the lines as one `run-script` invocation over the store `name`, asserting the
     /// summary's outcome and each line's exit; returns each command's reply in order
-    /// (`#738`: one process for a whole authoring segment instead of one per command).
+    /// (`axisrow/BeamCraft#738`: one process for a whole authoring segment instead of one per command).
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         crate::support::script_lines(&self.0, &self.path(store), lines)
     }
@@ -190,7 +194,7 @@ fn volume_of(parts: &[(String, f64, String)], id: &str) -> f64 {
 const ASSEMBLY: &str = "019a7bf0-0000-7000-8000-00000000aa80";
 
 /// The lines every expanded-alpha store starts from: material, profile and the story
-/// draft (`#738`). One script replaces three processes.
+/// draft (`axisrow/BeamCraft#738`). One script replaces three processes.
 fn setup_lines(store: &str, draft_dir: &str) -> Vec<Scripted> {
     vec![
         Scripted::ok(&[
@@ -566,7 +570,7 @@ fn hole_area() -> f64 {
 #[test]
 fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     let s = Story::new();
-    // The setup and the frame ride two script invocations (`#738`); the replies are read
+    // The setup and the frame ride two script invocations (`axisrow/BeamCraft#738`); the replies are read
     // by the inspection below, exactly as the one-process commands answered before.
     s.script(
         "published",
@@ -581,7 +585,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
 
     // Model tools (split, copy, chamfer) change exactly the parts they name. The split cuts
     // the second column at mid height, so the halves sum to the closed-form column volume.
-    // One script carries the three tools and their inspections (`#738`); the replies
+    // One script carries the three tools and their inspections (`axisrow/BeamCraft#738`); the replies
     // answer in order (tool, inspection) three times.
     let tools = s.script("draft", &tool_lines(&s.path("draft")));
     let after_split = parts(&tools[1]);
@@ -614,7 +618,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
 
     // Undo returns the workspace across one operation; redo restores it. Workspace commands
     // address the workspace folder directly, without a store argument. Each ride is one
-    // script with the inspection that reads the result (`#738`).
+    // script with the inspection that reads the result (`axisrow/BeamCraft#738`).
     let undo_round = s.script(
         "draft",
         &[
@@ -648,7 +652,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     // plain member first: a transverse coordinate outside the section leaves no fit and
     // writes nothing (the axis point stays mid-member — at the member's end the end-cap
     // clearance would refuse first), and the successful hole after it proves that. The
-    // two heads and both holes ride one script (`#738`).
+    // two heads and both holes ride one script (`axisrow/BeamCraft#738`).
     let hole_round = s.script(
         "draft",
         &[
@@ -712,7 +716,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     // User attributes (I04): definitions are project data, values ride on any element, and
     // an undefined name or an off-choice value is refused, never stored silently. The
     // defines and the four values ride two batches, the reads and both refusals follow in
-    // the same script (`#738`; reply indices in `attribute_lines`).
+    // the same script (`axisrow/BeamCraft#738`; reply indices in `attribute_lines`).
     let attribute_round = s.script("draft", &attribute_lines(&s.path("draft")));
     assert_eq!(
         at(&attribute_round[10], &["attributes"])
@@ -744,7 +748,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     // Filters (V14): typed rules over the real frame through the engine evaluator. A query
     // never writes, a missing value never satisfies ne, and an unknown attribute refuses
     // instead of matching silently. The two heads and all four queries ride one script
-    // (`#738`; replies: head 0, queries 1-3, refusal 4, head 5).
+    // (`axisrow/BeamCraft#738`; replies: head 0, queries 1-3, refusal 4, head 5).
     let pinned_head = s.head("draft");
     fs::write(
         s.path("rule-plates.json"),
@@ -838,7 +842,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     let final_parts = parts(&s.ok("draft", "inspect-elements", &[]));
 
     // Grids and levels are storey model data the real store carries (T01/D2). The two
-    // objects ride one batch and the listings follow in the same script (`#738`).
+    // objects ride one batch and the listings follow in the same script (`axisrow/BeamCraft#738`).
     let grid_round = s.script("draft", &grid_lines(&s.path("draft")));
     assert_eq!(at(&grid_round[4], &["grids"]).array().unwrap().len(), 1);
     assert_eq!(at(&grid_round[5], &["levels"]).array().unwrap().len(), 1);
@@ -847,7 +851,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     // named views in the W01 camera prim layer beside the store. A view is display state:
     // the draft head and the layer bytes stay identical across every read and every
     // refusal, and each provenance-bearing save captures the draft revision it was taken
-    // against. The saves and the listing ride one script (`#738`; replies: head 0, saves
+    // against. The saves and the listing ride one script (`axisrow/BeamCraft#738`; replies: head 0, saves
     // 1-4, listing 5).
     let views_file = s.path("story-views.usda");
     let mut view_round_lines = vec![Scripted::ok(&[
@@ -912,7 +916,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     assert_eq!(at(listed, &["folders"]).array().unwrap().len(), 0);
     let layer_bytes = fs::read(&views_file).unwrap();
     // The apply, the duplicate-save refusal, the missing-view refusal and the head check
-    // ride one script (`#738`): the layer bytes and the model head stay identical.
+    // ride one script (`axisrow/BeamCraft#738`): the layer bytes and the model head stay identical.
     let apply_round = s.script(
         "draft",
         &[
@@ -973,7 +977,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
     );
 
     // Assembly, bolts and welds complete the frame under the pinned assembly identity
-    // (the original scenario keeps the details). One batch, one script (`#738`).
+    // (the original scenario keeps the details). One batch, one script (`axisrow/BeamCraft#738`).
     s.script("draft", &assembly_lines(&s.path("draft"), copy_id.as_str()));
 
     // Numbering and publication; the view bundle and BOM are then checked against the
@@ -999,7 +1003,7 @@ fn expanded_alpha_runs_tools_views_regressions_and_exact_outputs() {
 }
 
 /// The published surface of the expanded story (the second slice of the former single
-/// test, split at the publication checkpoint, `#738`): the view bundle round trip,
+/// test, split at the publication checkpoint, `axisrow/BeamCraft#738`): the view bundle round trip,
 /// snapshot/export, invalid-file and cancellation regressions, exact stored outputs
 /// (BOM, schedules), the full drawing document and the slice-D hole surface, all over
 /// the same numbered frame. The frame is re-authored compactly here — the draft-story
@@ -2479,7 +2483,7 @@ fn curved_and_poly_members_run_their_own_published_store() {
         at(arc_member, &["axis_length_mm"]).float().unwrap(),
         arc_length,
     );
-    assert!(at(arc_member, &["arc_deviation_mm"]).float().unwrap() <= 0.05);
+    assert!(at(arc_member, &["arc_deviation_mm"]).float().unwrap() <= 0.1);
     let arc_volume = at(arc_member, &["quantities", "volume", "mm3"])
         .float()
         .unwrap();

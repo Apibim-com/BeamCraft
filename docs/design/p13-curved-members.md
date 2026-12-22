@@ -27,11 +27,12 @@ sections are parallel-transported by G12 and authored roll on an arc is refused.
 
 ## Quantities and representation
 
-The [owner decision of 2026-12-12](../plan/decisions.md#2026-12-12) sets a 0.1 mm modeling
+The [owner decision of 2026-12-12](../plan/decisions.mdaxisrow/BeamCraft#2026-12-12) sets a 0.1 mm modeling
 tolerance. For P13, use a 0.1 mm chord deviation by default, including on long arcs.
 Use the [10 m chord, 12 m radius reproduction](https://github.com/Apibim-com/BeamCraft/issues/769#issuecomment-7584168835)
 as an acceptance case and check the reported `arc_deviation_mm` against that bound. The
-implementation described below uses 0.05 mm today.
+implementation described below already builds at that default in this fork (axisrow/BeamCraft#837); upstream
+still builds at 0.05 mm.
 
 G12 returns the true circular path length from its existing circle solve (`R × angle`),
 independently of its chord tessellation. Uncut engineering quantities retain P-Mass:
@@ -39,14 +40,19 @@ effective section area times **true arc length**, with catalogue/computed area p
 and density rules unchanged. A replayed cut uses the certified cut-body volume, as before.
 The distinct algorithm label makes obsolete derived records stale.
 
-The mesh is G12's certified sweep with a requested **0.05 mm path-surface chord bound**.
+The mesh is G12's certified sweep with a requested **0.1 mm path-surface chord bound** (the
+maintainer decision of 2026-12-13 on upstream
+[axisrow/BeamCraft#769](https://github.com/Apibim-com/BeamCraft/issues/769); the default was 0.05 mm before
+it). The change alters the certified output of identical authored inputs, so the F06
+tolerance policy is versioned: the curved-beam volume label carries
+`tolerance-policy-4`, and stored records signed under policy 3 read stale.
 `arc_deviation_mm` reports the achieved bound for transport of the section's detailed
 polygon outline; it does not claim that the original section's own rounded corners have
 that same bound. `axis_length_mm` reports the true path length. Geometry consumers use
 the certified mesh; its faceted volume is checked separately against analytical references.
 The existing radius, dimension and mesh-vertex/triangle caps remain enforced, and an arc has
 at most 1021 facets; G05's per-turn profile-curve cap no longer limits the radius (a 30 m
-arc is built at 0.05 mm when its facets fit the mesh budget). An unreachable deviation is
+arc is built at the 0.1 mm default when its facets fit the mesh budget). An unreachable deviation is
 refused, never silently coarsened, and the refusal names the facet or mesh budget it hit. No cross-platform byte
 identity is claimed for trigonometric functions.
 
@@ -75,7 +81,7 @@ Supply both `--op-id` and `--new-id` for an exact CLI retry.
 
 ## Integration limits
 
-This PR reuses open P12 PR #257 and existing CI fix #262, and includes current master's D08.
+This PR reuses open P12 PR axisrow/BeamCraft#257 and existing CI fix axisrow/BeamCraft#262, and includes current master's D08.
 It does not recreate their implementations. Merge those prerequisites before this slice.
 The CLI currently refuses numbering when circular members are present: the existing A08
 member facts compare only length and roll and cannot establish equal curved shape. The

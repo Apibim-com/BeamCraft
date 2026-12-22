@@ -1657,7 +1657,7 @@ impl App {
             if placing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
                 self.snap_cycle = self.snap_cycle.wrapping_add(1);
             }
-            // Off a placement, Tab steps through what a click would select (#851).
+            // Off a placement, Tab steps through what a click would select (axisrow/BeamCraft#851).
             let pointer = response.hover_pos();
             self.drop_moved_cycle(pointer);
             if !placing
@@ -2102,6 +2102,8 @@ impl App {
                 } else {
                     self.bolt_click(ray);
                 }
+            } else if self.bench == workbench::Bench::Pass {
+                self.pass_click(ray);
             } else if matches!(
                 self.bench,
                 workbench::Bench::Select
