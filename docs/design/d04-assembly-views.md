@@ -1,6 +1,6 @@
 # D04 extension: assembly (multi-element) drawing views
 
-Scope: fork issue #825 (D-family, after K8). Baseline: verified fork `master`
+Scope: fork issue axisrow/BeamCraft#825 (D-family, after K8). Baseline: verified fork `master`
 `f056f120` (2026-12-12). Extends `d04-drawing-views.md` and `d05-drawing-sheets.md`:
 every view of a document today resolves exactly one subject, `DrawingSpec.member`
 ("the sole selected straight member"). Frame, canopy and joint (узел) sheets need a

@@ -4,7 +4,7 @@ Date: 2026-10-31. Status: **experimental slice; the amendment's hole acceptance 
 slice (holes in every plate, one undo unit, refusals write nothing; member holes stay G14).**
 Branch `feat/a14-4-generated-holes`, based on the master of 2026-10-31 (A14.3 merged).
 
-Plan row: A14.4 / M (slice of A14, issue axisrow/BeamCraftaxisrow/BeamCraft#312, mirror of upstream #524),
+Plan row: A14.4 / M (slice of A14, issue axisrow/BeamCraft#312, mirror of upstream #524),
 contract `docs/contracts/f04-bolt-fastener-amendment-draft-v0.1.md` section 5 (with section 6's
 regeneration rule). Depends on A14.3 (the placed group) and A04 (the plate hole records) and
 nothing else.

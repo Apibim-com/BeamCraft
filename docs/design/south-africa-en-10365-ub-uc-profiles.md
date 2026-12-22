@@ -1,7 +1,7 @@
 # South Africa profile pack: the stocked UB and UC rows of EN 10365:2017
 
 Date: 2026-12-11. Status: experimental slice; the second profile slice of the South Africa
-pack (fork issue #714), after the IPE-and-SANS-50025 environment of 2026-11-23. It delivers
+pack (fork issue axisrow/BeamCraft#714), after the IPE-and-SANS-50025 environment of 2026-11-23. It delivers
 the series decision of 2026-12-11 (`docs/plan/decisions.md`), which adopted the direction the
 2026-12-06 maintainer-thread comment recorded: keep the shipped IPE rows, add locally
 verified UB and UC sizes first, treat PFC as a separate later slice, defer UBP until a local

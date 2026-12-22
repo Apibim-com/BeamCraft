@@ -1,6 +1,6 @@
 # USA profile pack: MC shapes of ASTM A6/A6M-05a as the Nucor-Yamato catalog rolls them
 
-Date: 2026-12-15. Status: the fourth slice of the USA profiles (fork issue #708), the
+Date: 2026-12-15. Status: the fourth slice of the USA profiles (fork issue axisrow/BeamCraft#708), the
 miscellaneous channels (MC) the three earlier slices left out. The owner decision of
 2026-12-15 reopens what the S and C note recorded as the blocker: neither the standard nor
 the admitted catalog printed the MC rows' inner-flange slope, and the 2026-11-25 decision

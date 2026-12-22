@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 // Contributor-original synthetic frame and closed-form references, MPL-2.0.
 
-//! Expanded Q01 (fork issue axisrow/BeamCraftaxisrow/BeamCraft#318, upstream issue axisrow/BeamCraft#334): one real-binary story that extends the
+//! Expanded Q01 (fork issue axisrow/BeamCraft#318, upstream issue #334): one real-binary story that extends the
 //! delivered alpha scenario into the model tools, member holes, views/filters, user attributes
 //! and schedules, grids/levels, invalid-input and cancellation regressions, and exact stored
 //! outputs. Every command runs through the real binary's own dispatch; since `axisrow/BeamCraft#738` the

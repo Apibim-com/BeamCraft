@@ -1,6 +1,6 @@
 # USA profile pack: S and C shapes of ASTM A6/A6M-05a
 
-Date: 2026-11-25. Status: the second slice of the USA profiles (fork issue #708), same route
+Date: 2026-11-25. Status: the second slice of the USA profiles (fork issue axisrow/BeamCraft#708), same route
 as the W and HP slice ([`usa-astm-a6-profiles.md`](usa-astm-a6-profiles.md)). It closes the
 slice's blocker — the slope and radius convention of the sloped-flange families — from the
 admitted sources themselves, under the owner's standing analogy rule: the S and C rows stand

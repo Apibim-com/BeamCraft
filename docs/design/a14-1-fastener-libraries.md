@@ -4,7 +4,7 @@ Date: 2026-10-27. Status: **experimental slice; A14 acceptance (holes in all par
 in A05) stays open and is claimed by A14.3 and A14.4.**
 Branch `feat/a14-bolt-groups`, based on the master of 2026-10-27.
 
-Plan row: A14.1 / M (slice of A14, issue axisrow/BeamCraftaxisrow/BeamCraft#194), contract
+Plan row: A14.1 / M (slice of A14, issue axisrow/BeamCraft#194), contract
 `docs/contracts/f04-bolt-fastener-amendment-draft-v0.1.md` section 2. Depends on A07 (the library
 format and the digest pinning) and nothing else; no environments (decided O-B2).
 

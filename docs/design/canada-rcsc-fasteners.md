@@ -1,6 +1,6 @@
 # Canada fastener pack: the RCSC 2025 structural bolt set Canadian practice places
 
-Date: 2026-12-15. Status: the fastener slice of the Canada pack (fork issue #709, scoped by
+Date: 2026-12-15. Status: the fastener slice of the Canada pack (fork issue axisrow/BeamCraft#709, scoped by
 the maintainer verdict of 2026-12-13 on upstream #882: "Build BeamCraft's own regional
 environments ... USA and Canada — build separate catalogs by manually entering nominal
 dimensions from verified standards ... Record the source and edition for each series and

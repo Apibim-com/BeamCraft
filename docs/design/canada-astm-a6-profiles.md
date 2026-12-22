@@ -1,6 +1,6 @@
 # Canada profile pack: the ASTM A6/A6M-05a W and HP assortment under metric designations
 
-Date: 2026-11-24. Status: the first slice of the Canada profiles (fork issue #709). It applies the
+Date: 2026-11-24. Status: the first slice of the Canada profiles (fork issue axisrow/BeamCraft#709). It applies the
 owner decisions of 2026-11-23 ([decisions](../plan/decisions.md)) and the data-source decision
 memo of the same date, section 3: Canada is the ASTM A6/A6M assortment under metric designations;
 CISC is not admitted.

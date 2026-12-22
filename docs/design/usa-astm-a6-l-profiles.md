@@ -1,6 +1,6 @@
 # USA profile pack: L shapes of ASTM A6/A6M-05a as the Nucor-Yamato catalog rolls them
 
-Date: 2026-12-12. Status: the third slice of the USA profiles (fork issue #708), the L shapes
+Date: 2026-12-12. Status: the third slice of the USA profiles (fork issue axisrow/BeamCraft#708), the L shapes
 the two earlier slices left out. The owner decision of 2026-12-11 settles what the S and C
 slice named as the slice's blocker: the L designations adopt the metric names of the
 Nucor-Yamato Structural Shapes catalog, which permits reproduction with attribution (its

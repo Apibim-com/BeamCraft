@@ -139,7 +139,7 @@ along `Z_m` over the solid length (the P14 offsets included).
   the target. A curved member or polybeam is not a tool. Moving the tool afterwards never
   updates the cut, as for a plate tool.
 
-## Epic axisrow/BeamCraftaxisrow/BeamCraft#556 slice 5: pick/snap on cut edges (the last slice)
+## Epic axisrow/BeamCraft#556 slice 5: pick/snap on cut edges (the last slice)
 
 The cut-generated edges and vertices of member bodies are addressable: the seams of polygon
 cuts, the walls of oblique part cuts and the rims of member holes resolve through the same

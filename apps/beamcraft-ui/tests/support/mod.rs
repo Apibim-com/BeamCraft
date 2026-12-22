@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// Fails the calling test loudly when the run would touch the user's real application
 /// configuration: without an explicit `BEAMCRAFT_CONFIG_DIR` the settings resolve to the
 /// real profile, where sibling workers' local runs leave recent entries that decide test
-/// outcomes ([fork issue axisrow/BeamCraftaxisrow/BeamCraft#841](https://github.com/axisrow/BeamCraft/issues/841)). A machine
+/// outcomes ([fork issue axisrow/BeamCraft#841](https://github.com/axisrow/BeamCraft/issues/841)). A machine
 /// without a real configuration (CI, a fresh account) is never failed: a CI runner is a
 /// fresh account by definition, and a test booted earlier in the same process may have
 /// created the default directory there already, so the guard decides only on real local
