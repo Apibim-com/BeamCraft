@@ -68,7 +68,7 @@ pub(super) fn escape(text: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
+            '\'' => out.push_str("&axisrow/BeamCraft#39;"),
             _ => out.push(ch),
         }
     }
@@ -317,7 +317,7 @@ pub(super) fn checked_fills(fills: TextFills) -> Result<TextFills, CommandError>
 /// Renders one stroke list as path data at fixed four-decimal precision. A stroke whose
 /// start continues the previous stroke's end joins it into one polyline subpath, so a dash
 /// pattern runs along a tessellated circle or arc instead of restarting at every chord and
-/// painting the circle solid (#490 finding 1); a break in the chain starts a new `M`.
+/// painting the circle solid (axisrow/BeamCraft#490 finding 1); a break in the chain starts a new `M`.
 pub(super) fn path(strokes: &[[[f64; 2]; 2]]) -> String {
     let mut text = String::new();
     let mut pen: Option<String> = None;
@@ -1544,7 +1544,7 @@ mod tests {
 
     #[test]
     fn a_dashed_circle_draws_one_subpath_so_its_pattern_runs() {
-        // #490 finding 1: every ~1 mm chord of the tessellated ring started its own
+        // axisrow/BeamCraft#490 finding 1: every ~1 mm chord of the tessellated ring started its own
         // subpath, and SVG restarts the dash pattern per subpath, so dashed and dash-dot
         // circles exported solid and a dotted circle showed fine dashes. The chords now
         // join one polyline, and the whole dashed circle carries a single `M`.

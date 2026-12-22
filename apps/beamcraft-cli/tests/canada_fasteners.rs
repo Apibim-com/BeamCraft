@@ -11,7 +11,7 @@
 //! binary: the environment lists the RCSC set beside its profile library, every admitted
 //! entry carries the declared catalogue values, and a project created with the environment
 //! resolves a bolt designation through its own copy without any `--fastener-library` option
-//! — the reply's lookup naming the answering layer and library (#787) — while a designation
+//! — the reply's lookup naming the answering layer and library (axisrow/BeamCraft#787) — while a designation
 //! the pack does not list stays `NOT_FOUND`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -30,7 +30,7 @@ const LIBRARY: &str = concat!(
     "/../../environments/canada/fasteners-rcsc-2025.usda"
 );
 const ACTOR: &str = "0199e7a0-0000-7000-8000-00000000a710";
-// The pinned element ids of the bolt round, so the whole round rides one process (#738 P7).
+// The pinned element ids of the bolt round, so the whole round rides one process (axisrow/BeamCraft#738 P7).
 const P1: &str = "0199e7a0-0000-7000-8000-00000000f0e1";
 const P2: &str = "0199e7a0-0000-7000-8000-00000000f0e2";
 const GROUP: &str = "0199e7a0-0000-7000-8000-00000000f0e3";
@@ -71,7 +71,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }
@@ -126,9 +126,9 @@ fn the_canada_environment_lists_and_resolves_its_fastener_set() {
         "the project copy holds the RCSC fastener library"
     );
 
-    // The bolt round rides one process (#738 P7): a bolt designation of the set resolves
+    // The bolt round rides one process (axisrow/BeamCraft#738 P7): a bolt designation of the set resolves
     // through the project's own environment copy, with no --fastener-library option naming
-    // any file, and the reply's lookup names the answering layer and library (#787). A325-3/4
+    // any file, and the reply's lookup names the answering layer and library (axisrow/BeamCraft#787). A325-3/4
     // through 2 x 20 mm needs grip 40 + head 11.90625 + nut 18.653125 + protrusion 6 =
     // 76.56, so the declared lengths grid answers 82.55 (3-1/4 in).
     let parts = format!("{P1},{P2}");
@@ -248,7 +248,7 @@ fn the_canada_environment_lists_and_resolves_its_fastener_set() {
     assert_eq!(groups.len(), 1);
     assert_eq!(text(&groups[0], "name"), "SE-A325");
     assert_eq!(text(&groups[0], "length_mm"), "82.55");
-    // The creation reply says what the name resolved through (#787): the project layer, the
+    // The creation reply says what the name resolved through (axisrow/BeamCraft#787): the project layer, the
     // environment library, nothing shadowed.
     let resolved = list(made, "lookups")
         .iter()

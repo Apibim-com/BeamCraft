@@ -592,7 +592,7 @@ fn the_whole_sheet_reaches_the_svg_and_the_pdf_alike() {
         "{svg}"
     );
     // The frame's sides run into each other, so the second edge continues the first
-    // polyline instead of opening its own subpath (#490 finding 1).
+    // polyline instead of opening its own subpath (axisrow/BeamCraft#490 finding 1).
     assert!(svg.contains("L 287.0000 10.0000 L 10.0000 10.0000"));
     // The drafted note's glyphs paint as fills anchored at (30, 80) mm: the 5 mm caps
     // rise to paper y 85, flipped to svg y 335..340 (issue 826).

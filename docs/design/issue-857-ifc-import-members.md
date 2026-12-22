@@ -1,4 +1,4 @@
-# Steel IFC import — slice 1: members (issue #857)
+# Steel IFC import — slice 1: members (issue axisrow/BeamCraft#857)
 
 `import-ifc` turns one received steel IFC4 file into native members of an editable project,
 or refuses it as a whole. This slice delivers the member skeleton; the slices plan is pinned

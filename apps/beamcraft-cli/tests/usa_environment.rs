@@ -7,7 +7,7 @@
 // and 2026-12-15); provenance and licence are in `ATTRIBUTION.md` and in the libraries' own
 // metadata. The expected areas and masses in this file are the standard's published values.
 
-//! The `usa` environment end to end through the real `beamcraft` binary (#708, profiles
+//! The `usa` environment end to end through the real `beamcraft` binary (axisrow/BeamCraft#708, profiles
 //! slice): it is listed with its provenance beside its material library, a project created
 //! with it resolves its designations through the copy in the project folder, the declared
 //! catalogue area drives the quantities with an ASTM grade as the material, the declared-area
@@ -61,7 +61,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }

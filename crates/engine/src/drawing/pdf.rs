@@ -71,7 +71,7 @@ fn pt(value: f64) -> String {
 /// mapped onto the page's lower-left corner; each path sets and clears its own dash pattern.
 /// A stroke whose start continues the previous stroke's end joins it into one polyline, so
 /// a dash pattern runs along a tessellated circle or arc instead of restarting at every
-/// chord and painting the circle solid (#490 finding 1). The fills paint last, every
+/// chord and painting the circle solid (axisrow/BeamCraft#490 finding 1). The fills paint last, every
 /// contour closed (`h`) and filled (`f`, the nonzero winding the glyph outlines carry).
 fn content_stream(paths: &[PagePath], fills: &[PageFill], origin_mm: [f64; 2]) -> String {
     let mut path = String::new();
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_dashed_circle_sets_its_dash_once_and_draws_one_run() {
-        // #490 finding 1 in the PDF surface: the tessellated ring's ~1 mm chords each
+        // axisrow/BeamCraft#490 finding 1 in the PDF surface: the tessellated ring's ~1 mm chords each
         // opened their own subpath, and PDF restarts the dash pattern at every `m`, so
         // dashed circles exported solid. The chords now chain one polyline: the dashed
         // group's segment between its dash setting and the stroke carries one `m`.

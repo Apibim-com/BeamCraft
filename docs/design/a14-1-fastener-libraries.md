@@ -4,7 +4,7 @@ Date: 2026-10-27. Status: **experimental slice; A14 acceptance (holes in all par
 in A05) stays open and is claimed by A14.3 and A14.4.**
 Branch `feat/a14-bolt-groups`, based on the master of 2026-10-27.
 
-Plan row: A14.1 / M (slice of A14, issue axisrow/BeamCraft#194), contract
+Plan row: A14.1 / M (slice of A14, issue axisrow/BeamCraftaxisrow/BeamCraft#194), contract
 `docs/contracts/f04-bolt-fastener-amendment-draft-v0.1.md` section 2. Depends on A07 (the library
 format and the digest pinning) and nothing else; no environments (decided O-B2).
 
@@ -37,7 +37,7 @@ beamcraft definitions --store ROOT
   `M16`, `M20` hex bolts with their nuts (DIN EN ISO 4032 dimensions) and washers (DIN EN ISO
   7089), clearances from the EN 1090-2 standard hole series (13/18/22 mm holes), entered as our
   own data. Which standards make the first set was open (O-B2a); this set is recorded in
-  `ATTRIBUTION.md` and can be replaced without touching a mechanism. Since BC-ENV-002 (#635)
+  `ATTRIBUTION.md` and can be replaced without touching a mechanism. Since BC-ENV-002 (axisrow/BeamCraft#635)
   the file lives in the `europe` environment and is listed by its
   `bim:environment:fastener-libraries`.
 

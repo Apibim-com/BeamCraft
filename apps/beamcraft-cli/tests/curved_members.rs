@@ -59,7 +59,7 @@ impl Fixture {
         text(&body, "code")
     }
     /// One `run-script` invocation over the fixture store: the same commands the suite would
-    /// spawn one process each, amortized into a single process (#738 P7; each command's own
+    /// spawn one process each, amortized into a single process (axisrow/BeamCraft#738 P7; each command's own
     /// work is unchanged). Replies come back in the lines' order.
     fn script(&self, lines: &[Scripted]) -> Vec<Json> {
         let store = self.store();
@@ -109,7 +109,7 @@ const ARC: &str = "1000,0,0;0,1000,0;-1000,0,0";
 fn curved_member_reopens_copies_and_replays_after_update_and_delete() {
     let f = Fixture::new();
     let store = f.store();
-    // The definition digests come back in order from one process (#738 P7).
+    // The definition digests come back in order from one process (axisrow/BeamCraft#738 P7).
     let defined = f.script(&[
         Scripted::ok(&[
             "define-profile",
@@ -223,7 +223,7 @@ fn radius_mode_and_invalid_arcs_are_atomic() {
         (num(at(&created, &["member"]), &["axis_length_mm"]) - 1000. * std::f64::consts::PI).abs()
             < 1e-8
     );
-    // Each refusal and the head read that proves its atomicity ride one process (#738 P7);
+    // Each refusal and the head read that proves its atomicity ride one process (axisrow/BeamCraft#738 P7);
     // the head replies must match byte for byte.
     let head = f.ok("open-revision", &[]);
     let refused_head = |f: &Fixture, command: &str, extra: &[&str]| {
@@ -422,7 +422,7 @@ fn a_large_radius_arc_is_built_and_an_over_budget_arc_names_its_limit() {
 
     // A longer arc of the same section still needs more rings than one member's mesh budget:
     // refused with the budget and the way out named. The head read brackets the refusal in
-    // the same process (#738 P7) on the post-acceptance head.
+    // the same process (axisrow/BeamCraft#738 P7) on the post-acceptance head.
     let head = f.ok("open-revision", &[]);
     let reads = f.script(&[
         Scripted::refused(&[

@@ -18,7 +18,7 @@ saved setting.
   environment next to an empty `blank`; the two were merged on 2026-11-01 so that the base
   environment is usable on its own. Regional environments ship beside it since 2026-11-14:
   `environments/europe/` holds the real EN 10365:2017 IPE, HEA and HEB nominal dimensions
-  (HEA and HEB running to 1000 since the #790 extension of 2026-11-24) with the HL, HLZ, HD and
+  (HEA and HEB running to 1000 since the axisrow/BeamCraft#790 extension of 2026-11-24) with the HL, HLZ, HD and
   HP extra-wide flange series beside them, the
   parallel-flange UPE channel series and, since 2026-11-15, a second profile library with the
   EN 10219-2:2006 cold-formed hollow sections (SHS, RHS and CHS common sizes, validated against
@@ -73,7 +73,7 @@ saved setting.
   carries a profile library too: the W and HP shapes of ASTM A6/A6M-05a under the metric
   designations the standard prints, with the EDI inch designations shipped as alias entries
   (569 entries; see `canada-astm-a6-profiles.md`). `environments/south-america/`
-  (2026-11-23, #711) started grades-only and is national: the complete grade set of NCh203.Of2006,
+  (2026-11-23, axisrow/BeamCraft#711) started grades-only and is national: the complete grade set of NCh203.Of2006,
   the official Chilean structural steel standard, in the standard's own designations — the
   general-construction class ES (A240ES, A270ES, A345ES, M345ES, Y345ES) and the dynamic-load class
   ESP (A250ESP, A345ESP). Its status is public:
@@ -95,14 +95,14 @@ saved setting.
   and `environments/middle-east/` (2026-11-23, the curated mix of the owner decision of that
   day) holds one profile library with the EN 10365:2017 IPE, HEA, HEB, HL, HLZ, HD and HP rows
   of the `europe` pack, IPE sizes 100 to 600 and HEA/HEB sizes 100 to 1000 (one hundred
-  seventy-five rows carried over unchanged, the #790 extension of 2026-11-24 included), and a
+  seventy-five rows carried over unchanged, the axisrow/BeamCraft#790 extension of 2026-11-24 included), and a
   material library with
   the ASTM grades A36, A992 and the complete A572 Grade 42–65 set of the `usa` pack, each
   declared with the edition the regional producer prints (A36/A36M-19, A572/A572M-21,
   A992/A992M-20); the HEM series and the channels stay `NOT_FOUND`, the
   BS, American and Australian series are outside the mix, and the environment
   lists no fastener library (see `ATTRIBUTION.md`). `environments/south-africa/` (2026-11-23,
-  #714) holds a profile library with the EN 10365:2017 IPE series (IPE 100 to IPE 600, the
+  axisrow/BeamCraft#714) holds a profile library with the EN 10365:2017 IPE series (IPE 100 to IPE 600, the
   `europe` pack's IPE rows, declared against the live EN string because EN 10365 superseded
   DIN 1025-5; cross-checked against the
   [EMSTEEL Heavy Sections catalogue](https://emsteel.com/pdf/2025/05/heavy-section.pdf)) and,
@@ -157,7 +157,7 @@ saved setting.
   the level is not above the base).
 * Default materials: `Steel_Undefined` (density 0) and `Steel` (7850 kg/m3, no grade).
 
-## Starter template (2026-11-22, #840)
+## Starter template (2026-11-22, axisrow/BeamCraft#840)
 
 A new model opened with no axes and no level, so the first column had nothing to land on. An
 environment may now declare `bim:environment:template`, a contained relative path to a layer of

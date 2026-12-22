@@ -43,7 +43,7 @@ impl Fixture {
         self.shared.root.join("store").to_str().unwrap().to_owned()
     }
     /// One `run-script` invocation over the fixture store: the same commands the suite would
-    /// spawn one process each, amortized into a single process (#738 P7; each command's own
+    /// spawn one process each, amortized into a single process (axisrow/BeamCraft#738 P7; each command's own
     /// work is unchanged). Replies come back in the lines' order.
     fn script(&self, lines: &[Scripted]) -> Vec<Json> {
         let store = self.store();
@@ -119,7 +119,7 @@ fn an_i_beam_from_a_family_definition_is_built_and_reopened() {
     assert_eq!(text(definition, "designation"), "EX-I300");
     let profile = text(definition, "digest");
     // Content-addressed: the same entry defined again is the same definition; the member, the
-    // reopen inspection and the definition listing ride one process with it (#738 P7).
+    // reopen inspection and the definition listing ride one process with it (axisrow/BeamCraft#738 P7).
     let store = f.store();
     let define = |store: &str| {
         let mut args = vec!["define-profile", "--store", store];

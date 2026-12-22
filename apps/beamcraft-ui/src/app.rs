@@ -191,7 +191,7 @@ pub struct App {
     foreign_note: Option<String>,
     /// The result of the last Preview, Cancel or Commit.
     tool_note: Option<Result<String, String>>,
-    /// The two-click 3D placement of the member tool (issue #134).
+    /// The two-click 3D placement of the member tool (issue axisrow/BeamCraft#134).
     beam: BeamPlace,
     /// Whether viewport clicks place the beam instead of selecting.
     beam_mode: bool,
@@ -208,7 +208,7 @@ pub struct App {
     /// Which of the snap candidates under the cursor applies: Tab steps to the next one, a
     /// pointer move returns to the first (the strongest).
     pub(crate) snap_cycle: usize,
-    /// Tab over a resting pointer on the Select bench: what a click takes (#851).
+    /// Tab over a resting pointer on the Select bench: what a click takes (axisrow/BeamCraft#851).
     pick_cycle: Option<pick_cycle::PickCycle>,
     /// A part id the next selection reads instead of picking (from the Tab cycle or a mark).
     forced_pick: Option<String>,
@@ -319,15 +319,15 @@ pub struct App {
     /// The V19 Bolt bench: the picked parts and points, the form and its jobs.
     bolt_catalog: bolt_catalog::State,
     bolt: bolt_panel::Panel,
-    /// The Assemblies bench (#844).
+    /// The Assemblies bench (axisrow/BeamCraft#844).
     assembly: assembly_panel::Panel,
-    /// The Numbering bench (#846).
+    /// The Numbering bench (axisrow/BeamCraft#846).
     numbering: numbering_panel::Panel,
-    /// The USD Reference Models bench (#850).
+    /// The USD Reference Models bench (axisrow/BeamCraft#850).
     reference: reference_panel::Panel,
-    /// The Linear and Polar Array bench (#845).
+    /// The Linear and Polar Array bench (axisrow/BeamCraft#845).
     array: array_panel::Panel,
-    /// Interactive Profile Catalogue and parametric section creator (#840).
+    /// Interactive Profile Catalogue and parametric section creator (axisrow/BeamCraft#840).
     pub(crate) profile_catalog: profile_catalog::State,
     /// The bottom bar's selection switches and snap panel (V11): picking-only state.
     selection: crate::selection::Selection,
@@ -698,7 +698,7 @@ fn choice_combo(
     });
 }
 
-/// Shared profile picker row: dropdown + `…` button that opens the Profile Catalogue (#840).
+/// Shared profile picker row: dropdown + `…` button that opens the Profile Catalogue (axisrow/BeamCraft#840).
 pub(super) fn profile_row(
     ui: &mut egui::Ui,
     id: &str,
@@ -4657,7 +4657,7 @@ impl App {
             axis_points_mm: vec![start, end],
             follow: None,
             // A profile the environment offers is named, not yet defined: the model has no digest
-            // for it until the first member defines it (#840). The ghost is built from the
+            // for it until the first member defines it (axisrow/BeamCraft#840). The ghost is built from the
             // profile's extent alone, so a fixed stand-in identity draws it the same way.
             profile: self
                 .tools
@@ -5418,8 +5418,8 @@ pub(crate) mod tests {
             .replace("'01cdlm001m080000000A01'", "'01cdlm001m080000000B01'")
             .replace("'01cdlm001m080000000A02'", "'01cdlm001m080000000B02'")
             .replace(
-                "#51=IFCCARTESIANPOINT((200.,0.,0.));",
-                "#51=IFCCARTESIANPOINT((500.,0.,0.));",
+                "axisrow/BeamCraft#51=IFCCARTESIANPOINT((200.,0.,0.));",
+                "axisrow/BeamCraft#51=IFCCARTESIANPOINT((500.,0.,0.));",
             );
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -10403,7 +10403,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_environment_profile_draws_the_ghost_before_the_first_member() {
-        // #840: a new project offers its environment's profiles by name; none is defined in
+        // axisrow/BeamCraft#840: a new project offers its environment's profiles by name; none is defined in
         // the model until the first member is created. The column must still preview at once.
         let mut app = headless().expect("a native or software wgpu adapter is required");
         let digest = format!("{}H-200x200", crate::tools::BY_NAME);

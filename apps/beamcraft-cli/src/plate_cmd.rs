@@ -989,7 +989,7 @@ fn define_command(
     };
     let definition = if command == "define-material" {
         if given("--library").is_some() || given("--environment").is_some() {
-            // #636: the definition takes every value from one material library entry (a single
+            // axisrow/BeamCraft#636: the definition takes every value from one material library entry (a single
             // --library file, or the material libraries of an --environment), so it never needs
             // the file again. Nothing combines with the entry's own values.
             if ["--density", "--grade", "--standard"]
@@ -1082,7 +1082,7 @@ fn define_command(
         Some(text) => RevisionId::parse(text).map_err(crate::plate_cmd::context_id_error)?,
         None => RevisionId::from_uuid(fresh()?),
     };
-    // The operation id is the replay key (#854): a given one makes the definition command
+    // The operation id is the replay key (axisrow/BeamCraft#854): a given one makes the definition command
     // addressable, so a retried script or a session batch answers the same operation with
     // the same identity instead of a fresh random one.
     let op_id = match given("--op-id") {
@@ -2006,7 +2006,7 @@ fn a13_command(store: &RevisionStore, name: &str, options: &BTreeMap<&str, &str>
             keep: keep_side(options)?,
         }),
         "cut-by-polygon" => {
-            // The member form (epic #556 slice 1): `--axis-point "U,V,W"` and
+            // The member form (epic axisrow/BeamCraft#556 slice 1): `--axis-point "U,V,W"` and
             // `--axis-direction "X,Y,Z"` name the member-hole frame the polygon lives in,
             // through-cut only; the plate form takes neither.
             let member_frame = match (given("--axis-point"), given("--axis-direction")) {
@@ -5456,7 +5456,7 @@ pub(crate) fn environment_lost_json(lost: &EnvironmentCopyLost) -> Json {
 }
 
 /// What the names of a command resolved through, for its reply: one record per name that went
-/// through the layers, and the lost environment a consulted chain reported (#628).
+/// through the layers, and the lost environment a consulted chain reported (axisrow/BeamCraft#628).
 #[derive(Default)]
 pub(crate) struct Lookups {
     records: Vec<Json>,
@@ -5550,7 +5550,7 @@ fn environment_profiles_json(inspection: &Inspection, options: &BTreeMap<&str, &
 }
 
 /// The grades of the project's environment that the model does not define yet, for pickers
-/// (#636): what `definitions` lists beside the profiles. A grade is spent once the model holds
+/// (axisrow/BeamCraft#636): what `definitions` lists beside the profiles. A grade is spent once the model holds
 /// the catalogue material under any of its selectable names.
 fn environment_materials_json(
     inspection: &Inspection,

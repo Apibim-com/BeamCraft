@@ -153,7 +153,7 @@ refusal.
 
 ## Boundary
 
-Deferred with the owner's ack, tracked in issue #825: section callout trace on a
+Deferred with the owner's ack, tracked in issue axisrow/BeamCraft#825: section callout trace on a
 parent view (sections have no parent in the contract; the trace across several
 members' outlines with arrows is its own contract addition and the natural next
 D-task per the КМД sample), plates/bolts/welds as subjects, an assembly-reference

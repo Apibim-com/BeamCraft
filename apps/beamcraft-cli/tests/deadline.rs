@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 // Contributor-original synthetic plates, MPL-2.0.
 
-//! The control options of the modelling commands end to end (`#852`): `--timeout-ms` and
+//! The control options of the modelling commands end to end (`axisrow/BeamCraft#852`): `--timeout-ms` and
 //! `--cancel-after-ms` are options of the command in the one-process CLI, a deadline names
 //! itself in the reply and leaves the store as it was, and the bounds are those of the
 //! store-level commands. The real store that needed more than a minute is evidence on the

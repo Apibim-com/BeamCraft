@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! `id-new`: mints canonical lowercase UUIDv7 identities (`#854`). Every command input that
+//! `id-new`: mints canonical lowercase UUIDv7 identities (`axisrow/BeamCraft#854`). Every command input that
 //! takes an identity (`--op-id`, `--new-id`, `--revision-id`, ...) is refused unless it is a
 //! full canonical UUIDv7, and before this command the only way to mint one was a shell
 //! recipe over `uuidgen`. The command reads no store: it answers from the same system id

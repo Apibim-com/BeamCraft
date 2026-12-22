@@ -19,7 +19,7 @@ designations). The framing is Canadian: CISC, the Canadian institute of steel
 construction, notes that new bolts comply with F3125 — the specification that consolidated
 the former A325, A325M, A490 and A490M designations — so the F3125 imperial grades are the
 bolt series Canadian structural practice places beside the metric one. Library id
-`canada-rcsc-fasteners`; the environment lists it beside its profiles and its #702
+`canada-rcsc-fasteners`; the environment lists it beside its profiles and its axisrow/BeamCraft#702
 materials.
 
 ## Sources
@@ -67,11 +67,11 @@ decision.
 ## Materials, and why nothing new ships there
 
 The Canada materials already ship the complete weldable (W) category of CSA
-G40.20-13/G40.21-13 (#702): 260W through 550W. The remaining categories of G40.21 — the
+G40.20-13/G40.21-13 (axisrow/BeamCraft#702): 260W through 550W. The remaining categories of G40.21 — the
 impact-tested (WT), atmospheric-corrosion-resistant (R, A, AT) and quenched-and-tempered
 (Q, QT) grade rows — are carried by the same paid standard whose reuse terms already kept
 the S16 table out; no admitted public copy prints them, so no row is added and the gap
-stays recorded in the #702 note and in `ATTRIBUTION.md`.
+stays recorded in the axisrow/BeamCraft#702 note and in `ATTRIBUTION.md`.
 
 ## Verification
 
@@ -88,4 +88,4 @@ stays recorded in the #702 note and in `ATTRIBUTION.md`.
 - The metric bolt series, the S16 hole table, washers, oversize and slotted holes: as
   above, each reopening under its own decision.
 - Canadian section series beyond the shipped A6 W and HP rows (the CISC handbook is
-  licence-denied): as the #709 note records.
+  licence-denied): as the axisrow/BeamCraft#709 note records.

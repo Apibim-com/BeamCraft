@@ -1,8 +1,8 @@
 # South America profile pack: the W shapes of ASTM A6/A6M-05a
 
 Date: 2026-11-24. Status: experimental slice; the second slice of the South America pack
-(fork issue #711), after the grades-only environment of #782. It completes the pack the
-owner decision of 2026-11-23 defined (NCh203 materials, the profiles following the #708
+(fork issue #711), after the grades-only environment of axisrow/BeamCraft#782. It completes the pack the
+owner decision of 2026-11-23 defined (NCh203 materials, the profiles following the axisrow/BeamCraft#708
 route) and answers the designation question the route left open.
 
 ## Problem

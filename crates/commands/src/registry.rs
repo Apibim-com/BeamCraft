@@ -243,7 +243,7 @@ const fn entry(
 impl Command {
     /// Whether the command takes [`CONTROL_OPTIONS`]: every command the binary dispatches
     /// through its command seam, so a command that reads or writes a large model can be given a
-    /// larger budget (`#852`). Not the store-level commands, which list them as ordinary
+    /// larger budget (`axisrow/BeamCraft#852`). Not the store-level commands, which list them as ordinary
     /// parameters with the same bounds; not the coordinator and IFC study commands, which run
     /// under their own deadlines; not the modes and words that never reach the seam (`session`,
     /// `run-script`, the batch words, the exports, `commands`) and not `id-new`, which runs no

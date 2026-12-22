@@ -804,7 +804,7 @@ fn corner_fix(corner: &check::CornerCutFinding, inspection: &Inspection) -> Opti
     let finding = &corner.finding;
     // The dependent weld-clearance finding (contract 4.4) never carries a fix: a
     // larger cut and a smaller weld both repair it, and the chamfer of the weld leg
-    // can overcut the recorded requirement (#723).
+    // can overcut the recorded requirement (axisrow/BeamCraft#723).
     if corner.clearance || finding.rule != "CORNER_NOT_CUT" || finding.status != "fail" {
         return None;
     }

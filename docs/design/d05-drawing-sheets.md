@@ -1,6 +1,6 @@
 # D05: drawing sheets
 
-Scope: fork #229 (epic #224, roadmap M4). One sheet per document: chosen catalogue size,
+Scope: fork axisrow/BeamCraft#229 (epic axisrow/BeamCraft#224, roadmap M4). One sheet per document: chosen catalogue size,
 frame, title block fields filled from authored attributes, several views side by side, and
 the UI surface that moves and aligns them by hand. Baseline: verified fork `master`
 `e7e7a436` (2026-10-31), which already carries D04's placed views.
@@ -25,8 +25,8 @@ with_sheet` / `without_sheet` are whole-document intent operations, exactly like
 
 ## MVP drawing font setting
 
-The [owner decision of 2026-12-12](../plan/decisions.md#2026-12-12) approves a font setting for
-drawing text in [#954](https://github.com/Apibim-com/BeamCraft/issues/954). The MVP offers
+The [owner decision of 2026-12-12](../plan/decisions.mdaxisrow/BeamCraft#2026-12-12) approves a font setting for
+drawing text in [axisrow/BeamCraft#954](https://github.com/Apibim-com/BeamCraft/issues/954). The MVP offers
 Liberation Sans and Arial. Additional font families can be added after the MVP.
 
 - Default to unmodified [Liberation Sans 2.1.5](https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5),
@@ -42,7 +42,7 @@ Liberation Sans and Arial. Additional font families can be added after the MVP.
 - Cap the rendered SVG at 50 MiB (52,428,800 bytes) per file for both sheet and loose-paper
   exports. Enforce the SVG file limit separately from the PDF file limit.
 
-This fork shipped the setting in #842, and the renderer as built is described below. It
+This fork shipped the setting in axisrow/BeamCraft#842, and the renderer as built is described below. It
 departs from the third bullet: the family is the drawing setting (`drawing_font`) or an
 export option of the CLI, not a field of the drawing, so a drawing stores neither family nor
 font version and an export cannot check the version against the drawing.

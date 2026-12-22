@@ -2,10 +2,10 @@
 
 Date: 2026-12-19. Status: **partly implemented; performance only, no reply changes.** Built and
 measured in the fork on `feat/authoring-write-cost` over `master` `ab980bbe`. Remainder of
-[issue 851](https://github.com/axisrow/BeamCraft/issues/851) of the fork: how many times a write
+[fork issue axisrow/BeamCraftaxisrow/BeamCraft#851](https://github.com/axisrow/BeamCraft/issues/851): how many times a write
 composes the stage, and what else stands between a large store and the target of the issue.
 What one composition costs against a per-element derived stack is
-[issue 853](https://github.com/axisrow/BeamCraft/issues/853), whose fold is in that `master`.
+[fork issue axisrow/BeamCraftaxisrow/BeamCraft#853](https://github.com/axisrow/BeamCraft/issues/853), whose fold is in that `master`.
 
 ## Problem
 

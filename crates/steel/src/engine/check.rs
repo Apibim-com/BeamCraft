@@ -4,7 +4,7 @@
 //! Q03 slice 2: the validated geometric method behind `check-model`, and the
 //! clash verdict.
 //!
-//! The candidate method of #634 — decompose a part into convex pieces, then
+//! The candidate method of axisrow/BeamCraft#634 — decompose a part into convex pieces, then
 //! compare piece by piece — was rejected in favour of the simpler method the
 //! contract of `docs/contracts/q03-model-checks-draft-v0.1.md` section 7
 //! actually demands: compare the two **final evaluated closed meshes**
@@ -12,7 +12,7 @@
 //! exact predicates, so the relation of two parts is a fact about their
 //! surfaces and cannot depend on a triangulation or on an artificial
 //! decomposition; there are no internal faces to offset. The method was
-//! validated on the adversarial cases of #634: face contact, edge contact,
+//! validated on the adversarial cases of axisrow/BeamCraft#634: face contact, edge contact,
 //! separation, full containment without a surface meeting, corner overlap,
 //! plane-cut and holed bodies, rotated placements, and re-triangulations that
 //! keep the vertex set (`kernel::contact::tests`).
@@ -210,7 +210,7 @@ pub struct ClashOutcome {
     /// The contact fact behind it: `separated`, `face_contact`,
     /// `edge_or_point_touch`, `penetrating`, or `contained` (an interior
     /// overlap without a strict surface crossing: full containment, a flush
-    /// burial, or a coincident face such as a duplicate part, #741).
+    /// burial, or a coincident face such as a duplicate part, axisrow/BeamCraft#741).
     pub contact: &'static str,
     /// The measured penetration depth in millimetres, when one was measured.
     pub measured_mm: Option<f64>,
@@ -251,7 +251,7 @@ pub fn near_threshold(measured: f64, bound: f64, tolerance: Option<f64>, delta: 
 /// carries the uncertainty `delta`, so it passes `[0, max]` only when
 /// `max + tolerance` exceeds `delta`; an exact contact at the weld, decided
 /// by the predicates rather than measured, is judged before this rule and
-/// passes `[0, max]` with any non-negative tolerance (#724).
+/// passes `[0, max]` with any non-negative tolerance (axisrow/BeamCraft#724).
 ///
 /// Precondition: `min <= max`; the recorded-inputs admission refuses ranges
 /// that violate it, so the rules never guess on a malformed band.
@@ -478,7 +478,7 @@ pub fn attachment_verdict(
 /// between the nearest surface points, and those two surface points facing
 /// each other — each the other's nearest point on its own part, within the
 /// product tolerance. A point inside either part's material, beside the joint
-/// in the air, or on one part's surface away from the joint (#724) satisfies
+/// in the air, or on one part's surface away from the joint (axisrow/BeamCraft#724) satisfies
 /// neither and is provably off.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PointContact {
@@ -522,7 +522,7 @@ fn path_point_contact(
     let (gap_b, closest_b) = contact::point_gap_closest(point, &b.mesh)?;
     let delta = a.mesh_bound_mm.max(b.mesh_bound_mm).max(tolerance_mm / 2.0);
     let span = (gap_a + gap_b) - distance(closest_a, closest_b);
-    // The two ends of the opening face each other (#724): each end is the
+    // The two ends of the opening face each other (axisrow/BeamCraft#724): each end is the
     // other end's nearest point on its own part. A point lying on one part's
     // surface away from the joint spans nothing — its own surface point is
     // the point itself, and the other part's nearest point lies elsewhere on
@@ -1028,7 +1028,7 @@ fn weld_connection(
             });
             continue;
         }
-        // An exact contact at the weld (#724): every segment of the path is
+        // An exact contact at the weld (axisrow/BeamCraft#724): every segment of the path is
         // proven to lie on both parts' surfaces by exact coverage, decided
         // by the exact predicates — not merely its endpoints, since a
         // straight path may leave the material between two valid points.
@@ -1663,7 +1663,7 @@ pub struct CornerCutFinding {
     /// The derived corner point in world coordinates, when the derivation resolved
     /// exactly one candidate corner (contract sections 4.1 and 4.3).
     pub corner_point_mm: Option<[f64; 3]>,
-    /// True for the dependent weld-clearance finding of contract section 4.4 (#723),
+    /// True for the dependent weld-clearance finding of contract section 4.4 (axisrow/BeamCraft#723),
     /// false for the size findings of the recorded requirement. A clearance finding
     /// never carries a fix: a larger cut and a smaller weld both repair it, and
     /// geometry does not choose between them (contract section 9).
@@ -1770,15 +1770,15 @@ struct CornerDerivation {
     /// neighbour's contact line contains no rib material — the least, over the
     /// evaluated mesh vertices inside the corner's forward quadrant, of the
     /// sum of the projections onto the two contact lines, scaled by the corner
-    /// angle (`#725`'s measure).
+    /// angle (`axisrow/BeamCraft#725`'s measure).
     admitted: Option<f64>,
 }
 
 /// Derives the rib's corner adjacent to both recorded neighbours from the final
 /// evaluated geometry and the two neighbour bodies (contract sections 4.1 and 4.3,
-/// as amended for #725): an authored contour edge is a contact line of the
+/// as amended for axisrow/BeamCraft#725): an authored contour edge is a contact line of the
 /// neighbour its wall provably touches along a stretch in the final body (two
-/// distinct touching contour points at least, #746) — an authored vertex is
+/// distinct touching contour points at least, axisrow/BeamCraft#746) — an authored vertex is
 /// never read, so a cut authored as contour points or as a plane cut is judged
 /// like a parameterized treatment of the same final shape — and every
 /// intersection of one line touching each neighbour, itself within the contact
@@ -1856,7 +1856,7 @@ fn derive_corner(
     // point is no contact wall: a chamfer authored as contour points touches the
     // base at one end and the column at the other, and its extension met the
     // extension of the rib's top edge at a phantom point 0.5 mm off an I-section
-    // web, which stalled the whole requirement as indeterminate (#746). The two
+    // web, which stalled the whole requirement as indeterminate (axisrow/BeamCraft#746). The two
     // thickness faces of one wall collapse onto the same contour point, so they
     // count once.
     let contact_lines = |on: &[[f64; 2]]| -> Vec<ContourLine> {
@@ -1977,7 +1977,7 @@ fn derive_corner(
         }
         least
     };
-    // The admitted leg (#725): the largest `k` for which the triangle with one
+    // The admitted leg (axisrow/BeamCraft#725): the largest `k` for which the triangle with one
     // vertex at the corner and the other two at distance `k` along each contact
     // line contains no rib material. The triangle's hypotenuse is the level set
     // of the projection sum onto the two lines, so the bound is the least
@@ -2018,9 +2018,9 @@ fn derive_corner(
 /// The corner-cut rules over the recorded requirements (contract sections 2.1, 4.1 and
 /// 7.3). The corner itself is never stored: each run re-derives the rib's corner
 /// adjacent to both recorded neighbours from the final evaluated geometry and the two
-/// neighbour bodies (#725) — the authored contour edge lines whose walls provably
+/// neighbour bodies (axisrow/BeamCraft#725) — the authored contour edge lines whose walls provably
 /// touch a neighbour along a stretch in the final body (two distinct touching
-/// contour points at least, #746) are that neighbour's contact lines, and every
+/// contour points at least, axisrow/BeamCraft#746) are that neighbour's contact lines, and every
 /// intersection of one line touching each neighbour, itself within the contact
 /// tolerance of both neighbour surfaces, is a candidate corner. No authored vertex is
 /// read, so a cut authored as contour points or as a plane cut is judged like a
@@ -2030,7 +2030,7 @@ fn derive_corner(
 /// being established (`indeterminate`).
 ///
 /// The cut is measured on the final body by two values taken from the rib's
-/// evaluated mesh over its full thickness (#725's measure):
+/// evaluated mesh over its full thickness (axisrow/BeamCraft#725's measure):
 ///
 /// - the **admitted leg** — the largest `k` for which the triangle with one
 ///   vertex at the derived corner and the other two at distance `k` along each
@@ -2263,7 +2263,7 @@ pub fn corner_cut_findings(
                 source: "owner",
             });
         }
-        // Both measured values, named beside the recorded bounds (#725, contract
+        // Both measured values, named beside the recorded bounds (axisrow/BeamCraft#725, contract
         // 8.1); an entry's tolerance is its measurement uncertainty, not a
         // recorded tolerance.
         let measurable = match (derivation.admitted, setback_a, setback_b) {
@@ -2329,7 +2329,7 @@ pub fn corner_cut_findings(
         };
         let lower_edge = requirement.required_mm - requirement.tolerance_mm;
         // The admitted leg against the band's lower edge, the largest setback
-        // against its upper edge (#725): each value judged independently, and
+        // against its upper edge (axisrow/BeamCraft#725): each value judged independently, and
         // both findings reported when both hold.
         let admitted_fails = admitted + delta < lower_edge;
         let admitted_straddles = !admitted_fails && admitted - delta <= lower_edge;
@@ -2430,7 +2430,7 @@ pub fn corner_cut_findings(
                 Touch::Straddles => straddling.push(weld),
             }
         }
-        // The basis names the judged weld records (#723), so a clearance finding
+        // The basis names the judged weld records (axisrow/BeamCraft#723), so a clearance finding
         // can never be mistaken for the recorded size requirement.
         let clearance_basis = |welds: &[&WeldFact]| -> String {
             let ids = welds
@@ -2485,7 +2485,7 @@ pub fn corner_cut_findings(
                     // A cut c clears this weld when K + δ − t < c, and passes the size
                     // check when c + δ < upper edge; no cut does both once
                     // K ≥ upper edge + t − 2δ. Then the recorded requirement and the
-                    // weld leg conflict, and the model does not pick the repair (#723).
+                    // weld leg conflict, and the model does not pick the repair (axisrow/BeamCraft#723).
                     let conflict = weld.size_mm >= upper_edge + tolerance_mm - 2.0 * delta;
                     let repair = if conflict {
                         format!(
@@ -2613,14 +2613,14 @@ pub fn clash_verdict(
             (ClashState::Clear, kind, None)
         }
         Relation::Overlapping { surface_crossing } => {
-            // The sampled measure decides first (#740): the vertices, the
+            // The sampled measure decides first (axisrow/BeamCraft#740): the vertices, the
             // face probes and the edge traversal samples together read the
             // deepest strictly-contained point's distance to the surface —
             // the kernel's documented deterministic lower bound, invariant
             // under re-triangulations that keep the vertex set. The samples
-            // reach a last-place placement dip (#721) and a
+            // reach a last-place placement dip (axisrow/BeamCraft#721) and a
             // through-penetration whose overlap carries no vertex or probe
-            // (#722) alike, so the crossing run of #722 stays the last
+            // (axisrow/BeamCraft#722) alike, so the crossing run of axisrow/BeamCraft#722 stays the last
             // resort for a crossing the samples cannot read at all. A
             // crossing neither measure reads stays unmeasured, never
             // guessed.
@@ -2633,7 +2633,7 @@ pub fn clash_verdict(
                 }
                 None => None,
             };
-            // A coincident face (#741) — a duplicate, or a copy shifted by
+            // A coincident face (axisrow/BeamCraft#741) — a duplicate, or a copy shifted by
             // less than the tolerance — keeps every vertex and face probe on
             // the other surface, so the samples above read nothing or only
             // the slivers. Its own measure starts on the shared face; the
@@ -2894,7 +2894,7 @@ mod tests {
 
     #[test]
     fn a_duplicate_plate_and_a_sub_tolerance_copy_are_clashes() {
-        // #741: a duplicate shares every face with the same orientation, so
+        // axisrow/BeamCraft#741: a duplicate shares every face with the same orientation, so
         // no edge crosses and every sample sits on the other surface. The
         // coincident faces prove the overlap and measure it from the shared
         // caps: the 10 mm plate reads its mid-thickness, 5 mm.
@@ -3015,7 +3015,7 @@ mod tests {
         // A lower edge at or below zero cannot straddle: the physical gap
         // is never negative, so a tight fit passes the owner's range
         // [0, 2] with no recorded tolerance at all (contract section 7.3,
-        // #724). A range whose upper edge sits inside the uncertainty band
+        // axisrow/BeamCraft#724). A range whose upper edge sits inside the uncertainty band
         // (max 0.2, delta 0.25) still straddles that upper edge honestly.
         assert_eq!(range_threshold(0.0, 0.0, 2.0, 0.0, 0.25), ClashState::Clear);
         assert_eq!(
@@ -3067,7 +3067,7 @@ mod tests {
         assert_eq!(attached, Attachment::Indeterminate);
         // A path point between the two facing surfaces of a 5 mm opening is
         // attached too: local attachment does not cap the measurable gap at
-        // the contact tolerance (contract section 5.1, #724).
+        // the contact tolerance (contract section 5.1, axisrow/BeamCraft#724).
         let a = plate_at(1, 0.0, 0.0, 0.0).unwrap();
         let b = plate_at(2, 0.0, 0.0, 15.0).unwrap();
         let weld = weld_at(Some(vec![[100.0, 100.0, 12.5]]));
@@ -3232,7 +3232,7 @@ mod tests {
         // uncertainty band fails. The bridged opening here is 5 mm — ten
         // times the contact tolerance — and the weld is still locally
         // attached, because its path point lies between the two facing
-        // surfaces (contract section 5.1, #724).
+        // surfaces (contract section 5.1, axisrow/BeamCraft#724).
         let gap_requirement = GapRequirement {
             a: id(1),
             b: id(2),
@@ -3303,7 +3303,7 @@ mod tests {
         // Touching plates, the path on the declared contact: the measured
         // gap is zero, and a range [0, max] passes with no recorded
         // tolerance at all — a lower band edge at or below the physical
-        // floor of a gap cannot straddle (contract section 7.3, #724).
+        // floor of a gap cannot straddle (contract section 7.3, axisrow/BeamCraft#724).
         let (a, b) = stacked_pair();
         let mut inputs = intent(vec![weld_pair()]);
         inputs.welds = vec![weld_at(Some(vec![[100.0, 100.0, 10.0]]))];
@@ -3367,7 +3367,7 @@ mod tests {
 
     #[test]
     fn a_path_on_one_surface_away_from_the_joint_is_not_attached() {
-        // #724: the block stands on the plate over x 100..300, y 100..200.
+        // axisrow/BeamCraft#724: the block stands on the plate over x 100..300, y 100..200.
         // A path point lying on the plate's own surface spans no opening:
         // the block's nearest point lies elsewhere on that same surface, not
         // across from it. Far on the plate top, on the plate's bottom face
@@ -3447,7 +3447,7 @@ mod tests {
 
     #[test]
     fn an_exact_contact_at_the_weld_passes_any_zero_minimum_range() {
-        // #724: the plates meet exactly along the path, decided by the exact
+        // axisrow/BeamCraft#724: the plates meet exactly along the path, decided by the exact
         // predicates, so the opening is 0 with no tolerance band around it:
         // "contact required" ([0, 0], no tolerance) and [0, 0.2] with 0.05
         // pass; a recorded minimum opening fails with the measured 0.
@@ -4618,7 +4618,7 @@ mod tests {
 
         #[test]
         fn an_asymmetric_chamfer_is_judged_on_both_legs() {
-            // #725: a chamfer of 10 mm on one leg and 40 mm on the other is
+            // axisrow/BeamCraft#725: a chamfer of 10 mm on one leg and 40 mm on the other is
             // CORNER_OVERCUT measured 40 — the largest setback — in either
             // order of the two distances: the admitted leg (the smaller leg)
             // stays inside the band, the largest setback exceeds its upper
@@ -4651,7 +4651,7 @@ mod tests {
 
         #[test]
         fn an_undersized_and_an_oversized_leg_report_both_findings() {
-            // #725: a chamfer of 5 mm on one leg and 40 mm on the other fails
+            // axisrow/BeamCraft#725: a chamfer of 5 mm on one leg and 40 mm on the other fails
             // both edges at once — CORNER_NOT_CUT with the admitted leg 5 mm
             // and CORNER_OVERCUT with the largest setback 40 mm.
             let rib = rib_with_corners(vec![PlateCorner {
@@ -4681,7 +4681,7 @@ mod tests {
 
         #[test]
         fn a_contour_authored_cut_is_judged_like_a_parameterized_one() {
-            // #725: a 10×10 cut authored as contour points leaves no authored
+            // axisrow/BeamCraft#725: a 10×10 cut authored as contour points leaves no authored
             // vertex at the corner; the derivation reads the final contact
             // edges, so the cut is green exactly like the parameterized chamfer
             // of the same size, and a contour-authored 20×20 cut is
@@ -4721,7 +4721,7 @@ mod tests {
 
         #[test]
         fn a_rounding_is_judged_by_its_admitted_leg_and_largest_setback() {
-            // #725: a rounding of radius R at a right angle admits the
+            // axisrow/BeamCraft#725: a rounding of radius R at a right angle admits the
             // R·(2 − √2) chamfer leg and sets back R — both exact, so the
             // measure never follows the arc faceting. Against the recorded
             // 10 ± 1 mm band: round:10 is CORNER_NOT_CUT measured 5.858 (the
@@ -4745,7 +4745,7 @@ mod tests {
                 let value = finding.measured_mm.unwrap_or_default();
                 // The admitted leg is sampled on the faceted arc: exact where
                 // the 45° arc point is a facet vertex, otherwise within the
-                // arc's 0.05 mm chord-deviation bound (#725).
+                // arc's 0.05 mm chord-deviation bound (axisrow/BeamCraft#725).
                 assert!(
                     (value - measured).abs() <= crate::engine::corners::ARC_CHORD_DEVIATION_MM,
                     "{radius}: {value} vs {measured}"
@@ -4924,7 +4924,7 @@ mod tests {
 
         #[test]
         fn a_duplicate_quarter_turn_part_is_a_clash() {
-            // #741 on rotated geometry: the evaluated quarter turn is the same
+            // axisrow/BeamCraft#741 on rotated geometry: the evaluated quarter turn is the same
             // mesh twice, so every face is coincident.
             let out = clash_verdict(&column(), &column(), CONTACT_TOLERANCE_MM).unwrap();
             assert_eq!(out.state, ClashState::Penetrated);
@@ -4933,7 +4933,7 @@ mod tests {
 
         #[test]
         fn the_clearance_finding_never_carries_the_size_fix_and_names_the_conflict() {
-            // #723: the clearance finding is marked as such (no fix: a larger
+            // axisrow/BeamCraft#723: the clearance finding is marked as such (no fix: a larger
             // cut and a smaller weld both repair it), names the weld in its
             // basis, and says when no accepted cut fits the weld leg at all.
             let rib = rib_record(10.0);
@@ -5220,7 +5220,7 @@ mod tests {
             // The same tab with its face exactly on the hole wall (x = 450):
             // exact face contact — the hole wall and the tab face are one
             // plane with opposite normals, so the pair is clear face contact
-            // (#721: the cap-diagonal graze no longer reads as a crossing).
+            // (axisrow/BeamCraft#721: the cap-diagonal graze no longer reads as a crossing).
             let tab = tab_through_the_hole(450.0);
             let out = clash_verdict(&plate, &tab, CONTACT_TOLERANCE_MM).unwrap();
             assert_eq!(out.state, ClashState::Clear);
@@ -5432,11 +5432,11 @@ mod tests {
             // 10 mm from the inner cavity wall and penetrates the wall
             // material by 5 mm with a measured depth. Pushed all the way
             // through the wall, the crossing's overlap touches no mesh
-            // vertex of either body: the edge traversal samples (#740) read
+            // vertex of either body: the edge traversal samples (axisrow/BeamCraft#740) read
             // the crossing's own edges through the wall, and the measured
             // depth is the mid-wall distance to the wall's faces — red,
             // never the indeterminate guess-refusal the sampled ceiling of
-            // contract 7.1 shipped before #722.
+            // contract 7.1 shipped before axisrow/BeamCraft#722.
             let beam = rhs_member(1);
             let floating = insert_plate(-40.0);
             let out = clash_verdict(&beam, &floating, CONTACT_TOLERANCE_MM).unwrap();
@@ -5452,14 +5452,14 @@ mod tests {
             // Pushed all the way through the wall, the crossing's overlap
             // touches no mesh vertex of either body — the vertex and probe
             // samples stay empty, and the traversal samples read the
-            // crossing's own edges through the wall (#722, #740), so the
+            // crossing's own edges through the wall (axisrow/BeamCraft#722, axisrow/BeamCraft#740), so the
             // pair is red with the wall's thickness.
             assert_eq!(out.state, ClashState::Penetrated);
             let measured = out.measured_mm.unwrap_or_default();
             assert!((measured - 10.0).abs() <= 1e-6, "{measured}");
         }
 
-        /// A 1000x500x20 base plate at z 0..20: the shared plate of #722's
+        /// A 1000x500x20 base plate at z 0..20: the shared plate of axisrow/BeamCraft#722's
         /// placement matrix.
         fn base_plate(n: u8) -> ElementBody {
             plate_body(AuthoredPlate {
@@ -5540,12 +5540,12 @@ mod tests {
 
         #[test]
         fn a_column_through_its_base_plate_is_red_with_the_measured_depth() {
-            // #722's placement matrix: a column straight through its base
+            // axisrow/BeamCraft#722's placement matrix: a column straight through its base
             // plate proves a surface crossing, but no vertex of either body
             // lies inside the other and no face probe lands in the overlap,
             // so the sampled depth stayed empty and every placement but one
             // reported `unknown` with exit 0 (the exception read 37 mm of
-            // probe luck). The edge traversal samples (#740) read the
+            // probe luck). The edge traversal samples (axisrow/BeamCraft#740) read the
             // crossing where the column's surface edges run through the
             // plate, and every placement is red with a measured depth.
             let plate = base_plate(1);

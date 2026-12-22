@@ -155,7 +155,7 @@ fn session_options(args: &[OsString]) -> Result<SessionOptions, Refusal> {
 
 /// The running session: the store it holds and the operation ids its open batch carried.
 /// The batch guard lives here, so the draft stays open between the bracket lines. Crate
-/// visible: `run-script` runs its script entries through the same struct (`#738`).
+/// visible: `run-script` runs its script entries through the same struct (`axisrow/BeamCraft#738`).
 pub(crate) struct Session<'a> {
     store: &'a RevisionStore,
     root: String,
@@ -506,7 +506,7 @@ fn option_value<'a>(tokens: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// Splits one `--key=value` token into the option and its value, the pair grammar every
-/// adapter parses (`#854`): a value may itself hold `=`, so only the first splits. `None`
+/// adapter parses (`axisrow/BeamCraft#854`): a value may itself hold `=`, so only the first splits. `None`
 /// for anything else — a bare option, a value that merely contains `=`, a `--` with an
 /// empty name — passes through untouched.
 fn split_equals(token: &str) -> Option<(&str, &str)> {
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn an_inline_value_expands_into_the_option_and_its_value() {
-        // The natural `--key=value` spelling (`#854`): the first `=` splits, so a value
+        // The natural `--key=value` spelling (`axisrow/BeamCraft#854`): the first `=` splits, so a value
         // that itself holds one stays whole.
         assert_eq!(
             expand_equals_tokens(vec![

@@ -629,7 +629,7 @@ fn a_member_hole_that_no_longer_fits_refuses_a_ranged_one_cuts_and_a_blind_one_r
 
 #[test]
 fn a_member_hole_lives_the_full_lifecycle_off_the_origin() {
-    // The hand-placed half of G14.1 through the binary, mirroring the #756 member test:
+    // The hand-placed half of G14.1 through the binary, mirroring the axisrow/BeamCraft#756 member test:
     // create, verbatim retry, the member guards (polybeam, roll), edit, delete and undo.
     let f = Fixture::new();
     let profile = text(

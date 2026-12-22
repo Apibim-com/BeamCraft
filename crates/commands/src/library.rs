@@ -26,7 +26,7 @@
 //! library file is written only by [`add_entry`], which renders the whole library again and reads
 //! it back before it installs the file.
 //!
-//! Fastener libraries (A14.1, #668) and material libraries (#636) ride the same machinery under
+//! Fastener libraries (A14.1, axisrow/BeamCraft#668) and material libraries (axisrow/BeamCraft#636) ride the same machinery under
 //! `/Library/Fasteners` and `/Library/Materials`: the fastener entries carry
 //! `steel:fastener:*` attributes, the material entries `steel:material:*` (grade, density,
 //! optional standard and display name), and both are admitted by the same rules, provenance
@@ -53,7 +53,7 @@
 //! designation refuses the whole library; a firm file that does not read is reported and skipped
 //! by [`load_firm`], never silently dropped; a project copy whose `environment/` folder survives
 //! without its `environment.usda` is reported in [`ProjectChain::environment_lost`], because the
-//! folder proves an environment was chosen and the fallback would substitute sections (#628), and
+//! folder proves an environment was chosen and the fallback would substitute sections (axisrow/BeamCraft#628), and
 //! so is a recorded environment whose whole copy folder is gone: the store's root layer records
 //! the chosen environment identity at creation, so the loss is named instead of looking like a
 //! plain project, whose warning-free behaviour is unchanged;
@@ -62,7 +62,7 @@
 //! containment), as for every other command.
 //!
 //! A creation command resolves a name through one resolver, [`resolve`], in the lookup order
-//! of #628 for profiles, fasteners and materials alike: the model first, then the project's
+//! of axisrow/BeamCraft#628 for profiles, fasteners and materials alike: the model first, then the project's
 //! chain. It answers with the layer and the library that resolved the name, the entries the
 //! weaker libraries declare under it and the lost environment the chain reports, so a command
 //! reports and warns instead of silently substituting ([`Resolved`]).
@@ -101,7 +101,7 @@ pub const MAX_LIBRARY_ENTRIES: usize = foreign::MAX_LIBRARY_ENTRIES;
 const ENTRY_PARENT: &str = "/Library/Profiles";
 /// Parent path of every fastener entry prim (A14.1).
 const FASTENER_ENTRY_PARENT: &str = "/Library/Fasteners";
-/// Parent path of every material entry prim (#636).
+/// Parent path of every material entry prim (axisrow/BeamCraft#636).
 const MATERIAL_ENTRY_PARENT: &str = "/Library/Materials";
 
 /// The layer of a source that was named on the command line: an explicit single library.
@@ -451,7 +451,7 @@ pub fn load_fastener_bytes(bytes: Vec<u8>) -> Result<Library, Refusal> {
     Ok(load_bytes_as(bytes, Some(FASTENER_ENTRY_PARENT), decode_fastener_record)?.0)
 }
 
-/// [`load`] for the material library at `path` (#636): the same layer format and loading rules,
+/// [`load`] for the material library at `path` (axisrow/BeamCraft#636): the same layer format and loading rules,
 /// entries under `/Library/Materials` carrying `steel:material:*` attributes. The designation of
 /// an entry is its grade.
 pub fn load_material(path: &str) -> Result<Library, Refusal> {
@@ -742,7 +742,7 @@ fn decode_fastener_record(prim: &Prim, designation: &str) -> Result<DefinitionRe
     Ok(DefinitionRecord::Fastener { spec })
 }
 
-/// The material definition of one entry prim, admitted by the F04 value rules (#636). The
+/// The material definition of one entry prim, admitted by the F04 value rules (axisrow/BeamCraft#636). The
 /// density and the grade are required; the standard and the display name are optional, and a
 /// display name that is not declared is the grade. Nothing is inferred from the grade: an
 /// unknown density is refused, never substituted.
@@ -975,7 +975,7 @@ pub struct Environment {
     /// The listed fastener libraries, strongest first (BC-ENV-002: bolts ride the same
     /// environment as profiles).
     pub fastener_sources: Vec<Source>,
-    /// The listed material libraries, strongest first (#636: grades ride the same environment
+    /// The listed material libraries, strongest first (axisrow/BeamCraft#636: grades ride the same environment
     /// as profiles and bolts).
     pub material_sources: Vec<Source>,
 }
@@ -1104,7 +1104,7 @@ pub struct OpenedLookup {
     pub firm_refused: Vec<FirmFileRefused>,
 }
 
-/// The material lookup that a command names (#636): exactly one of a single `--library` file
+/// The material lookup that a command names (axisrow/BeamCraft#636): exactly one of a single `--library` file
 /// (a material library, no provenance required) or an `--environment` file (its material
 /// libraries in order), like [`open_lookup`] for profiles. A single `--library` names every
 /// source exactly; an `--environment` consults the firm material libraries above the
@@ -1348,7 +1348,7 @@ pub fn append_neutral(
 
 /// The project's environment is demonstrably lost, and the fallback may answer a designation
 /// with another section, bolt or grade than the environment the project was created with
-/// (#628). Two shapes report it: a copy whose `environment/` folder survives without its
+/// (axisrow/BeamCraft#628). Two shapes report it: a copy whose `environment/` folder survives without its
 /// `environment.usda`, and — since the store records the chosen environment identity at
 /// creation — a project whose whole copy folder is gone while its root layer still names the
 /// environment it was created with. A plain project without a folder and without a record is a
@@ -1413,7 +1413,7 @@ impl ProjectChain {
 /// firm and neutral — but it is reported in [`ProjectChain::environment_lost`] rather than
 /// silently dropped, and so is a recorded environment whose whole copy folder is gone: the
 /// store's root layer names the environment the project was created with, so the loss is
-/// reported with its identity instead of looking like a plain project (#628). Every namespace —
+/// reported with its identity instead of looking like a plain project (axisrow/BeamCraft#628). Every namespace —
 /// profiles, fasteners and materials — builds its own resolver over the same chain.
 pub fn project_library_chain(
     store: &std::path::Path,
@@ -1453,7 +1453,7 @@ pub fn project_library_chain(
         crate::project::ProjectEnvironmentCopy::Absent => {
             // A project whose copy folder is gone entirely looks like a plain project on the
             // file system; the root layer's record of the chosen environment tells the two
-            // apart (#628). A store without the record — a plain project, or one created
+            // apart (axisrow/BeamCraft#628). A store without the record — a plain project, or one created
             // before the record existed — keeps the warning-free plain behaviour.
             if let Some(recorded) = crate::project::recorded_project_environment(store)? {
                 let version = recorded
@@ -1507,7 +1507,7 @@ pub struct Resolved {
     /// The weaker libraries of the chain that declare the same name, strongest first; empty for
     /// the model layer, which is consulted before any library.
     pub shadowed: Vec<Shadowed>,
-    /// The project's lost environment, when the chain that answered reports one (#628).
+    /// The project's lost environment, when the chain that answered reports one (axisrow/BeamCraft#628).
     pub environment_lost: Option<EnvironmentCopyLost>,
 }
 
@@ -1615,7 +1615,7 @@ pub fn pin_resolved_definition(
     .digest)
 }
 
-/// Resolves the name of a creation command in one `namespace`, strongest layer first (#628): the
+/// Resolves the name of a creation command in one `namespace`, strongest layer first (axisrow/BeamCraft#628): the
 /// definitions of the model ([`LAYER_MODEL`]), then the libraries of the chain `chain` builds —
 /// project, firm, neutral. Profiles, fasteners and materials take the same walk.
 ///
@@ -2845,7 +2845,7 @@ mod tests {
             // print no HL root radius, so the HL rows carry the radius reproducing the
             // published area) and the declared mass must be the area at the standard's
             // 7850 kg/m3 within its published rounding — except the HL, HLZ, HD and HP rows of
-            // the #790 extension, which carry the designation nominal masses: the rounded
+            // the axisrow/BeamCraft#790 extension, which carry the designation nominal masses: the rounded
             // published areas track them within 2.2 percent (worst HP400x122 at 2.19 percent,
             // HD360x147 at 1.91, HL920x368 at 0.60), so those rows are bounded relatively.
             assert!(
@@ -2894,7 +2894,7 @@ mod tests {
         // The series as EN 10365 publishes it, in the loader's designation order: no IPE 250/280
         // and no HEA/HEB 250 (those designations do not exist; the sequence steps 240 to 260/270),
         // no UPE 250/260 (the channel sequence steps 240 to 270), and the UPN series runs
-        // 50 to 400 with its own steps (320/350/380 after 300; no 270/330/360). The #790
+        // 50 to 400 with its own steps (320/350/380 after 300; no 270/330/360). The axisrow/BeamCraft#790
         // extension adds the HEA/HEB 650-1000 rows and the HL, HLZ, HD and HP series; the
         // x-suffix rows sort lexically, so the deep HD and HP rows lead their groups and the
         // four HLZ rows close the HL one.
@@ -3188,7 +3188,7 @@ mod tests {
         assert_eq!(p.values(), [400.0, 110.0, 14.0, 18.0, 18.0, 9.0, 0.05]);
         assert_eq!(section.area_mm2, Some(9150.0));
         assert_eq!(section.mass_per_meter_kg, Some(71.8));
-        // One spot per family of the #790 extension, against the transcribed values: the
+        // One spot per family of the axisrow/BeamCraft#790 extension, against the transcribed values: the
         // EMSTEEL-catalogue HL row, the largest-HD-gap row, the deepest HLZ row, the heaviest
         // HP row and the top of the extended HEA ladder.
         let hl920x491 = library.entry("HL920x491").unwrap();
@@ -3322,7 +3322,7 @@ mod tests {
             environment.info.fastener_libraries,
             ["fasteners-rcsc-2025.usda"]
         );
-        // The profile namespace is unchanged by the fastener listing: the #709 ASTM pack
+        // The profile namespace is unchanged by the fastener listing: the axisrow/BeamCraft#709 ASTM pack
         // and the CSA-marked pack keep their entries.
         assert_eq!(environment.sources.len(), 2);
         assert_eq!(environment.sources[0].library.entries.len(), 569);
@@ -4164,7 +4164,7 @@ mod tests {
             environment.info.material_libraries,
             ["materials-sans-50025.usda"]
         );
-        // The environment names no fastener library (#708), so that namespace stays empty.
+        // The environment names no fastener library (axisrow/BeamCraft#708), so that namespace stays empty.
         assert!(environment.info.fastener_libraries.is_empty());
         assert_eq!(environment.sources.len(), 2);
         assert_eq!(environment.sources[0].library.entries.len(), 17);
@@ -4396,7 +4396,7 @@ mod tests {
         );
         assert_eq!(environment.info.material_libraries, ["materials-astm.usda"]);
         // The environment carries its four profile libraries beside its material library and
-        // its RCSC fastener set (the fastener slice of #708).
+        // its RCSC fastener set (the fastener slice of axisrow/BeamCraft#708).
         assert_eq!(environment.sources.len(), 4);
         assert_eq!(
             environment.sources[0].library.info.id,
@@ -4528,9 +4528,9 @@ mod tests {
             environment.info.material_libraries,
             ["materials-csa-g4021.usda"]
         );
-        // Two profile sources beside the material one: the #709 ASTM pack first, the
+        // Two profile sources beside the material one: the axisrow/BeamCraft#709 ASTM pack first, the
         // CSA-marked pack second (the environment's libraries array order), and the RCSC
-        // fastener set (the #709 fastener slice).
+        // fastener set (the axisrow/BeamCraft#709 fastener slice).
         assert_eq!(environment.sources.len(), 2);
         assert_eq!(
             environment.sources[0].library.info.id,
@@ -4660,7 +4660,7 @@ mod tests {
             environment.info.material_libraries,
             ["materials-nch203.usda"]
         );
-        // The #708 route landed beside the grades (#711): the environment carries the W-shape
+        // The axisrow/BeamCraft#708 route landed beside the grades (axisrow/BeamCraft#711): the environment carries the W-shape
         // profile library with its material library and no fastener library.
         assert_eq!(environment.info.libraries, ["profiles-astm-a6-w.usda"]);
         assert_eq!(environment.sources.len(), 1);
@@ -5292,7 +5292,7 @@ mod tests {
         // The rows of the extended `europe` pack, in the loader's designation order: the HEA and
         // HEB ladder gains its 650-1000 rows (still one shared ladder, no 250 or 270) and IPE
         // keeps its own (no 250 or 280; 270 and 330 included); the HD, HL and HP designations
-        // the #790 extension adds sort around them, the x-suffix rows lexically (the deep HD
+        // the axisrow/BeamCraft#790 extension adds sort around them, the x-suffix rows lexically (the deep HD
         // rows lead their groups), and the HL list closes with the four HLZ rows, its lexical
         // position.
         let hd = [
@@ -5427,7 +5427,7 @@ mod tests {
         // The loader's order is lexical, so the 1000 rows slot in right after the 100 rows.
         expected.sort();
         assert_eq!(designations, expected);
-        // Spot checks against the standard's published values, one per family of the #790
+        // Spot checks against the standard's published values, one per family of the axisrow/BeamCraft#790
         // extension on top of the original three.
         for (designation, values, area, mass) in [
             ("IPE300", [300.0, 150.0, 7.1, 10.7, 15.0], 5381.0, 42.2),
@@ -5472,7 +5472,7 @@ mod tests {
         }
         // NOT_FOUND, never a near match: designations the series does not publish (no IPE 250 or
         // 280, no HEA 250), sizes beyond the shipped range (IPE 650, HEA 1100), the HEM series
-        // the #790 extension leaves out, and the channel series the curated mix leaves to the
+        // the axisrow/BeamCraft#790 extension leaves out, and the channel series the curated mix leaves to the
         // `europe` pack.
         for absent in [
             "IPE250", "IPE280", "HEA250", "IPE650", "HEA1100", "HEM300", "UPE100", "UPN100",
@@ -5561,7 +5561,7 @@ mod tests {
         assert_eq!(environment.info.libraries, ["profiles-en-10365.usda"]);
         assert_eq!(environment.info.material_libraries, ["materials-astm.usda"]);
         // The curated mix: one EN 10365 profile library and one ASTM material library. The
-        // environment lists no fastener library; the regional fastener set waits on #708.
+        // environment lists no fastener library; the regional fastener set waits on axisrow/BeamCraft#708.
         assert_eq!(environment.sources.len(), 1);
         assert_eq!(environment.fastener_sources.len(), 0);
         assert_eq!(environment.material_sources.len(), 1);
@@ -5638,7 +5638,7 @@ mod tests {
             &fastener_entry("B", "F-1", BOLT_BODY),
             "\n        string \"bim:library:licence\" = \"MPL-2.0\"",
         );
-        // A material library whose source is missing rides the same provenance edge (#636).
+        // A material library whose source is missing rides the same provenance edge (axisrow/BeamCraft#636).
         let material = library(
             "m",
             "Materials",

@@ -60,7 +60,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }

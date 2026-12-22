@@ -1,9 +1,9 @@
 # A13 first slice: fits, cuts, chamfers, split and combine
 
 Date: 2026-10-28. Status: **experimental first slice; A13 acceptance is NOT claimed.**
-Branch `feat/a13-cuts-chamfers-split`. The member polygon cut of epic #556 slice 1 joined
+Branch `feat/a13-cuts-chamfers-split`. The member polygon cut of epic axisrow/BeamCraft#556 slice 1 joined
 2026-11-20 on `feat/a13-member-prism-cuts`; the member part cuts and the oblique part cuts
-of epic #556 slice 2 landed on top, slice 5 (pick/snap on cut edges) closed the epic's
+of epic axisrow/BeamCraft#556 slice 2 landed on top, slice 5 (pick/snap on cut edges) closed the epic's
 interactive half the same day (see the epic-556 sections below).
 
 The seven fabrication operations of the A13 card, on the plate and straight-member forms
@@ -52,7 +52,7 @@ became eleven, pre-alpha stores are not migrated, the standing rule), and joins 
 per-member counter and `cut:f.h<ordinal>` wall ids. A combine refuses a parallel axis offset
 across the survivor's line.
 
-## The member polygon cut (#556 slice 1)
+## The member polygon cut (axisrow/BeamCraft#556 slice 1)
 
 `cut-by-polygon` grows the member form: `--axis-point "U,V,W" --axis-direction "X,Y,Z"` plus
 the polygon, in the A04.2 member-hole frame (the origin is the first axis point, `u` along
@@ -88,7 +88,7 @@ member target with `UNSUPPORTED_GEOMETRY` — its admission is plate-shaped (a c
 plus two distances in the contour plane), and a member-end chamfer is a plane-cut pair at an
 end or a profile-level corner treatment, still unassigned.
 
-## Epic #556 slice 2: member part cuts and oblique part cuts
+## Epic axisrow/BeamCraft#556 slice 2: member part cuts and oblique part cuts
 
 `cut-by-part` accepts a member target: the tool plate's contour and prism axis are derived
 once at admission into the member frame (the hole frame's x is the member axis projected
@@ -120,7 +120,7 @@ Limits (the slice's honest boundaries):
   subsequent hole on the obliquely cut plate refuses the same way (the body stops being a
   Z-prism for the cap machinery).
 
-## A beam or column as the tool (#851)
+## A beam or column as the tool (axisrow/BeamCraft#851)
 
 `cut-by-part` and `fit-end-to-part` take any part as the tool, not only a plate. A straight
 beam or column (`steel::engine::fabricate::MemberTool`) is built the way its own body is:
@@ -139,7 +139,7 @@ along `Z_m` over the solid length (the P14 offsets included).
   the target. A curved member or polybeam is not a tool. Moving the tool afterwards never
   updates the cut, as for a plate tool.
 
-## Epic axisrow/BeamCraft#556 slice 5: pick/snap on cut edges (the last slice)
+## Epic axisrow/BeamCraftaxisrow/BeamCraft#556 slice 5: pick/snap on cut edges (the last slice)
 
 The cut-generated edges and vertices of member bodies are addressable: the seams of polygon
 cuts, the walls of oblique part cuts and the rims of member holes resolve through the same
@@ -157,7 +157,7 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
 * Record kinds that add no prism walls (plane cuts, fits, chamfers) name no cut edges; their
   cap corners keep the cap-corner amendment's names.
 
-## Working with cuts in the window (#851)
+## Working with cuts in the window (axisrow/BeamCraft#851)
 
 * **Coordinates.** The window picks in world millimetres; the worker turns a picked plane or
   line into the part's own frame with the part's placement before it calls the command, so a

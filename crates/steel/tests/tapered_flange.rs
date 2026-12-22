@@ -334,7 +334,7 @@ const IS808_TOE_FIT_ROWS_K6: [Row<'static>; 2] = [
 
 #[test]
 fn the_published_is808_toe_fit_rows_admit_on_the_spanning_toe() {
-    // The seventeen rows the #705 pack excluded: their published toe radius passes the local
+    // The seventeen rows the axisrow/BeamCraft#705 pack excluded: their published toe radius passes the local
     // thickness, so the end-face-only toe admission refused them while every printed
     // dimension is real. The spanning toe arc expresses them without moving a dimension: the
     // rows admit, the exact closed-form area stays well inside the D3 margin at the printed

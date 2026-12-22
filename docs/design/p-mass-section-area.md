@@ -103,7 +103,7 @@ operations net equals gross; for a plate with holes they are the values they alw
 |---|---|
 | `volume_gross_mm3`, `volume_net_mm3`, `removed_volume_mm3` | full precision |
 | `mass_gross_kg`, `mass_net_kg` | full precision, null when the mass is unknown |
-| `mass.kg_display`, `mass_gross_kg_display`, `mass_net_kg_display` | rounded to the human reports' shared display precision (the BOM's two decimals, axisrow/BeamCraft#490/axisrow/BeamCraft#562) for display only; a non-zero mass never displays as zero (axisrow/BeamCraft#562 item 39) |
+| `mass.kg_display`, `mass_gross_kg_display`, `mass_net_kg_display` | rounded to the human reports' shared display precision (the BOM's two decimals, axisrow/BeamCraftaxisrow/BeamCraft#490/axisrow/BeamCraftaxisrow/BeamCraft#562) for display only; a non-zero mass never displays as zero (axisrow/BeamCraftaxisrow/BeamCraft#562 item 39) |
 | `section_area_mm2`, `area_source` | members: the effective area and `catalogue` or `computed`; null for a plate |
 
 Stored values are never rounded. `inspect-elements` adds `expected_gross_signature`,
@@ -178,7 +178,7 @@ compares a declared value like-for-like against its convention's reference:
 | `exact_filleted` (default) | the exact closed-form area of the admitted geometry, fillet terms included |
 | `nominal_sharp` | the sharp constant-flange nominal `h*s + 2*t*(b-s)` (tapered-flange families only; refused elsewhere) |
 
-The trigger is EN 10365's UPN channel series (europe pack, #639): the standard is a nominal
+The trigger is EN 10365's UPN channel series (europe pack, axisrow/BeamCraft#639): the standard is a nominal
 dimensions-and-masses standard, and its printed UPN areas split between the two conventions —
 the UPN 50-300 rows print the sharp constant-flange value with no fillet allowance (712 = 712,
 2040 = 2040, 5880 = 5880 mm2 exactly; every row of the group within 0.4 percent of the sharp

@@ -27,11 +27,11 @@ sections are parallel-transported by G12 and authored roll on an arc is refused.
 
 ## Quantities and representation
 
-The [owner decision of 2026-12-12](../plan/decisions.md#2026-12-12) sets a 0.1 mm modeling
+The [owner decision of 2026-12-12](../plan/decisions.mdaxisrow/BeamCraft#2026-12-12) sets a 0.1 mm modeling
 tolerance. For P13, use a 0.1 mm chord deviation by default, including on long arcs.
 Use the [10 m chord, 12 m radius reproduction](https://github.com/Apibim-com/BeamCraft/issues/769#issuecomment-7584168835)
 as an acceptance case and check the reported `arc_deviation_mm` against that bound. The
-implementation described below already builds at that default in this fork (#837); upstream
+implementation described below already builds at that default in this fork (axisrow/BeamCraft#837); upstream
 still builds at 0.05 mm.
 
 G12 returns the true circular path length from its existing circle solve (`R × angle`),
@@ -42,7 +42,7 @@ The distinct algorithm label makes obsolete derived records stale.
 
 The mesh is G12's certified sweep with a requested **0.1 mm path-surface chord bound** (the
 maintainer decision of 2026-12-13 on upstream
-[#769](https://github.com/Apibim-com/BeamCraft/issues/769); the default was 0.05 mm before
+[axisrow/BeamCraft#769](https://github.com/Apibim-com/BeamCraft/issues/769); the default was 0.05 mm before
 it). The change alters the certified output of identical authored inputs, so the F06
 tolerance policy is versioned: the curved-beam volume label carries
 `tolerance-policy-4`, and stored records signed under policy 3 read stale.
@@ -81,7 +81,7 @@ Supply both `--op-id` and `--new-id` for an exact CLI retry.
 
 ## Integration limits
 
-This PR reuses open P12 PR #257 and existing CI fix #262, and includes current master's D08.
+This PR reuses open P12 PR axisrow/BeamCraft#257 and existing CI fix axisrow/BeamCraft#262, and includes current master's D08.
 It does not recreate their implementations. Merge those prerequisites before this slice.
 The CLI currently refuses numbering when circular members are present: the existing A08
 member facts compare only length and roll and cannot establish equal curved shape. The

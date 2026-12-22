@@ -119,7 +119,7 @@ quantities use the declared catalogue area. The tests pin the per-row difference
 ## Steel grades context
 
 The CSA-marked marking is a steel-grade fact, and the steel side is already shipped: the
-#702 material pack carries the CSA G40.20-13/G40.21-13 weldable grades, and a member built
+axisrow/BeamCraft#702 material pack carries the CSA G40.20-13/G40.21-13 weldable grades, and a member built
 on one of these rows takes its grade (`350W`) from the same environment's material library.
 The catalog's Canadian grade list (50A, 50AT, 50W, 50WT with their 350A, 350AT, 345WM,
 345WMT equivalents) is the availability context of the marking; no grade rows ship here.

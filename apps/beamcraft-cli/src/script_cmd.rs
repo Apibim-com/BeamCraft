@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 //! `run-script`: one `beamcraft` process holding one opened store, executing the commands
-//! of one JSON script file in order and answering one JSON summary (`#738`). The commands
+//! of one JSON script file in order and answering one JSON summary (`axisrow/BeamCraft#738`). The commands
 //! are not a new interpreter: every entry dispatches through the same registry routes and
 //! session machinery as the one-process CLI and a `session` line, so the per-command
 //! refusals and JSON shapes are identical, and the batch words work inside a script the
@@ -276,7 +276,7 @@ fn script_options(args: &[OsString]) -> Result<ScriptOptions, Refusal> {
 /// option tokens the one-process CLI would take (first token the command word). Token
 /// values arrive exactly as authored — there is no quoting layer. A token may be a JSON
 /// string, number or boolean: the number's spelling and the boolean's name are the option
-/// text (`#854`), so an author need not quote every dimension.
+/// text (`axisrow/BeamCraft#854`), so an author need not quote every dimension.
 fn read_script(path: &str) -> Result<Vec<Vec<String>>, Refusal> {
     let bytes = beamcraft_commands::source_file::read_file(path, MAX_SCRIPT_BYTES)
         .map_err(|e| Refusal::new(e, "the script file could not be read"))?;
@@ -378,7 +378,7 @@ mod tests {
                 .message
                 .contains("no command")
         );
-        // A number's spelling and a boolean's name are option text (`#854`); a null or a
+        // A number's spelling and a boolean's name are option text (`axisrow/BeamCraft#854`); a null or a
         // nested value is not.
         assert_eq!(
             script(r#"[["create-plate","--width",300,"--normalize-winding",true]]"#).unwrap(),

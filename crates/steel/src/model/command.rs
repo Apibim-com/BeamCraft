@@ -1837,7 +1837,7 @@ pub enum HoleKind {
     Hole,
     /// A polygon cut authored by `CutByPolygon` (A13).
     PolygonCut,
-    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556 slice
+    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556 slice
     /// 2); its prism may lean against the plate (an oblique part cut).
     PartCut,
 }
@@ -1890,7 +1890,7 @@ pub struct HoleRecord {
     pub owner: Option<ElementId>,
 }
 
-/// What one member-hole record authors (A04.2 and the A13 member cuts of epic #556): a
+/// What one member-hole record authors (A04.2 and the A13 member cuts of epic axisrow/BeamCraft#556): a
 /// fastener hole, a member polygon cut or a member part cut. All three replay through the
 /// same certified member prism subtraction and share the per-member ordinal counter and
 /// the `cut:f.h<ordinal>` wall ids; the kind keeps the operations distinct for numbering,
@@ -1901,7 +1901,7 @@ pub enum MemberHoleKind {
     Hole,
     /// A member polygon cut authored by `CutByPolygon` (A13); a through cut only.
     PolygonCut,
-    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556
+    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556
     /// slice 2); a through cut whose axis may lean along the member.
     PartCut,
 }
@@ -2685,7 +2685,7 @@ impl FitEndToLine {
 
 /// F04 section 7 `CutByPolygon` (A13): cuts a valid plate with the prism of a closed polygon in
 /// plate-local XY swept through the whole thickness, removing the material inside it — or, since
-/// the member slice of epic #556, a valid member with the prism of a closed polygon in the
+/// the member slice of epic axisrow/BeamCraft#556, a valid member with the prism of a closed polygon in the
 /// member-hole frame swept through the whole body along a section-plane direction. The polygon
 /// admission is the kernel's (clockwise, simple, strictly inside the walls, clear of every other
 /// record), exactly as for a hole; the record is a cut, not a hole. A member cut is a through

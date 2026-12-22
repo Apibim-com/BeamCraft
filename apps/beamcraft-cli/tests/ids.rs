@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! `id-new` end to end (`#854`): a real `beamcraft id-new` process mints canonical
+//! `id-new` end to end (`axisrow/BeamCraft#854`): a real `beamcraft id-new` process mints canonical
 //! lowercase UUIDv7 identities with no store opened, the count option bounds the reply,
 //! and a minted identity is accepted by a command input that demands the canonical form.
 

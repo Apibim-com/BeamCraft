@@ -393,7 +393,7 @@ fn decode_hole_records(prim: &Prim) -> Result<Vec<HoleRecord>, Refusal> {
             _ => None,
         })
         .ok_or_else(bad)?;
-    // The prism axis of each record (A13, epic #556 slice 2): the vertical kinds store the
+    // The prism axis of each record (A13, epic axisrow/BeamCraft#556 slice 2): the vertical kinds store the
     // unit +Z, a part cut stores its leaning unit axis with a positive Z part.
     let axes = property(prim, "steel:hole:axisDirections")
         .and_then(|value| match value {

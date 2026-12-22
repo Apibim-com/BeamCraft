@@ -79,7 +79,7 @@ beamcraft-ui --store ROOT --perf-run PLAN [--samples 1|4]
   columns on the level follow it" ticked (the default), a new elevation also moves the axis ends
   of straight beams and columns that lie at the old elevation (`--move-elements true`): a column
   placed up to the level stretches, a beam on it moves. They are matched by position, not by a
-  stored binding (H01.2, #820). Every gesture is one revision and one undo unit. A level that
+  stored binding (H01.2, axisrow/BeamCraft#820). Every gesture is one revision and one undo unit. A level that
   elements use cannot be deleted. Level plans pick their level from the same list.
 - Manage > Rectangular grid restores regular-grid creation in the inspector: U/V coordinate
   expressions, labels, optional line limits, XY origin and rotation. Create invokes the existing

@@ -389,7 +389,7 @@ as part of the digest, ambiguous names with candidates, name and digest together
 `beamcraft_cli` unit tests of the loader, `cargo test -p beamcraft-model definition`,
 `cargo test -p beamcraft-layer-engine pin_tests`.
 
-### Review follow-up (PR #93)
+### Review follow-up (PR axisrow/BeamCraft#93)
 
 * **Default names stay valid labels.** A generated material name that would exceed the 256-byte label
   limit (a 256-byte grade plus the density suffix) falls back to the grade alone, then the density
@@ -428,11 +428,11 @@ beamcraft add-library    --library FILE [--library-id ID [--title TEXT]] --desig
 
 | Area | What exists |
 |---|---|
-| Environment file | A USD layer in millimetres, Z up, read by the same bounded loader as a library (one self-contained layer, 1 MiB at most). `customLayerData` carries `bim:environment:id`, an optional `bim:environment:title`, `bim:environment:libraries`: a `string[]` of 1 to 32 relative profile-library paths, **strongest first**, resolved against the directory of the environment file, (since BC-ENV-002, #635) an optional `bim:environment:fastener-libraries`, and (since #636) an optional `bim:environment:material-libraries` — the same kind of list for the environment's fastener and material libraries; the same path may not serve in two lists. A path that is absolute, has a drive or scheme (`:`), a backslash, an empty, `.` or `..` segment or a control character is `PERMISSION_DENIED` (lexical containment, as for R01 sublayer names); more than 32 in one list is `LIMIT_EXCEEDED`; an empty list, a non-string item or a repeated path is `INVALID_ARGUMENT`. Every library an environment lists — profile, fastener or material — must declare `bim:library:source` and `bim:library:licence` (empty is undeclared): a missing record is `INVALID_ARGUMENT`, at the environment's edge only, so a single-file `--library` stays free of it. |
+| Environment file | A USD layer in millimetres, Z up, read by the same bounded loader as a library (one self-contained layer, 1 MiB at most). `customLayerData` carries `bim:environment:id`, an optional `bim:environment:title`, `bim:environment:libraries`: a `string[]` of 1 to 32 relative profile-library paths, **strongest first**, resolved against the directory of the environment file, (since BC-ENV-002, axisrow/BeamCraft#635) an optional `bim:environment:fastener-libraries`, and (since axisrow/BeamCraft#636) an optional `bim:environment:material-libraries` — the same kind of list for the environment's fastener and material libraries; the same path may not serve in two lists. A path that is absolute, has a drive or scheme (`:`), a backslash, an empty, `.` or `..` segment or a control character is `PERMISSION_DENIED` (lexical containment, as for R01 sublayer names); more than 32 in one list is `LIMIT_EXCEEDED`; an empty list, a non-string item or a repeated path is `INVALID_ARGUMENT`. Every library an environment lists — profile, fastener or material — must declare `bim:library:source` and `bim:library:licence` (empty is undeclared): a missing record is `INVALID_ARGUMENT`, at the environment's edge only, so a single-file `--library` stays free of it. |
 | Lookup | `beamcraft_commands::library::Lookup` holds the libraries in order: the optional `--user-library`, then the environment's libraries (or the single `--library`). The first library that declares a designation answers it. A **refused** entry of a stronger library answers with its refusal; a weaker library is never consulted for that designation, so a corrupted override cannot silently turn into another section. `list-library` lists the effective entries (one per designation, designation order, each with its `library_id`), the refused entries of every library, `libraries` (path, id, counts) and `shadowed` (designation, used and shadowed library id). The shadow records are paged on their own with `--shadow-offset` and `--limit`, and the reply carries `shadowed_count` and `shadowed_next_offset` (null on the last page), because a few overlapping libraries of thousands of entries make tens of thousands of records that must not decide whether the entries fit the 1 MiB output budget. `show-library` names the library and path that answer and reports only the shadow records of the designation it shows. |
 | Whole-library failures | A listed library that cannot be loaded (missing file, duplicate designation, over a budget, wrong units) refuses the whole environment with that library's code, because a silently missing library would change which section a designation selects. Two libraries of one lookup with the same `bim:library:id` (inside an environment, or the user library against a single `--library` or an environment library) are `INVALID_ARGUMENT`, so the library id of an entry and of a shadow record is never ambiguous. `--library` and `--environment` are alternatives; `--user-library` needs one of them; with none the command is `INVALID_ARGUMENT`. |
 | `define-profile` | `--environment` (and `--user-library`) take the place of `--library`; the definition takes every value from the answering entry and stores them itself, exactly as in A07.2, so the model never depends on any library file. Explicit dimensions do not combine with them. |
-| Material libraries | The same layer format under `/Library/Materials` (#636): each entry is a prim with `steel:material:grade` (string, required — the entry's designation), `steel:material:densityKgM3` (double, required) and optional `steel:material:standard` and `steel:material:displayName` (the display name is the grade when not declared), admitted by the F04 material rules (`MaterialSpec`: finite, capped, not negative; labels valid) — no density is inferred from a grade, and a missing or negative one refuses the entry, never substitutes. An environment lists its material libraries in `bim:environment:material-libraries` with the same provenance edge and the same whole-environment refusal; the namespaces stay separate (a profile library never answers a grade, a material library never answers a profile designation). `define-material --library/--environment --designation` pins an entry into a model (nothing combines with the entry's own values); in a project created with an environment that lists materials, `--material GRADE` on an element command is defined from the catalogue entry on first use — the same `selected` fallback as profile designations — and `definitions` lists the grades the model does not define yet as `environment_materials`. The seeded `Steel` and `Steel_Undefined` constants stay the neutral fallback: a project whose environment has no material library behaves exactly as before. |
+| Material libraries | The same layer format under `/Library/Materials` (axisrow/BeamCraft#636): each entry is a prim with `steel:material:grade` (string, required — the entry's designation), `steel:material:densityKgM3` (double, required) and optional `steel:material:standard` and `steel:material:displayName` (the display name is the grade when not declared), admitted by the F04 material rules (`MaterialSpec`: finite, capped, not negative; labels valid) — no density is inferred from a grade, and a missing or negative one refuses the entry, never substitutes. An environment lists its material libraries in `bim:environment:material-libraries` with the same provenance edge and the same whole-environment refusal; the namespaces stay separate (a profile library never answers a grade, a material library never answers a profile designation). `define-material --library/--environment --designation` pins an entry into a model (nothing combines with the entry's own values); in a project created with an environment that lists materials, `--material GRADE` on an element command is defined from the catalogue entry on first use — the same `selected` fallback as profile designations — and `definitions` lists the grades the model does not define yet as `environment_materials`. The seeded `Steel` and `Steel_Undefined` constants stay the neutral fallback: a project whose environment has no material library behaves exactly as before. |
 | `add-library` | Adds one profile entry (rectangle, any of the nine families, or a custom outline with cavities) to the library file named by `--library`, through the same option parsing and the same F04 admission as `define-profile` (`profile_record`). A missing file is created only when `--library-id` is given (`--title` optional); an identity for a file that exists, a duplicate designation, a library that holds refused entries (a rewrite would lose them), an invalid section, a material, or more than 4096 entries is refused. The designation and the display name of the entry are the one given designation. The prim name is the designation with every character outside `[A-Za-z0-9_]` replaced by `_` (prefixed `E_` when it would start with a digit or be empty) and made unique with a numeric suffix; existing prim names are kept. |
 | Writer | The whole library is rendered again, entries in designation order, from what the loader understood. The text is read back with the loader before anything is written, and the identity, the optional metadata and every entry must come back equal (`INTEGRITY_ERROR` otherwise, nothing written). A `.usdc` destination, and an existing library whose content is binary USD, are refused (`INVALID_ARGUMENT`): the writer produces USDA text only, and the read-back check cannot see the encoding of the destination. The file is written to a temporary file beside it, synced and installed atomically, and a replacement keeps the permissions of the file it replaces (a private `0600` library stays private): a new file is hard-linked into place (it never replaces a file that appeared meanwhile) and an existing one is renamed over. Numbers are written in Rust's shortest round-trip form, so values read back bit for bit. |
 
@@ -478,7 +478,7 @@ the same name, a member placed with the library deleted, and every refusal leavi
 for byte unchanged with no temporary file left), and `cargo test -p beamcraft-cli --lib library`
 (lookup, containment, prim names, render and read back, environment parsing).
 
-## 12. The project records its environment (#628)
+## 12. The project records its environment (axisrow/BeamCraft#628)
 
 A project created with an environment records the chosen identity in its store: the first
 revision's root layer carries `bimProjectEnvironmentId` and — when the environment declares one —
@@ -492,13 +492,13 @@ first edit refuses with `UNSUPPORTED_VERSION`; `open-revision` reports the pins)
 The record exists so the last portability hole closes: a copy whose whole `environment/` folder
 is deleted was indistinguishable from a plain project, and the fallback to firm and neutral was
 silent. The library chain reads the record from the store's verified root blob, so the warning
-matrix of #754 gains one row and keeps the others:
+matrix of axisrow/BeamCraft#754 gains one row and keeps the others:
 
 | Project state | Chain behaviour |
 |---|---|
 | Plain project: no `environment/` folder, no record | No warning; firm and neutral alone (unchanged) |
 | Copy present | The copy answers first, no warning (unchanged) |
-| Copy folder survives, `environment.usda` gone | `environment_lost`, the #754 message (unchanged) |
+| Copy folder survives, `environment.usda` gone | `environment_lost`, the axisrow/BeamCraft#754 message (unchanged) |
 | Copy present, a listed library gone | Loud refusal of the whole chain (unchanged) |
 | No copy folder, but the store records an environment | `environment_lost` naming the recorded id and version (new) |
 
@@ -508,7 +508,7 @@ absent resolves every placed definition. The record is provenance and warning in
 re-resolves a designation. A store without a record — a plain project, or one created before
 the record existed — behaves exactly as before.
 
-## 13. Searching the namespaces of a project chain (#628)
+## 13. Searching the namespaces of a project chain (axisrow/BeamCraft#628)
 
 A project's chain carries three namespaces over the same layers — profiles, fasteners and
 materials — and until this section only the profiles could be listed or searched: the fastener
@@ -571,9 +571,9 @@ the exact lookup inside its namespace, the three refusals, the unchanged reply w
 `--namespace`, a lost environment copy reported in every namespace) and the `library` unit tests
 of `beamcraft-commands` (tokens, `lookup_of`, the fold table).
 
-## 14. One resolver for creation (#628)
+## 14. One resolver for creation (axisrow/BeamCraft#628)
 
-The lookup order of #628 — "Target lookup order, strongest first: model, project, firm,
+The lookup order of axisrow/BeamCraft#628 — "Target lookup order, strongest first: model, project, firm,
 environment, built-in neutral fallback; report shadowed entries" — was written twice in the CLI,
 and each copy kept half of it. `create-member`, `create-polybeam`, `create-curved-beam`,
 `create-plate`, `create-lofted-plate` and `update-element` resolved a profile or material name

@@ -1,6 +1,6 @@
 # D01–D03: first associative drawing
 
-Scope: fork #13 / upstream #127. This is acceptance and storage design before implementation.
+Scope: fork axisrow/BeamCraft#13 / upstream #127. This is acceptance and storage design before implementation.
 `d1-d2-project-level.md` describes project/level metadata, a different task. The drawing plan is
 D01 contract/FeatureIds, D02 projection/dimension, then D03 manager/version/publication. Each
 package keeps its own focused PR and may split into named subtasks.
@@ -153,4 +153,4 @@ SIL OFL-1.1 by default (`ATTRIBUTION.md`).
 | D03-06 non-destructive refusal | Unresolved publication, corrupt archive/pins, wrong project/schema and existing export destination refuse with unchanged document/model heads and destination bytes |
 
 Required workspace/platform/portable/licence checks apply to each named slice. Passing a pure
-projection test, a synthetic viewport or this design document does not complete parent #13.
+projection test, a synthetic viewport or this design document does not complete parent axisrow/BeamCraft#13.

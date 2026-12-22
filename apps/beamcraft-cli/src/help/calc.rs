@@ -4,7 +4,7 @@
 //! Help owned by the dimension calculator (issue 858).
 
 pub(super) const HELP: &str = concat!(
-    "Dimension calculator (#858, read-only): calc [--rule ID] [--input NAME=VALUE ...] [--store ROOT] [--profile NAME]. ",
+    "Dimension calculator (axisrow/BeamCraft#858, read-only): calc [--rule ID] [--input NAME=VALUE ...] [--store ROOT] [--profile NAME]. ",
     "A dimension the source does not show is calculated here, never assumed: each rule derives its results from stated inputs and names its basis, a geometric identity or the document, edition and clause of a public standard. ",
     "A value is a number, a point X,Y,Z (millimetres, Z up) or a token the rule names; a roll is in radians. With no --rule the reply lists the pinned rules with their bases and inputs. ",
     "A reply carries the rule, its basis, the inputs as read and each result with its value, unit and formula. ",

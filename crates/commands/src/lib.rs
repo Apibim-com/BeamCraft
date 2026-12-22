@@ -10,7 +10,7 @@
 //! refusal. It parses no command line and prints nothing: the `beamcraft` CLI
 //! (`apps/beamcraft-cli`) reads arguments, calls these modules and renders their results, and the
 //! window can call the same modules. Only an app or a tool may depend on this crate (F08 kind
-//! `service`). It was the library target of `beamcraft-cli` until #208 moved it here.
+//! `service`). It was the library target of `beamcraft-cli` until axisrow/BeamCraft#208 moved it here.
 
 pub mod annotation;
 pub mod array;

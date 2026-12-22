@@ -3,14 +3,14 @@
 // The shipped Canada environment lists the CSA G40.21 weldable-category material grades
 // (`materials-csa-g4021.usda`): the complete metric W series of the combined standard
 // CSA G40.20-13/G40.21-13, re-entered by hand as our own data; the density is the 7850 kg/m3
-// of the shipped profile packs. Beside the material library the environment carries the #709
+// of the shipped profile packs. Beside the material library the environment carries the axisrow/BeamCraft#709
 // profile library and the CSA-marked pack, so a member resolves its metric designations and
 // their EDI inch aliases the same way; this suite covers the material side, and the mass
 // check rides a plate, whose mass is exact geometry. Provenance and licence are in
 // `ATTRIBUTION.md` and in the library's own metadata.
 
 //! The material library of the `canada` environment end to end through the real `beamcraft`
-//! binary (#648): the grades ride the environment into a project copy, a grade resolves
+//! binary (axisrow/BeamCraft#648): the grades ride the environment into a project copy, a grade resolves
 //! through it without any option, the mass math uses the catalogue entry's density, the
 //! seeded constants stay the neutral fallback, and a grade the set does not publish —
 //! including the imperial designations and the other categories of the same strength
@@ -65,7 +65,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }
@@ -98,8 +98,8 @@ fn the_canada_environment_lists_and_carries_its_material_library() {
         "the project copy holds the CSA material library"
     );
 
-    // The listing and the store round ride one process (#738 P7). Every `definitions` reply
-    // carries the environment's whole picker listing — 596 profiles: the #709 library's 569,
+    // The listing and the store round ride one process (axisrow/BeamCraft#738 P7). Every `definitions` reply
+    // carries the environment's whole picker listing — 596 profiles: the axisrow/BeamCraft#709 library's 569,
     // the CSA-marked pack's 8 and the nineteen generic profiles of the `blank` fallback
     // layer every chain reaches — and a run-script summary envelope holds one such listing,
     // so the round is split into four script invocations, each with at most one. The library

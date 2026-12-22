@@ -9,7 +9,7 @@
 // expected areas, masses and densities in this file are the standards' published values.
 
 //! The regional `south-africa` environment end to end through the real `beamcraft` binary
-//! (#714): it is listed with its identity and provenance, a project created with it carries its
+//! (axisrow/BeamCraft#714): it is listed with its identity and provenance, a project created with it carries its
 //! libraries in its own copy, an IPE, a stocked UB and a stocked UC designation and a SANS
 //! grade resolve through that copy with no option naming a file, the declared catalogue area
 //! and density drive the quantities, and what the pack does not publish — the other EN 10365
@@ -60,7 +60,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }

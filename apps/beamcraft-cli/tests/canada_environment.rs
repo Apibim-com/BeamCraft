@@ -7,7 +7,7 @@
 // `ATTRIBUTION.md` and in the library's own metadata. The expected areas and masses in this file
 // are the standard's published values.
 
-//! The `canada` environment end to end through the real `beamcraft` binary (#709, profiles
+//! The `canada` environment end to end through the real `beamcraft` binary (axisrow/BeamCraft#709, profiles
 //! slice): it is listed with its provenance beside its material library, a project created
 //! with it resolves its metric designations and their inch aliases through the copy in the
 //! project folder, the declared catalogue area drives the quantities with a CSA grade as the
@@ -61,7 +61,7 @@ impl Fixture {
     }
     /// One `run-script` invocation with the same clean environment `raw` gives its spawns:
     /// the store commands amortize the environment copy's library parse into one process
-    /// (#738 P7), the commands' own work unchanged.
+    /// (axisrow/BeamCraft#738 P7), the commands' own work unchanged.
     fn script(&self, store: &str, lines: &[Scripted]) -> Vec<Json> {
         support::script_lines_without_config(&self.shared.root, store, lines)
     }

@@ -4,7 +4,7 @@ Date: 2026-10-31. Status: **experimental slice; A14 acceptance (holes in all par
 as in A05) stays open and is claimed by A14.4.**
 Branch `feat/a14-bolt-group-placement`, based on the master of 2026-10-31 (A14.1, A14.2 merged).
 
-Plan row: A14.3 / M (slice of A14, issue axisrow/BeamCraft#311), contract
+Plan row: A14.3 / M (slice of A14, issue axisrow/BeamCraftaxisrow/BeamCraft#311), contract
 `docs/contracts/f04-bolt-fastener-amendment-draft-v0.1.md` sections 4 and 6 (without section 5:
 the generated holes are A14.4's). Depends on A14.1 (the pinned definition and the library
 lookup) and A14.2 (the prototype frame) and nothing else.
@@ -91,8 +91,8 @@ beamcraft bolts --store ROOT        # A05 groups as annotations, A14.3 groups wi
   follows; without it an update keeps the pinned digest, so a changed library file changes
   nothing until a person asks. A stored A05 group is upgraded by naming the placement inputs
   and a library entry (its `--repin`-guard does not apply: the annotation has no definition to
-  protect). Since the creation resolver of #628
-  ([A07 section 14](a07-section-library.md#14-one-resolver-for-creation-628)) a designation of
+  protect). Since the creation resolver of axisrow/BeamCraft#628
+  ([A07 section 14](a07-section-library.mdaxisrow/BeamCraft#14-one-resolver-for-creation-628)) a designation of
   `create-bolt-group` resolves through the model first and then the libraries, and
   `--fastener-digest` names a fastener definition of the head exactly; a repin still takes the
   current library entry and never consults the model.

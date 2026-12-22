@@ -120,7 +120,7 @@ pub fn feature_pick(
     }))
 }
 
-/// Where a click lands in 3D (issue #134 placement): the engine's front-face hit point on the
+/// Where a click lands in 3D (issue axisrow/BeamCraft#134 placement): the engine's front-face hit point on the
 /// snapshot on screen together with the element it names. The selection switches do not apply:
 /// placement is a tool's point resolution, not a selection. `None` for empty space; the caller
 /// falls back to [`ground_point`] then.

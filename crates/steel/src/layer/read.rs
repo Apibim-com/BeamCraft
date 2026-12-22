@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The steel readers of a stored layer (#388 slice): the loaded-content checks of a plate's
+//! The steel readers of a stored layer (axisrow/BeamCraft#388 slice): the loaded-content checks of a plate's
 //! contour, holes, hole records, member-hole records and cut records, the connection checks,
 //! the cross-element `bim:connects` rules and the cut-record admission. Extracted from the
 //! platform's `validate.rs` unchanged; the discipline reversal moved them to `crates/steel`,

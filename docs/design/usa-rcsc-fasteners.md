@@ -1,7 +1,7 @@
 # USA fastener pack: A325 and A490 structural bolts of the RCSC 2025
 
 Date: 2026-11-24. Status: experimental slice; the fastener slice of the USA pack (fork issue
-#708). The profiles landed in #784, the grades in #648; this slice ships the bolts.
+#708). The profiles landed in axisrow/BeamCraft#784, the grades in axisrow/BeamCraft#648; this slice ships the bolts.
 
 ## Problem
 
@@ -95,7 +95,7 @@ C-2.1 covers.
   bare metric names stay `NOT_FOUND`, as do the washer designations.
 - **Resolution.** The library rides the `usa` environment (`bim:environment:fastener-libraries`),
   so a project created with the environment resolves `A325-3/4` through its own copy; since
-  #787 every creation reply names the answering layer and library.
+  axisrow/BeamCraft#787 every creation reply names the answering layer and library.
 
 ## Verification
 

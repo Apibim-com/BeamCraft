@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! #858: `calc` through the real binary — the reply and its basis, the refusals, and every
+//! axisrow/BeamCraft#858: `calc` through the real binary — the reply and its basis, the refusals, and every
 //! geometry rule against what the engine builds: the world bounds of the members it creates
 //! and the contact verdicts of `check-model` on the numbers of the issue. The recorded derived
 //! size and point ride the same binary: `record-create` re-derives them before it stores them,

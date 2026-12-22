@@ -229,7 +229,7 @@ impl AuthoredPlate {
     }
 
     /// The replay-order through cuts with their prism axes: `(0, 0, 1)` for the vertical
-    /// kinds and the record's own axis for a part cut (A13, epic #556 slice 2). The flag is
+    /// kinds and the record's own axis for a part cut (A13, epic axisrow/BeamCraft#556 slice 2). The flag is
     /// set for a cut (a polygon or part cut), which may cross the plate outline.
     pub fn hole_prisms_in_replay_order(&self) -> Vec<HolePrism> {
         let mut holes = self

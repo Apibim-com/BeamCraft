@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The control options of a dispatched command: `--timeout-ms` and `--cancel-after-ms` (`#852`).
+//! The control options of a dispatched command: `--timeout-ms` and `--cancel-after-ms` (`axisrow/BeamCraft#852`).
 //!
 //! A command runs several layer-engine operations, and each ran under a fixed one-minute
 //! deadline, so a store of about 700 elements could no longer be written, or read on a slow

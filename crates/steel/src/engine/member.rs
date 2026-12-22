@@ -633,7 +633,7 @@ fn evaluate_polybeam_body(
         representation: Representation::Detailed,
         // Unused by a pure polyline, which has no curve; a positive value is required anyway.
         // The recorded modeling tolerance (maintainer decision of 2026-12-13 on upstream
-        // #769): the default chord deviation of a curved member, long arcs included, is
+        // axisrow/BeamCraft#769): the default chord deviation of a curved member, long arcs included, is
         // 0.1 mm.
         chord_deviation_mm: 0.1,
     })

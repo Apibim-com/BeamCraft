@@ -345,7 +345,7 @@ pub fn base_with_layers(revision: &Revision, layers: Vec<Vec<u8>>) -> Result<Bas
 /// revision-less store, so an open batch always has a revision behind it). [`load_base`] returns
 /// `None` for the head while a batch is open, because the draft is not a revision yet; a `None`
 /// head there never means "the store is empty", and the commands that resolve their targets from
-/// that base must check this predicate instead (`#767`).
+/// that base must check this predicate instead (`axisrow/BeamCraft#767`).
 pub fn has_head(head: &Option<Revision>) -> bool {
     head.is_some() || crate::draft::is_open()
 }
