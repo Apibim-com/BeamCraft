@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! A bounded reader of the *steel members* of a received IFC STEP file (issue #857, slice 1):
+//! A bounded reader of the *steel members* of a received IFC STEP file (fork issue axisrow/BeamCraft#857, slice 1):
 //! the `IfcBeam` and `IfcColumn` products whose body is an `IfcExtrudedAreaSolid` over an
 //! admitted profile definition.
 //!
