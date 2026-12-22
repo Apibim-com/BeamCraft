@@ -558,10 +558,10 @@ impl App {
                     let free = !self.other_command_running() && !self.editor.busy();
                     if !self.menu_open {
                         if theme::icon_button(ui, Icon::Undo, "Undo", free).clicked() {
-                            self.start_edit(Some(EditKind::Undo));
+                            self.step_history(true);
                         }
                         if theme::icon_button(ui, Icon::Redo, "Redo", free).clicked() {
-                            self.start_edit(Some(EditKind::Redo));
+                            self.step_history(false);
                         }
                         ui.separator();
                     }

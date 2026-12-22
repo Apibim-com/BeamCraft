@@ -26,6 +26,7 @@
 //! last valid state as F04 section 4 says.
 
 use crate::engine::member::AuthoredMember;
+use crate::kernel::convex_cut::{PrismFrame, subtract_prism};
 use crate::kernel::member_hole::{MemberHoleCutter, member_through_hole};
 use crate::model::command::{
     AddHole, HoleExtent, HoleSpec, MAX_HOLES, MemberHoleKind, MemberHoleRecord, UpdateHole,
@@ -576,6 +577,7 @@ pub(crate) fn replay_member_holes(
     // to element coordinates, so the next record maps it afresh.
     let mut solid: Option<SolidMesh> = None;
     let mut element_body = body.clone();
+    let mut general = false;
     for record in records {
         // The hole axis. A hole or a polygon cut keeps the certified section-plane form
         // and its exact arithmetic; a part cut may lean along the member (its replay
@@ -588,6 +590,7 @@ pub(crate) fn replay_member_holes(
             ));
         }
         let hole_body = permuted_body(&element_body, &axes_kernel)?;
+        let fallback: Option<(Vec<[f64; 2]>, PrismFrame)>;
         // The cutter's axis, range and footprint frame, per kind. The kernel frame is the
         // exact cyclic rotation of the member frame (X = the member axis `Z_m`), so a
         // member-frame direction `(du, dv, dw)` reads `(dw, du, dv)` there.
@@ -636,13 +639,30 @@ pub(crate) fn replay_member_holes(
             // the plane perpendicular to the axis and `axis_direction x` that — so the
             // coordinates carry unchanged.
             let centre = [a, (dz * y_k - dy * z_k) / lt];
-            let cavity = Cavity::polygon(
-                record
-                    .polygon_mm
-                    .iter()
-                    .map(|[x, y]| Point2::new(centre[0] + x, centre[1] + y))
-                    .collect(),
-            );
+            let points: Vec<[f64; 2]> = record
+                .polygon_mm
+                .iter()
+                .map(|[x, y]| [centre[0] + x, centre[1] + y])
+                .collect();
+            let cavity = Cavity::polygon(points.iter().map(|[x, y]| Point2::new(*x, *y)).collect());
+            let frame = if dx == 0.0 {
+                PrismFrame {
+                    origin: [0.0; 3],
+                    u: [1.0, 0.0, 0.0],
+                    v: [0.0, dz / lt, -dy / lt],
+                    axis: [dx, dy, dz],
+                    range: Some(([dx, dy, dz], from, to)),
+                }
+            } else {
+                PrismFrame {
+                    origin: [0.0; 3],
+                    u: [lt, -dx * dy / lt, -dx * dz / lt],
+                    v: [0.0, dz / lt, -dy / lt],
+                    axis: [dx, dy, dz],
+                    range: Some(([dx, dy, dz], from, to)),
+                }
+            };
+            fallback = Some((points, frame));
             let ordinal = u16::try_from(record.ordinal)
                 .ok()
                 .filter(|ordinal| *ordinal <= 999)
@@ -692,13 +712,22 @@ pub(crate) fn replay_member_holes(
             // axis' `e2 = d x e1`. The stored polygon is clockwise in exactly this frame — its
             // hole-frame XY is `(Z_m, axis_direction x Z_m)` — so the coordinates carry unchanged.
             let centre = [a, dz * y_k - dy * z_k];
-            let cavity = Cavity::polygon(
-                record
-                    .polygon_mm
-                    .iter()
-                    .map(|[x, y]| Point2::new(centre[0] + x, centre[1] + y))
-                    .collect(),
-            );
+            let points: Vec<[f64; 2]> = record
+                .polygon_mm
+                .iter()
+                .map(|[x, y]| [centre[0] + x, centre[1] + y])
+                .collect();
+            let cavity = Cavity::polygon(points.iter().map(|[x, y]| Point2::new(*x, *y)).collect());
+            fallback = Some((
+                points,
+                PrismFrame {
+                    origin: [0.0; 3],
+                    u: [1.0, 0.0, 0.0],
+                    v: [0.0, dz, -dy],
+                    axis: [0.0, dy, dz],
+                    range: Some(([0.0, dy, dz], from, to)),
+                },
+            ));
             let ordinal = u16::try_from(record.ordinal)
                 .ok()
                 .filter(|ordinal| *ordinal <= 999)
@@ -707,8 +736,22 @@ pub(crate) fn replay_member_holes(
                 })?;
             MemberHoleCutter::directed(cavity, dy, dz, from, to, ordinal)
         };
-        let applied =
-            member_through_hole(&hole_body, &cutter).map_err(|failure| record_refusal(&failure))?;
+        // A cut the certified member operation refuses (it ends inside material, reaches
+        // the member end or follows an oblique cut) is replayed as a convex subtraction.
+        let applied = match member_through_hole(&hole_body, &cutter) {
+            Ok(applied) => applied,
+            Err(failure) if general || record.kind != MemberHoleKind::Hole => {
+                general = true;
+                let replayed = fallback.as_ref().and_then(|(points, frame)| {
+                    subtract_prism(&hole_body, points, frame, cutter.ordinal())
+                });
+                match replayed {
+                    Some(Ok(applied)) => applied,
+                    _ => return Err(record_refusal(&failure)),
+                }
+            }
+            Err(failure) => return Err(record_refusal(&failure)),
+        };
         let result = permuted_body(applied.body(), &back)?;
         let volume = applied.volume_mm3().midpoint();
         solid = Some(

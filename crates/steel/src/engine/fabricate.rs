@@ -1985,6 +1985,251 @@ pub fn combine_parts(
     })
 }
 
+/// A polygon picked in the view, mapped into a cut target's frame: the clockwise polygon and,
+/// for a member, the axis point and direction of the member form of `CutByPolygon`.
+pub type PolygonInTarget = (Vec<[f64; 2]>, Option<([f64; 3], [f64; 3])>);
+
+/// Maps a polygon given in the target's element coordinates, cut along `axis` (element
+/// coordinates, the view direction), into the frame `CutByPolygon` takes: for a plate the
+/// polygon projected along the axis onto the plate plane `z = 0`; for a member the member
+/// frame's axis point (the first polygon point), the axis direction in the section plane and
+/// the polygon in the hole frame. A view along the plate plane or along the member axis names
+/// no cut and is refused.
+pub fn polygon_in_target(
+    plate: Option<&AuthoredPlate>,
+    member: Option<&AuthoredMember>,
+    points: &[[f64; 3]],
+    axis: [f64; 3],
+) -> Result<PolygonInTarget, CommandError> {
+    let refuse = |message| CommandError::new(ErrorCode::UnsupportedGeometry, "polygon_mm", message);
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    if points.len() < 3 {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "polygon_mm",
+            "a polygon needs at least three points",
+        ));
+    }
+    let clockwise = |mut polygon: Vec<[f64; 2]>| {
+        let area: f64 = polygon
+            .iter()
+            .zip(polygon.iter().cycle().skip(1))
+            .map(|(p, q)| p[0] * q[1] - q[0] * p[1])
+            .sum();
+        if area > 0.0 {
+            polygon.reverse();
+        }
+        polygon
+    };
+    let length = dot(axis, axis).sqrt();
+    if !(length.is_finite() && length > 0.0) {
+        return Err(refuse("the view direction is not usable"));
+    }
+    let axis = axis.map(|v| v / length);
+    if plate.is_some() {
+        if axis[2].abs() < 0.2 {
+            return Err(refuse(
+                "look at the plate face, not along the plate, to cut it",
+            ));
+        }
+        let polygon = points
+            .iter()
+            .map(|p| {
+                let t = p[2] / axis[2];
+                [p[0] - axis[0] * t, p[1] - axis[1] * t]
+            })
+            .collect();
+        return Ok((clockwise(polygon), None));
+    }
+    let head = member.ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            "target_id",
+            "the element is not in the head revision",
+        )
+    })?;
+    let (Some(start), Some(end)) = (head.axis_points_mm.first(), head.axis_points_mm.get(1)) else {
+        return Err(refuse("member frame could not be built"));
+    };
+    let frame = beamcraft_geom::frame::MemberFrame::new(
+        beamcraft_geom::Point3::new(start[0], start[1], start[2]),
+        beamcraft_geom::Point3::new(end[0], end[1], end[2]),
+        1.0,
+        1.0,
+        head.roll_rad,
+    )
+    .map_err(|_| refuse("member frame could not be built"))?
+    .frame();
+    let row = |v: &beamcraft_geom::Vec3| [v.x(), v.y(), v.z()];
+    let basis = [row(&frame.x()), row(&frame.y()), row(&frame.z())];
+    let (du, dv) = (dot(axis, basis[0]), dot(axis, basis[1]));
+    let transverse = (du * du + dv * dv).sqrt();
+    if transverse < 0.2 {
+        return Err(refuse("look across the member, not along it, to cut it"));
+    }
+    let direction = [du / transverse, dv / transverse, 0.0];
+    let resolve = |p: [f64; 3]| {
+        let e = [p[0] - start[0], p[1] - start[1], p[2] - start[2]];
+        [dot(e, basis[0]), dot(e, basis[1]), dot(e, basis[2])]
+    };
+    let origin = resolve(*points.first().ok_or_else(|| refuse("no points"))?);
+    // The hole frame: x along the member axis, y = direction x axis = (dv, -du, 0).
+    let polygon = points
+        .iter()
+        .map(|p| {
+            let q = resolve(*p);
+            let rel = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
+            [rel[2], rel[0] * direction[1] - rel[1] * direction[0]]
+        })
+        .collect();
+    Ok((clockwise(polygon), Some((origin, direction))))
+}
+
+/// Everything one accepted plate `CombineParts` produces for the adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlateCombineOutcome {
+    /// The survivor's authored state, its contour the union of the two outlines.
+    pub survivor: AuthoredPlate,
+    /// Declared read and write sets.
+    pub footprint: Footprint,
+    /// Digest of the typed arguments, for replay and reuse decisions.
+    pub fingerprint: ContentDigest,
+}
+
+/// Applies `CombineParts` to two plates: the survivor's contour becomes the union of the two
+/// outlines and the consumed plate is deleted. The plates need the same thickness, thickness
+/// side and material, and must lie in one plane facing the same way with outlines that overlap
+/// or share an edge. The consumed plate may carry no holes, cuts, corner treatments or bends
+/// (they would be lost), and neither plate may be bent; the survivor keeps its own holes and
+/// cuts but no corner treatments, which name contour vertices by position.
+pub fn combine_plates(
+    command: &CombineParts,
+    survivor: Option<&AuthoredPlate>,
+    consumed: Option<&AuthoredPlate>,
+    operation_used: &dyn Fn(&OpId) -> bool,
+) -> Result<PlateCombineOutcome, CommandError> {
+    command.validate_arguments()?;
+    let refuse = |code, message| Err(CommandError::new(code, "consumed_id", message));
+    if operation_used(&command.operation_id) {
+        return Err(CommandError::new(
+            ErrorCode::DuplicateId,
+            "operation_id",
+            "operation record id is already owned",
+        ));
+    }
+    let head = survivor
+        .filter(|authored| authored.id == command.survivor_id)
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NotFound,
+                "survivor_id",
+                "the element is not in the head revision",
+            )
+        })?;
+    let other = consumed
+        .filter(|authored| authored.id == command.consumed_id)
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NotFound,
+                "consumed_id",
+                "the plate is not in the head revision",
+            )
+        })?;
+    if head.thickness_mm != other.thickness_mm {
+        return refuse(
+            ErrorCode::InvalidArgument,
+            "the two plates have different thicknesses",
+        );
+    }
+    if head.thickness_side != other.thickness_side {
+        return refuse(
+            ErrorCode::InvalidArgument,
+            "the two plates have different thickness sides",
+        );
+    }
+    if head.material != other.material {
+        return refuse(
+            ErrorCode::InvalidArgument,
+            "the two plates have different materials",
+        );
+    }
+    if !head.bends.is_empty() || !other.bends.is_empty() {
+        return refuse(
+            ErrorCode::UnsupportedGeometry,
+            "a bent plate cannot be combined",
+        );
+    }
+    if !head.corners.is_empty() || !other.corners.is_empty() {
+        return refuse(
+            ErrorCode::UnsupportedGeometry,
+            "a plate with corner treatments cannot be combined; remove them first",
+        );
+    }
+    if !other.holes_mm.is_empty() || !other.hole_records.is_empty() || !other.cuts.is_empty() {
+        return refuse(
+            ErrorCode::InvalidArgument,
+            "the consumed plate has holes or cuts, which would be lost",
+        );
+    }
+    if head.contour_points_mm.iter().any(|p| p[2] != 0.0) {
+        return refuse(
+            ErrorCode::UnsupportedGeometry,
+            "only a plate whose contour lies in its own plane z = 0 can be combined",
+        );
+    }
+    let up = |placement: &Placement| rotate_vector([0.0, 0.0, 1.0], placement.orientation_xyzw);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    if dot(up(&head.placement), up(&other.placement)) < 1.0 - 1e-9 {
+        return refuse(
+            ErrorCode::InvalidArgument,
+            "the two plates do not lie in one plane facing the same way",
+        );
+    }
+    let [x, y, z, w] = head.placement.orientation_xyzw;
+    let inverse = [-x, -y, -z, w];
+    let mut mapped: Vec<[f64; 2]> = Vec::with_capacity(other.contour_points_mm.len());
+    for point in &other.contour_points_mm {
+        let world = local_to_world(*point, &other.placement);
+        let local = rotate_vector(sub(world, head.placement.translation_mm), inverse);
+        if local[2].abs() > 1e-6 {
+            return refuse(
+                ErrorCode::InvalidArgument,
+                "the two plates do not lie in one plane facing the same way",
+            );
+        }
+        mapped.push([local[0], local[1]]);
+    }
+    let own: Vec<[f64; 2]> = head
+        .contour_points_mm
+        .iter()
+        .map(|p| [p[0], p[1]])
+        .collect();
+    let outline = crate::engine::plate_union::union(&own, &mapped).ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            "consumed_id",
+            "the two plates must overlap or share an edge, and together make one outline",
+        )
+    })?;
+    if outline.len() > CONTOUR_POINT_CAP {
+        return Err(CommandError::new(
+            ErrorCode::LimitExceeded,
+            "contour_points_mm",
+            "the combined outline has too many points",
+        ));
+    }
+    let mut next = head.clone();
+    next.contour_points_mm = outline.iter().map(|[x, y]| [*x, *y, 0.0]).collect();
+    let footprint = Footprint::for_update(command.survivor_id, false, false, true, false, None)?
+        .union(Footprint::for_delete(command.consumed_id)?)?;
+    Ok(PlateCombineOutcome {
+        survivor: next,
+        footprint,
+        fingerprint: command.content_fingerprint()?,
+    })
+}
+
 /// Whether two admitted quaternions describe the same rotation (possibly up to the sign).
 fn same_rotation(a: [f64; 4], b: [f64; 4]) -> bool {
     let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
@@ -2239,7 +2484,7 @@ mod tests {
                 .ordinal,
             1
         );
-        // A polygon crossing the outline is refused by the replay, leaving nothing written.
+        // A polygon crossing the outline notches the plate edge (a convex subtraction).
         let crossing = CutByPolygon {
             operation_id: op(203),
             polygon_mm: square(900.0, 100.0, 200.0),
@@ -2249,7 +2494,8 @@ mod tests {
         let AuthoredPart::Plate(attempted) = attempted.authored else {
             panic!("expected the plate target");
         };
-        assert!(evaluate_plate(&attempted).is_err());
+        let notched = evaluate_plate(&attempted).unwrap();
+        assert!(notched.quantities().volume_mm3 < 5_000_000.0);
         // The plate form on a plate refuses the member frame fields, both together.
         let plate_frame = CutByPolygon {
             axis_point_mm: Some([0.0; 3]),

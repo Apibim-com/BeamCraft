@@ -286,6 +286,56 @@ pub(crate) fn part_placement(
         .ok_or_else(not_found)
 }
 
+/// The `CutByPolygon` command for a polygon picked in the window (world coordinates, swept
+/// along `axis_world`) on the target plate or member: the points and the direction are mapped
+/// into the element's frame, then into the plate plane or the member frame.
+pub(crate) fn polygon_cut_command(
+    store: &RevisionStore,
+    project: &ProjectId,
+    workspace: &WorkspaceId,
+    target: ElementId,
+    operation_id: OpId,
+    points_world: &[[f64; 3]],
+    axis_world: [f64; 3],
+) -> Result<steel::model::command::CutByPolygon, Refusal> {
+    let control = control();
+    let (head, base) = load_base(store, project, workspace)?;
+    if !has_head(&head) {
+        return Err(not_found());
+    }
+    let mut reader = Reader::default();
+    let opened = reader.open(open_base(&base)?, &control)?;
+    let decoded = decode(&reader, &opened, &control)?;
+    let plate = decoded
+        .plates
+        .iter()
+        .find(|(p, _)| p.id == target)
+        .map(|(p, _)| p);
+    let member = decoded
+        .members
+        .iter()
+        .find(|(m, _)| m.id == target)
+        .map(|(m, _)| m);
+    let placement = plate
+        .map(|p| p.placement)
+        .or_else(|| member.map(|m| m.placement))
+        .ok_or_else(not_found)?;
+    let points: Vec<[f64; 3]> = points_world
+        .iter()
+        .map(|p| steel::engine::bolt::to_local_point(&placement, *p))
+        .collect();
+    let axis = steel::engine::bolt::to_local_vector(&placement, axis_world);
+    let (polygon_mm, frame) =
+        steel::engine::fabricate::polygon_in_target(plate, member, &points, axis)?;
+    Ok(steel::model::command::CutByPolygon {
+        target_id: target,
+        operation_id,
+        polygon_mm,
+        axis_point_mm: frame.map(|(point, _)| point),
+        axis_direction: frame.map(|(_, direction)| direction),
+    })
+}
+
 fn apply_cut(
     store: &RevisionStore,
     request: &CutRequest,
@@ -1454,38 +1504,61 @@ pub fn a13_record(
                     )));
                 }
             }
-            let outcome = steel::engine::fabricate::combine_parts(
-                c,
-                member_of(c.survivor_id).as_ref(),
-                member_of(c.consumed_id).as_ref(),
-                &used_contains,
-            )?;
-            footprint = outcome.footprint.clone();
-            let authored = outcome.survivor.clone();
-            let before = member_of(c.survivor_id);
-            let moved = before.is_some_and(|head| {
-                head.placement.translation_mm != authored.placement.translation_mm
-            });
-            let survivor = evaluate_state(AuthoredState::Member(authored.clone()))?;
-            changes.push(steel_layer::axis(
-                authored.id.to_string(),
-                authored.axis_points_mm,
-            ));
-            if moved {
-                changes.push(Change::Placement {
-                    id: authored.id.to_string(),
-                    placement: Placement {
-                        translation_mm: authored.placement.translation_mm,
-                        orientation_xyzw: authored.placement.orientation_xyzw,
-                    },
+            // Two plates combine into one outline; two members into one axis.
+            if let Some(head) = plate_of(c.survivor_id) {
+                let outcome = steel::engine::fabricate::combine_plates(
+                    c,
+                    Some(&head),
+                    plate_of(c.consumed_id).as_ref(),
+                    &used_contains,
+                )?;
+                footprint = outcome.footprint.clone();
+                let authored = outcome.survivor;
+                let survivor = evaluate_state(AuthoredState::Plate(authored.clone()))?;
+                changes.push(steel_layer::contour(
+                    authored.id.to_string(),
+                    authored.contour_points_mm.clone(),
+                ));
+                changes.push(mesh_change_of(&survivor)?);
+                changes.push(Change::Delete {
+                    id: c.consumed_id.to_string(),
                 });
+                elements.push(survivor);
+                deleted = Some(c.consumed_id);
+            } else {
+                let outcome = steel::engine::fabricate::combine_parts(
+                    c,
+                    member_of(c.survivor_id).as_ref(),
+                    member_of(c.consumed_id).as_ref(),
+                    &used_contains,
+                )?;
+                footprint = outcome.footprint.clone();
+                let authored = outcome.survivor.clone();
+                let before = member_of(c.survivor_id);
+                let moved = before.is_some_and(|head| {
+                    head.placement.translation_mm != authored.placement.translation_mm
+                });
+                let survivor = evaluate_state(AuthoredState::Member(authored.clone()))?;
+                changes.push(steel_layer::axis(
+                    authored.id.to_string(),
+                    authored.axis_points_mm,
+                ));
+                if moved {
+                    changes.push(Change::Placement {
+                        id: authored.id.to_string(),
+                        placement: Placement {
+                            translation_mm: authored.placement.translation_mm,
+                            orientation_xyzw: authored.placement.orientation_xyzw,
+                        },
+                    });
+                }
+                changes.push(mesh_change_of(&survivor)?);
+                changes.push(Change::Delete {
+                    id: c.consumed_id.to_string(),
+                });
+                elements.push(survivor);
+                deleted = Some(c.consumed_id);
             }
-            changes.push(mesh_change_of(&survivor)?);
-            changes.push(Change::Delete {
-                id: c.consumed_id.to_string(),
-            });
-            elements.push(survivor);
-            deleted = Some(c.consumed_id);
         }
     }
 

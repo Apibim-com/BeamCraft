@@ -1571,6 +1571,7 @@ impl App {
                     &planes,
                     palette,
                 );
+                self.paint_cut_grip(&painter, response.rect, &view, palette);
             }
             // Draw the assembly MAIN badge last (after all selection edges and grips) offset
             // cleanly with a leader line so wireframe lines never cross through the label.
@@ -1642,7 +1643,8 @@ impl App {
         }
         let grip_hold = point_hold
             || (!swallow
-                && (self.member_grip_input(ui, response, view)
+                && (self.cut_grip_input(ui, response, view)
+                    | self.member_grip_input(ui, response, view)
                     | self.contour_input(ui, response, view)
                     | self.bolt_grip_input(ui, response, view)));
         // Tab steps through the snap candidates under a resting pointer while a point is being
@@ -1885,6 +1887,13 @@ impl App {
                 }
                 for p in &fixed {
                     painter.circle_filled(*p, 3.5, red.color);
+                }
+                // A polygon shows the edge that will close it.
+                if tool == super::fit_panel::LineTool::Polygon
+                    && fixed.len() >= 2
+                    && let (Some(first), Some(last)) = (fixed.first(), fixed.last())
+                {
+                    painter.add(egui::Shape::dashed_line(&[*last, *first], red, 6.0, 4.0));
                 }
                 if let Some((point, normal)) = plane_shown
                     && let Some(quad) = super::fit_panel::plane_preview(point, normal)

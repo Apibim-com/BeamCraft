@@ -242,6 +242,56 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   (both tilts small, for example the normal `0.3, 0.2, 0.93`) is refused by the kernel's seal
   as overlapping result triangles; the cut is refused, nothing changes.
 
+## Cuts that cross the outline or end in material, plate combine, Tekla-style tools
+
+* **Convex subtraction (kernel).** `beamcraft_kernel::ops::convex_subtract` removes a convex
+  cutter, the intersection of closed half-spaces, from any certified single-shell body. Every
+  triangle is split by every cutter plane with the plane cut's exact side predicate and
+  correctly rounded crossing points, shared along each edge, so the split surface has no
+  T-junction. Pieces inside every half-space are dropped. On each cutter plane the kept
+  section edges inside the cutter face are chained and closed along the face outline, whose
+  corners are three-plane points computed once per triple. The loops are grouped into outer
+  loops with their holes, so a cap may have several pieces (both flanges of an I), and
+  triangulated by G05. A body face lying in a cutter plane counts as if the cutter were moved
+  off it by an infinitesimal amount: outward when the two faces look the same way, so a cut
+  flush with the surface removes it; inward when they look at each other, so a cutter that
+  only touches removes nothing. The seal certifies the result like every other operation. A
+  result in two pieces, a cutter that misses, or one that removes everything is refused.
+  Caps are named `cut:f.g<ordinal>.<piece>-<plane>`.
+* **Replay falls back to it.** When the certified through-hole operation refuses a polygon
+  or part cut, the record replays as convex subtractions of its prism. The footprint is
+  split into convex pieces: ear clipping, then neighbours merged while the union stays
+  convex. The refused cases are a cut crossing the plate outline (a notch at an edge or a
+  corner), a member cut that ends inside material or reaches the member end (a beam cut by
+  the column it runs into), and any cut after an oblique one. A plain hole that crosses the
+  outline still refuses, as F04 says, unless an earlier cut already took the general path.
+  A record that the certified operation serves replays byte for byte as before.
+* **Combine two plates.** `combine-parts` takes two plates as well as two members. They need
+  the same thickness, thickness side and material, one plane facing the same way, and
+  outlines that overlap or share an edge. The survivor's contour becomes the union outline:
+  edges are split where the outlines meet; pieces outside the other outline are kept; a shared
+  piece is kept once when both run the same way and dropped when they run opposite ways. A
+  union of several pieces, with a hole, or touching at a point only is refused. The consumed
+  plate may carry no holes, cuts, corner treatments or bends; neither plate may be bent or
+  carry corner treatments, since those name vertices by position.
+* **Cut by polygon (window).** The parts first, as for the line tools, then the corners of
+  the polygon. Clicking the first corner again, a middle click or Enter closes the polygon and
+  cuts. The worker maps the points into each part. For a plate they are projected along the
+  sight direction onto the plate plane. For a member they become the member form of
+  `cut-by-polygon`, whose axis is the sight direction in the section plane. A view along the
+  plate or along the member is refused.
+* **Moving a plane cut.** A selected plane record shows an arrow along its normal at its mark.
+  Dragging the arrow moves the cut in whole millimetres, or tenths with Shift. The release
+  saves one `update-cut`.
+* **Chamfer end.** A click on a side face near a beam or column end chamfers the corner at
+  the edge where that face meets the end. The two legs are along the part and into the end.
+  The part's axis is the longest spread of its mesh vertices, and the end is its extreme
+  vertex along that axis. The result is an ordinary `cut-by-plane`; the CLI makes the same cut
+  with that plane.
+* **A many-part batch is one undo step.** A line, plane or polygon tool applied to several
+  parts makes one revision per part. Undo and redo step over all of them together while
+  nothing else reloaded the model since; otherwise one revision per step, as before.
+
 ## Decisions (owner review needed)
 
 1. **Derived records.** The line cut, fit and chamfer parameters are resolved once at
@@ -249,22 +299,25 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
    line, the tool reference or the vertex distances. Moving the tool afterwards never updates
    the cut. A kind tag on the record (as for polygon cuts) would restore the provenance when
    UI authoring needs it.
-2. **Through-cuts only.** Polygon and part cuts are through-cuts with the kernel's
-   strictly-inside admission; a polygon crossing the outline and a tool turned across the
-   target are refused `UNSUPPORTED_GEOMETRY` until the kernel grows prism/CSG subtraction.
+2. **Through-cuts first.** Polygon and part cuts replay with the certified through-hole
+   operations when they can. A cut those refuse replays as convex subtractions of its
+   prism: crossing the outline, ending in material, or following an oblique cut. A plain
+   hole crossing the outline is still refused.
 3. **Split and combine are state changes, not geometry records.** A split creates the second
    element in the same transaction and appends the matching `plane_cut` record to each half;
    a combine extends the survivor's axis and deletes the consumed member, with the revision
    ledger carrying the operation. Both refuse instance-shared elements.
-4. **Combine restrictions.** Same pinned profile, orientation, roll, section placement and
-   material, collinear touching or overlapping straight axes on one line; a consumed member
-   with cut records is refused (they would be lost).
+4. **Combine restrictions.** Members: same pinned profile, orientation, roll, section
+   placement and material, collinear touching or overlapping straight axes on one line; a
+   consumed member with cut records is refused (they would be lost). Plates: the rules in the
+   section above.
 
 ## Not done (not claimed)
 
-* Member-tool fits, plate combines (polygon union), polygon cuts on polybeams, member-end
-  chamfers, A12 arc-contour acceptance rows.
-* Polygon cuts, chamfers and changing a through record from the window; the cut geometry
-  itself is always drawn (the marks are what the view setting hides).
-* Blind (partial-depth) part cuts for either target; a second member-hole record after an
-  oblique cut on the same element (see the limits above).
+* Member-tool fits, polygon cuts on polybeams, A12 arc-contour acceptance rows.
+* Changing a through record from the window; plate corner chamfers from the window. The cut
+  geometry itself is always drawn; the marks are what the view setting hides.
+* Edge chamfers along a member, and a cutter that leaves the body in two pieces (a cut right
+  through a beam is a split, not a cut).
+* A plate combine that keeps the consumed plate's holes or cuts, or a combine of plates
+  facing opposite ways.

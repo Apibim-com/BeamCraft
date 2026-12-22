@@ -40,6 +40,16 @@ pub struct CuttingPlane {
     pub keep: KeepSide,
 }
 
+/// A polygon cut as picked in the window, all in world coordinates: the prism of the polygon
+/// along the sight direction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CuttingPolygon {
+    /// The polygon's points, millimetres, in picking order.
+    pub points_mm: Vec<[f64; 3]>,
+    /// The sight direction the polygon is swept along.
+    pub axis: [f64; 3],
+}
+
 /// A line cut as picked in the window, all in world coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CuttingLine {
@@ -180,6 +190,8 @@ pub enum FabricationEdit {
     CutPlane(CuttingPlane),
     /// Cuts the target along a picked line.
     CutLine(CuttingLine),
+    /// Cuts the target with the prism of a picked polygon.
+    CutPolygon(CuttingPolygon),
     /// Fits the target's end to a picked line.
     FitLine(FittingLine),
     /// Authors one new hole.
@@ -286,6 +298,30 @@ pub(super) fn commit(request: FabricatePart) -> Result<(Reply, Vec<u8>), Refusal
                     project: context.project,
                     workspace: context.workspace,
                     command,
+                },
+                &mut NoFault,
+            )?;
+            (change.revision, change.replayed)
+        }
+        FabricationEdit::CutPolygon(polygon) => {
+            let command = crate::cut::polygon_cut_command(
+                &store,
+                &context.project,
+                &context.workspace,
+                target_id,
+                OpId::from_uuid(fresh_id()?),
+                &polygon.points_mm,
+                polygon.axis,
+            )?;
+            let change = a13_record(
+                &store,
+                &A13Request {
+                    op_id: context.op_id,
+                    revision_id: context.revision_id,
+                    actor: context.actor,
+                    project: context.project,
+                    workspace: context.workspace,
+                    command: A13Command::Polygon(command),
                 },
                 &mut NoFault,
             )?;

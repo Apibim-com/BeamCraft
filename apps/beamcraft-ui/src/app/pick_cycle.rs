@@ -10,6 +10,8 @@
 //!   setting that can be turned off; they never change the model.
 //! - A selected record shows in the properties panel, where a plane record can be changed
 //!   and any record removed, through the same commands as the CLI.
+//! - A selected plane record also shows an arrow grip along its normal: dragging it moves the
+//!   cut plane, released as one `update-cut`.
 
 use super::App;
 use crate::command;
@@ -29,6 +31,26 @@ use steel::model::command::KeepSide;
 const STILL: f32 = 3.0;
 /// Pointer distance that hits a record mark, in points.
 const MARK_RADIUS: f32 = 7.0;
+
+/// Length of a plane cut's arrow grip on screen, in points.
+const ARROW: f32 = 42.0;
+
+/// A drag of the selected plane cut's arrow grip: where it began, the screen movement of one
+/// millimetre along the cut normal, and the distance the drag names now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CutDrag {
+    from: egui::Pos2,
+    per_mm: egui::Vec2,
+    distance_mm: f64,
+}
+
+/// Where the selected plane record's arrow grip sits: the mark, the screen direction of one
+/// millimetre along the world normal, and the record.
+struct CutGrip {
+    at: egui::Pos2,
+    per_mm: egui::Vec2,
+    record: Fabrication,
+}
 
 /// The candidates under a resting pointer and the one Tab offers now.
 pub(crate) struct PickCycle {
@@ -186,6 +208,172 @@ impl App {
             }
         }
         best.map(|(_, record)| record)
+    }
+
+    /// The arrow grip of the selected plane record, `None` when no plane record is selected,
+    /// its mark is off screen or its normal points along the view.
+    fn cut_grip(&self, rect: egui::Rect, view: &crate::camera::View) -> Option<CutGrip> {
+        if !self.show_cuts {
+            return None;
+        }
+        let (part, kind, ordinal) = self.picked_record?;
+        let record = self.picked_fabrication()?;
+        let (_, normal, _) = record.plane?;
+        let at = self
+            .record_marks
+            .marks
+            .iter()
+            .find(|(p, k, o, _)| *p == part && *k == kind && *o == ordinal)
+            .map(|m| m.3)?;
+        let rotation = self
+            .props
+            .details()
+            .and_then(|d| d.orientation_xyzw)
+            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let world = beamcraft_engine::solid::rotate_vector(normal, rotation);
+        let length = (world[0] * world[0] + world[1] * world[1] + world[2] * world[2]).sqrt();
+        if !(length.is_finite() && length > 0.0) {
+            return None;
+        }
+        let origin = self.view_origin();
+        let start = crate::grid::project(at, rect, view, origin)?;
+        let probe = 100.0;
+        let ahead = std::array::from_fn(|i| {
+            at.get(i).copied().unwrap_or(0.0)
+                + world.get(i).copied().unwrap_or(0.0) / length * probe
+        });
+        let end = crate::grid::project(ahead, rect, view, origin)?;
+        let per_mm = (end - start) / probe as f32;
+        (per_mm.length() > 1e-4).then_some(CutGrip {
+            at: start,
+            per_mm,
+            record,
+        })
+    }
+
+    /// Draws the selected plane record's arrow grip, and the moved plane during a drag.
+    pub(super) fn paint_cut_grip(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        view: &crate::camera::View,
+        palette: crate::theme::Palette,
+    ) {
+        let Some(grip) = self.cut_grip(rect, view) else {
+            return;
+        };
+        let direction = grip.per_mm.normalized();
+        let colour = palette.link;
+        let stroke = egui::Stroke::new(2.0, colour);
+        let offset = self
+            .cut_drag
+            .map_or(egui::Vec2::ZERO, |d| grip.per_mm * d.distance_mm as f32);
+        let base = grip.at + offset;
+        let tip = base + direction * ARROW;
+        painter.line_segment([base, tip], stroke);
+        let side = egui::vec2(-direction.y, direction.x) * 5.0;
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip + direction * 8.0, tip + side, tip - side],
+            colour,
+            egui::Stroke::NONE,
+        ));
+        if let Some(drag) = self.cut_drag {
+            painter.add(egui::Shape::dashed_line(&[grip.at, base], stroke, 4.0, 3.0));
+            painter.text(
+                tip + egui::vec2(10.0, -10.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{:+.1} mm", drag.distance_mm),
+                egui::FontId::proportional(11.5),
+                colour,
+            );
+        }
+    }
+
+    /// Takes the pointer for the selected plane record's arrow grip: a drag from the arrow
+    /// moves the cut along its normal and the release saves it. `true` while the grip holds
+    /// the pointer.
+    pub(super) fn cut_grip_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        view: &crate::camera::View,
+    ) -> bool {
+        let Some(grip) = self.cut_grip(response.rect, view) else {
+            self.cut_drag = None;
+            return false;
+        };
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            let direction = grip.per_mm.normalized();
+            let (base, tip) = (grip.at, grip.at + direction * (ARROW + 8.0));
+            let along = (pos - base).dot(direction);
+            let across = (pos - base)
+                .dot(egui::vec2(-direction.y, direction.x))
+                .abs();
+            if (0.0..=ARROW + 12.0).contains(&along) && across <= 7.0 || pos.distance(tip) <= 9.0 {
+                self.cut_drag = Some(CutDrag {
+                    from: pos,
+                    per_mm: grip.per_mm,
+                    distance_mm: 0.0,
+                });
+            }
+        }
+        let Some(mut drag) = self.cut_drag else {
+            return false;
+        };
+        if let Some(pos) = pointer {
+            let moved = pos - drag.from;
+            let distance = f64::from(moved.dot(drag.per_mm) / drag.per_mm.length_sq());
+            // Whole millimetres, or tenths with Shift.
+            let step = if ui.input(|i| i.modifiers.shift) {
+                0.1
+            } else {
+                1.0
+            };
+            drag.distance_mm = (distance / step).round() * step;
+            self.cut_drag = Some(drag);
+        }
+        if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+            self.cut_drag = None;
+            if drag.distance_mm.abs() >= 0.05 {
+                self.move_picked_cut(&grip.record, drag.distance_mm);
+            }
+        }
+        true
+    }
+
+    /// Moves a plane record along its own normal by `distance_mm`, as one `update-cut`.
+    fn move_picked_cut(&mut self, record: &Fabrication, distance_mm: f64) {
+        let Some((point, normal, keep_positive)) = record.plane else {
+            return;
+        };
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if !(length.is_finite() && length > 0.0) {
+            return;
+        }
+        if let Some((part, kind, ordinal)) = self.picked_record {
+            self.record_form.of = Some((part, kind, ordinal));
+        }
+        let edit = OpId::parse(&record.operation_id)
+            .map_err(|error| error.to_string())
+            .map(|operation_id| FabricationEdit::UpdateCut {
+                operation_id,
+                plane: CuttingPlane {
+                    point_mm: std::array::from_fn(|i| {
+                        point.get(i).copied().unwrap_or(0.0)
+                            + normal.get(i).copied().unwrap_or(0.0) / length * distance_mm
+                    }),
+                    normal,
+                    keep: if keep_positive {
+                        KeepSide::Positive
+                    } else {
+                        KeepSide::Negative
+                    },
+                },
+            });
+        self.run_record_edit(edit, "Cut moved.");
     }
 
     /// Tab over a resting pointer: offers the next candidate under it.

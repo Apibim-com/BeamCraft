@@ -345,7 +345,7 @@ fn a_polygon_cut_is_a_cut_record_not_a_hole() {
         authored.contains("steel:hole:kinds = [\"polygon_cut\"]"),
         "{authored}"
     );
-    // A polygon crossing the outline is refused by the replay and publishes nothing.
+    // A polygon wholly outside the plate cuts nothing: refused, nothing published.
     let kind = f.rejected(
         "cut-by-polygon",
         &[
@@ -354,7 +354,7 @@ fn a_polygon_cut_is_a_cut_record_not_a_hole() {
             "--operation-id",
             OP_B,
             "--polygon",
-            "900,100;900,200;1100,200;1100,100",
+            "1100,100;1100,200;1200,200;1200,100",
         ],
     );
     assert_eq!(kind, "INVALID_ARGUMENT");
@@ -379,6 +379,47 @@ fn a_polygon_cut_is_a_cut_record_not_a_hole() {
     let (_, undone) = f.run_in(&draft, "inspect-elements", &[]);
     // The undo reverts only the draft's own cut; the head's record stays.
     assert!((first_plate_volume(&undone) - 4_900_000.0).abs() <= 1e-6);
+}
+
+#[test]
+fn a_polygon_crossing_the_plate_edge_notches_it() {
+    let f = Fixture::new();
+    let created = f.plate(&[]);
+    let element = text(at(&created, &["plate"]), "element_id");
+    // A 100 x 100 square half over the edge x = 1000 removes 50 x 100 of the 10 mm plate.
+    let cut = f.ok(
+        "cut-by-polygon",
+        &[
+            "--id",
+            &element,
+            "--operation-id",
+            OP_A,
+            "--polygon",
+            "950,100;950,200;1050,200;1050,100",
+        ],
+    );
+    let volume = f.volume_of(&cut, "element");
+    assert!(
+        (volume - (5_000_000.0 - 50_000.0)).abs() <= 1e-6,
+        "{volume}"
+    );
+    // A second notch over a corner composes with the first.
+    let cut = f.ok(
+        "cut-by-polygon",
+        &[
+            "--id",
+            &element,
+            "--operation-id",
+            OP_B,
+            "--polygon",
+            "-50,-50;-50,50;50,50;50,-50",
+        ],
+    );
+    let volume = f.volume_of(&cut, "element");
+    assert!(
+        (volume - (5_000_000.0 - 50_000.0 - 25_000.0)).abs() <= 1e-6,
+        "{volume}"
+    );
 }
 
 #[test]
@@ -1930,4 +1971,137 @@ fn a_split_member_halves_start_and_end_at_the_split() {
     assert_eq!((cuts(&oblique, "kept"), cuts(&oblique, "created")), (1, 1));
     let total = f.volume_of(&oblique, "kept") + f.volume_of(&oblique, "created");
     assert!((total - (kept + created)).abs() <= 1e-6 * total, "{total}");
+}
+
+#[test]
+fn a_column_cuts_the_end_of_a_beam_that_runs_into_it() {
+    // A beam ending at the column's centre line: the column's web takes the last 5 mm of
+    // the beam, a cut that ends inside the beam (the column stops at its own length) and so
+    // replays as a convex subtraction, not a through hole.
+    let f = Fixture::new();
+    let beam_profile = f.ok(
+        "define-profile",
+        &[
+            "--family", "i_shape", "--h", "300", "--b", "150", "--tw", "7.1", "--tf", "10.7",
+            "--r", "0",
+        ],
+    );
+    let column_profile = f.ok(
+        "define-profile",
+        &[
+            "--family", "i_shape", "--h", "300", "--b", "300", "--tw", "10", "--tf", "19", "--r",
+            "0",
+        ],
+    );
+    let beam = f.ok(
+        "create-member",
+        &[
+            "--start",
+            "0,0,3000",
+            "--end",
+            "3000,0,3000",
+            "--profile-digest",
+            &text(at(&beam_profile, &["definition"]), "digest"),
+        ],
+    );
+    let column = f.ok(
+        "create-member",
+        &[
+            "--kind",
+            "column",
+            "--start",
+            "3000,0,0",
+            "--end",
+            "3000,0,4000",
+            "--profile-digest",
+            &text(at(&column_profile, &["definition"]), "digest"),
+        ],
+    );
+    let beam_id = text(at(&beam, &["member"]), "element_id");
+    let before = f.volume_of(&beam, "member");
+    let cut = f.ok(
+        "cut-by-part",
+        &[
+            "--id",
+            &beam_id,
+            "--operation-id",
+            OP_A,
+            "--tool",
+            &text(at(&column, &["member"]), "element_id"),
+        ],
+    );
+    let after = f.volume_of(&cut, "element");
+    // The beam section (sharp corners) over the 5 mm half web of the column.
+    let area = 2.0 * 150.0 * 10.7 + (300.0 - 2.0 * 10.7) * 7.1;
+    assert!(
+        (before - after - area * 5.0).abs() < 1e-3,
+        "{before} {after}"
+    );
+}
+
+#[test]
+fn two_plates_side_by_side_combine_into_one_outline() {
+    let f = Fixture::new();
+    let first = f.plate(&[]);
+    let second = f.ok(
+        "create-plate",
+        &[
+            "--width",
+            "500",
+            "--length",
+            "200",
+            "--thickness",
+            "10",
+            "--translation",
+            "1000,100,0",
+        ],
+    );
+    let survivor = text(at(&first, &["plate"]), "element_id");
+    let combined = f.ok(
+        "combine-parts",
+        &[
+            "--survivor",
+            &survivor,
+            "--consumed",
+            &text(at(&second, &["plate"]), "element_id"),
+            "--operation-id",
+            OP_A,
+        ],
+    );
+    let volume = f.volume_of(&combined, "element");
+    assert!(
+        (volume - (5_000_000.0 + 1_000_000.0)).abs() < 1e-6,
+        "{volume}"
+    );
+    let points = at(&combined, &["element", "contour_points_mm"])
+        .array()
+        .unwrap()
+        .len();
+    assert_eq!(points, 8);
+    // A plate of another thickness does not combine.
+    let thick = f.ok(
+        "create-plate",
+        &[
+            "--width",
+            "100",
+            "--length",
+            "100",
+            "--thickness",
+            "20",
+            "--translation",
+            "0,500,0",
+        ],
+    );
+    let refused = f.rejected(
+        "combine-parts",
+        &[
+            "--survivor",
+            &survivor,
+            "--consumed",
+            &text(at(&thick, &["plate"]), "element_id"),
+            "--operation-id",
+            OP_B,
+        ],
+    );
+    assert_eq!(refused, "INVALID_ARGUMENT");
 }

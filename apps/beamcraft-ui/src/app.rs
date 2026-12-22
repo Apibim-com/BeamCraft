@@ -124,6 +124,17 @@ struct Loaded {
     uploaded: Uploaded,
 }
 
+/// Revisions made by one many-part Detailing batch: undone, then redone, as one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryGroup {
+    /// How many revisions the batch made.
+    pub(crate) count: usize,
+    /// Whether the next step of the group is an undo (else a redo).
+    pub(crate) undo: bool,
+    /// The reload count at which the group is still the latest change.
+    pub(crate) at: u64,
+}
+
 /// A copy or move by two points in progress (Ctrl+C / Ctrl+M).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TwoPoint {
@@ -210,6 +221,8 @@ pub struct App {
     record_form: pick_cycle::RecordForm,
     /// Cut and hole marks of the snapshot on screen.
     record_marks: pick_cycle::RecordMarks,
+    /// The drag of the selected plane cut's arrow grip.
+    cut_drag: Option<pick_cycle::CutDrag>,
     /// Whether the views show the cut marks and offer records to Tab (a view setting).
     pub(crate) show_cuts: bool,
     plate_input: [String; 2],
@@ -226,6 +239,11 @@ pub struct App {
     refresh_error: Option<String>,
     editor: Editor,
     edit_job: Option<EditJob>,
+    /// Model reloads started so far; a history group is valid only while nothing else
+    /// reloaded the model after it.
+    reloads: u64,
+    /// The revisions of the last many-part Detailing batch, undone and redone as one step.
+    history_group: Option<HistoryGroup>,
     select_job: Option<SelectJob>,
     select_epoch: Epoch,
     /// The result of the last select, edit, undo or redo.
@@ -1381,6 +1399,7 @@ impl App {
             picked_record: None,
             record_form: Default::default(),
             record_marks: Default::default(),
+            cut_drag: None,
             show_cuts: true,
             plate_input: ["0".into(), "0".into()],
             plane_form: crate::work_plane::Form::default(),
@@ -1399,6 +1418,8 @@ impl App {
             refresh_error: None,
             editor: Editor::default(),
             edit_job: None,
+            reloads: 0,
+            history_group: None,
             select_job: None,
             select_epoch: Epoch::default(),
             edit_note: None,
@@ -1552,6 +1573,7 @@ impl App {
     /// applied by `poll_reload`. A refresh asked for while one runs is queued, so it still reads
     /// the store after whatever just changed it.
     fn reload(&mut self) {
+        self.reloads = self.reloads.wrapping_add(1);
         if self.reload_job.is_some() {
             self.reload_queued = true;
             return;
@@ -2260,6 +2282,50 @@ impl App {
     }
 
     /// Runs one edit command on a worker thread; the editor is already marked busy.
+    /// Undo (`true`) or redo: the revisions of the last many-part Detailing batch go as one
+    /// step while nothing else changed the model since; anything else is one revision.
+    pub(crate) fn step_history(&mut self, undo: bool) {
+        let kind = if undo { EditKind::Undo } else { EditKind::Redo };
+        let group = self
+            .history_group
+            .filter(|g| g.undo == undo && g.at == self.reloads && g.count > 1);
+        let Some(group) = group else {
+            self.start_edit(Some(kind));
+            return;
+        };
+        if self.source.read_only() || self.other_command_running() {
+            self.start_edit(Some(kind));
+            return;
+        }
+        let target = Target {
+            store: &self.source.store,
+            workspace: self.source.workspace.as_deref(),
+        };
+        let edit = match self.editor.begin_direct(kind, target) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return,
+            Err(e) => {
+                self.edit_note = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        // The finished steps reload the model once, which the group expects next.
+        self.history_group = Some(HistoryGroup {
+            count: group.count,
+            undo: !undo,
+            at: self.reloads.wrapping_add(1),
+        });
+        let count = group.count;
+        self.spawn_edit_task(true, move || {
+            let worker = command::model_worker()?;
+            let mut last = None;
+            for _ in 0..count {
+                last = Some(command::commit_edit(&worker, edit.clone())?);
+            }
+            last.ok_or_else(|| ToolError::local("INVALID_ARGUMENT", "nothing to step"))
+        });
+    }
+
     fn spawn_edit(&mut self, edit: crate::edit::Edit) {
         self.spawn_edit_task(false, move || {
             command::commit_edit(&command::model_worker()?, edit)
@@ -2593,9 +2659,9 @@ impl App {
                 (redo, undo)
             });
             if redo {
-                self.start_edit(Some(EditKind::Redo));
+                self.step_history(false);
             } else if undo {
-                self.start_edit(Some(EditKind::Undo));
+                self.step_history(true);
             }
             // Ctrl+C copies and Ctrl+M moves the selection by two picked points. The window
             // turns Ctrl+C into a Copy event, so both forms count.
