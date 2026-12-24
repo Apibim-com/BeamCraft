@@ -1760,18 +1760,21 @@ pub fn pick_candidates(
 /// The first face hit along a ray that `cut` keeps, where no [`ModelView`] limits the pick (the
 /// free 3D view): the same skip a window cut applies to the drawn fragments (V15), so picking
 /// sees what the picture shows. An invalid cut keeps every hit, like [`crate::view_clipping`]
-/// display of it. `include_reference` lets foreign display bodies of a received file take
+/// display of it. An element of `hidden` is passed over like one the picture does not show.
+/// `include_reference` lets foreign display bodies of a received file take
 /// part (a viewer's own display pick); the engineering pick keeps them out (R01).
 pub fn pick_kept(
     snapshot: &ViewSnapshot,
     origin: [f64; 3],
     direction: [f64; 3],
     selection: SelectionFilter,
+    hidden: &BTreeSet<ElementId>,
     cut: Option<&Clipping>,
     include_reference: bool,
 ) -> Result<Option<Hit>, CommandError> {
     use crate::query::feature::FeatureKind;
     use crate::query::pick::{MAX_HITS, PickQuery, RayPick, pick};
+    let shown = |hit: &Hit| !hidden.contains(&hit.element_id);
     let planes = kept_planes(cut);
     let mut query = RayPick::new(origin, direction, vec![FeatureKind::Face]);
     query.max_hits = MAX_HITS;
@@ -1786,11 +1789,15 @@ pub fn pick_kept(
     let face = hits
         .hits
         .iter()
-        .find(|hit| (include_reference || !hit.back_facing) && kept_by(&planes, hit.point_world_mm))
+        .find(|hit| {
+            (include_reference || !hit.back_facing)
+                && kept_by(&planes, hit.point_world_mm)
+                && shown(hit)
+        })
         .cloned();
     let hit = nearer(
         face,
-        section_hit(&hits.hits, origin, direction, &planes, &|_: &Hit| true),
+        section_hit(&hits.hits, origin, direction, &planes, &shown),
     );
     if hit.is_none() && hits.truncated {
         return Err(CommandError::new(

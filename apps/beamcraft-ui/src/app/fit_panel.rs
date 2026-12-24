@@ -1032,6 +1032,7 @@ impl App {
                 ray.origin,
                 ray.direction,
                 filter,
+                &std::collections::BTreeSet::new(),
                 self.cut.as_ref(),
                 false,
             ),

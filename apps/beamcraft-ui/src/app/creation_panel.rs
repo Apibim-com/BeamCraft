@@ -395,6 +395,7 @@ impl App {
                     ray.origin,
                     ray.direction,
                     beamcraft_engine::query::pick::SelectionFilter::ALL,
+                    &std::collections::BTreeSet::new(),
                     self.cut.as_ref(),
                     false,
                 )

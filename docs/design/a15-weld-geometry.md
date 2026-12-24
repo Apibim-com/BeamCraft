@@ -82,10 +82,14 @@ move of either conflicts.
 - **Create.** Weld tool: click the main part, then the secondary part; the weld is made at once.
   With the line set to By points, two more clicks give its ends, with the same snaps and typed
   distances as other tools. The tool starts with All contacts (`--all-around true`): the weld runs
-  along every line where the parts meet. Switched off, the Side field chooses the lines. A refusal keeps the main part and is told in the status bar.
+  along every line where the parts meet. Switched off, the Side field chooses the lines. A refusal
+  keeps the main part and is told in the status bar.
 - **Edit.** A selected weld shows the same form with its values. Apply sends only the changed
   fields as one `update-weld`. Update line derives an automatic line again.
 - **Find.** The properties of a part list its welds.
+- **Select.** Select welds and Select bolts switch each kind off on its own: a click and Tab then
+  reach what lies behind. The engine has one kind for both, so the window tells them apart by the
+  weld listing.
 
 The worker carries both requests and a listing of the welds with its revision; the form is refilled
 when the revision changes.

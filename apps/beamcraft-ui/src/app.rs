@@ -1995,18 +1995,20 @@ impl App {
         }
         let selection = if self.selection.assembly_select_mode() {
             self.selection
-                .filter()
+                .object_filter()
                 .with(beamcraft_engine::query::pick::SelectionClass::Parts, true)
         } else {
-            self.selection.filter()
+            self.selection.object_filter()
         };
         // With an active model view only what it shows can be picked (V12).
         let view = self.views.active_view().cloned();
         // What its filter overrides hide cannot be picked either.
-        let overlay = view
+        let mut hidden = view
             .as_ref()
             .and_then(|v| self.views.overlays.get(&v.id))
-            .map(|o| Arc::clone(&o.overlay));
+            .map(|o| o.overlay.hidden().clone())
+            .unwrap_or_default();
+        hidden.extend(self.unselectable(&snapshot));
         // The display cut hides in the picture, so it hides from the pick too (issue 569 item 2).
         let cut = self.cut.clone();
         if self.source.ifc_source.is_some() {
@@ -2024,7 +2026,7 @@ impl App {
                         &ray,
                         selection,
                         view.as_ref(),
-                        overlay.as_ref().map(|o| o.hidden()),
+                        Some(&hidden),
                         cut.as_ref(),
                         true,
                     );
@@ -2083,7 +2085,7 @@ impl App {
                         &cancel,
                         selection,
                         view.as_ref(),
-                        overlay.as_ref().map(|o| o.hidden()),
+                        Some(&hidden),
                         cut.as_ref(),
                     )
                 });
@@ -3072,6 +3074,31 @@ impl App {
             beamcraft_engine::ElementKind::Connection => Some(("bolt group", String::new())),
             _ => None,
         }
+    }
+
+    /// The bolt groups and welds of `snapshot` whose own switch is off. Only the listings tell
+    /// the two apart, so a connection no listing names yet counts as a bolt group, as in
+    /// [`Self::unreadable_kind`].
+    pub(super) fn unselectable(
+        &self,
+        snapshot: &beamcraft_engine::ViewSnapshot,
+    ) -> Vec<beamcraft_engine::ElementId> {
+        use beamcraft_engine::query::pick::SelectionClass;
+        let bolts = self.selection.is_on(SelectionClass::Bolts);
+        let welds = self.selection.is_on(SelectionClass::Welds);
+        if bolts && welds {
+            return Vec::new();
+        }
+        snapshot
+            .elements()
+            .iter()
+            .filter(|entry| entry.kind == beamcraft_engine::ElementKind::Connection)
+            .filter(|entry| match self.weld.weld(entry.id) {
+                Some(_) => !welds,
+                None => !bolts,
+            })
+            .map(|entry| entry.id)
+            .collect()
     }
 
     /// Selects a placed bolt or hole group directly and opens its properties on the Select bench.
@@ -8052,8 +8079,22 @@ pub(crate) mod tests {
 
         // A click on the drawn weld selects it, and Apply edits its type and size at once.
         app.set_bench(super::workbench::Bench::Select);
+        // With Select welds off a click and Tab reach the plate under the weld; the switches of
+        // bolts and assemblies do not hold a weld back.
+        use beamcraft_engine::query::pick::SelectionClass;
+        app.selection.set(SelectionClass::Welds, false);
         app.start_select_with_modifier(ray(508.0), false);
         settle(&mut app);
+        assert_eq!(app.editor.selected().unwrap().id, a);
+        app.cycle_pick(egui::Pos2::ZERO, ray(508.0));
+        assert_eq!(app.pick_cycle.take().unwrap().candidates.len(), 1);
+        app.selection.set(SelectionClass::Welds, true);
+        app.selection.set(SelectionClass::Bolts, false);
+        app.selection.set(SelectionClass::Assemblies, false);
+        app.start_select_with_modifier(ray(508.0), false);
+        settle(&mut app);
+        app.selection.set(SelectionClass::Bolts, true);
+        app.selection.set(SelectionClass::Assemblies, true);
         let id = app.editor.selected().unwrap().id.clone();
         assert_eq!(app.editor.selected().unwrap().kind, "weld");
         assert_eq!(made[0].get("id").and_then(|j| j.string()).unwrap(), id);

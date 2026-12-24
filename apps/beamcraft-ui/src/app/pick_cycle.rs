@@ -55,7 +55,7 @@ struct CutGrip {
 /// The candidates under a resting pointer and the one Tab offers now.
 pub(crate) struct PickCycle {
     pos: egui::Pos2,
-    candidates: Vec<PickCandidate>,
+    pub(super) candidates: Vec<PickCandidate>,
     index: usize,
 }
 
@@ -391,16 +391,17 @@ impl App {
                 return;
             };
             let view = self.views.active_view();
-            let hidden = view
+            let mut hidden = view
                 .and_then(|v| self.views.overlays.get(&v.id))
                 .map(|o| o.overlay.hidden().clone())
                 .unwrap_or_default();
+            hidden.extend(self.unselectable(&loaded.snapshot));
             let candidates = beamcraft_engine::views::pick_candidates(
                 &loaded.snapshot,
                 view,
                 ray.origin,
                 ray.direction,
-                self.selection.filter(),
+                self.selection.object_filter(),
                 &hidden,
                 self.cut.as_ref(),
                 self.show_cuts,

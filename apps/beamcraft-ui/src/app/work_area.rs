@@ -159,6 +159,7 @@ pub(super) fn model_point(
             ray.origin,
             ray.direction,
             filter,
+            &std::collections::BTreeSet::new(),
             cut,
             false,
         )
