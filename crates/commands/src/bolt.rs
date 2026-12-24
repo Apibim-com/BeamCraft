@@ -571,7 +571,7 @@ pub(crate) fn attach_bolt_scene(
         }
         scene.push(element);
     }
-    decoded.bolt_scene = scene;
+    decoded.connection_scene.extend(scene);
     Ok(())
 }
 

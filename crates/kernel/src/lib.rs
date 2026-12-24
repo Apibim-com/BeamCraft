@@ -14,6 +14,7 @@ pub mod contact;
 pub mod diagnostic;
 pub mod feature_id;
 pub mod input;
+pub mod joint;
 pub mod mesh;
 pub mod profile;
 pub mod result;
