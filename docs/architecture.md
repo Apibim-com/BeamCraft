@@ -290,8 +290,9 @@ protect existing references.
 Linear and polar arrays use the same copy allocation and transformation operations in both
 front ends. The copy count is admitted before either adapter allocates identities.
 
-The Weld bench submits selected part identities and fillet properties to the same weld
-validation and publication used by the CLI.
+The Weld bench and the properties of a selected weld submit typed `create-weld` and `update-weld`
+requests to the same weld validation and publication used by the CLI. The engine finds the line;
+the window only picks parts and points.
 
 Fitting, cutting, splitting, combining and through-hole edits go through the same fabrication
 operations as the CLI. The worker submits typed part identities, millimetres and directions.

@@ -1801,6 +1801,9 @@ impl App {
         if self.bench == workbench::Bench::Bolt && !self.bolt.parts.is_empty() {
             self.paint_bolt_parts(ui, response.rect, view);
         }
+        if self.bench == workbench::Bench::Weld {
+            self.paint_weld_parts(ui, response.rect, view);
+        }
         if matches!(
             self.bench,
             workbench::Bench::Fit | workbench::Bench::Cut | workbench::Bench::Hole
@@ -1852,6 +1855,11 @@ impl App {
                 .or_else(|| {
                     self.bolt_picking_point()
                         .then_some(self.bolt.point1)
+                        .flatten()
+                })
+                .or_else(|| {
+                    self.weld_picking_point()
+                        .then_some(self.weld.point1)
                         .flatten()
                 })
                 .or_else(|| {
@@ -2088,7 +2096,11 @@ impl App {
             } else if self.bench == workbench::Bench::Annotations {
                 self.annotation_click(ray);
             } else if self.bench == workbench::Bench::Weld {
-                self.weld_click(ray);
+                if ctrl && self.weld_picking_point() {
+                    self.set_ctrl_reference(ray, false);
+                } else {
+                    self.weld_click(ray);
+                }
             } else if matches!(
                 self.bench,
                 workbench::Bench::Fit | workbench::Bench::Cut | workbench::Bench::Hole

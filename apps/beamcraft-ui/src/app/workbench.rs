@@ -43,7 +43,7 @@ pub(crate) enum Bench {
     CutPlane,
     /// Colour by a saved representation set (V17); a display overlay, never a model change.
     Colour,
-    /// Create a fillet weld between two picked parts (V10); the A06 create-weld command.
+    /// Create a weld between two picked parts (V10); the create-weld command.
     Weld,
     /// Trim a part's end flush with a plate (A13); the fit-end-to-part command.
     Fit,
@@ -511,7 +511,11 @@ impl App {
             Bench::Select => {}
             Bench::CutPlane => {}
             Bench::Colour => {}
-            Bench::Weld => {}
+            Bench::Weld => {
+                self.tool_note = None;
+                self.weld.clear_placement();
+                self.weld.note = None;
+            }
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.clear_placement(),
             Bench::Pass => {}
             Bench::Bolt => {
@@ -1324,16 +1328,11 @@ impl App {
                             _ => {}
                         });
                 }
-                let bolt_properties = (self.bench == Bench::Select
-                    && self.selection_ids().len() == 1)
+                let connection = (self.bench == Bench::Select && self.selection_ids().len() == 1)
                     .then(|| self.props.selected())
                     .flatten()
-                    .filter(|id| {
-                        self.unreadable_kind(id)
-                            .is_some_and(|(kind, _)| kind == "bolt group")
-                    })
-                    .map(str::to_owned);
-                if let Some(id) = bolt_properties {
+                    .and_then(|id| Some((id.to_owned(), self.unreadable_kind(id)?.0)));
+                if let Some((id, kind)) = connection {
                     egui::Panel::bottom("bolt-property-actions")
                         .min_size(44.0)
                         .frame(
@@ -1344,7 +1343,11 @@ impl App {
                         .show(ui, |ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.set_max_width(ui.available_width());
-                            self.bolt_property_actions(ui, &id);
+                            if kind == "weld" {
+                                self.weld_property_actions(ui, &id);
+                            } else {
+                                self.bolt_property_actions(ui, &id);
+                            }
                         });
                 } else if self.bench == Bench::Select
                     && self.props.selected().is_some()
@@ -1400,7 +1403,7 @@ impl App {
         let bench_note = match self.bench {
             Bench::View => self.views.note.as_ref(),
             Bench::Bolt => self.tool_note.as_ref().or(self.bolt.note.as_ref()),
-            Bench::Weld => self.weld.note.as_ref(),
+            Bench::Weld => self.tool_note.as_ref().or(self.weld.note.as_ref()),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.note.as_ref(),
             Bench::Pass => self.pass.note.as_ref(),
             Bench::Assembly => self.assembly.note.as_ref(),

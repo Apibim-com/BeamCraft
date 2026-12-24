@@ -1354,7 +1354,7 @@ impl App {
             grid_note: None,
             grid_fit_after: false,
             annotation: annotation_panel::Panel::empty(),
-            weld: weld_panel::Panel::empty(),
+            weld: weld_panel::Panel::default(),
             fit: fit_panel::Panel::empty(),
             pass: pass_panel::Panel::empty(),
             bolt_catalog: Default::default(),
@@ -1895,6 +1895,7 @@ impl App {
             self.assembly_load();
             if self.source.store.is_dir() {
                 self.bolt_load();
+                self.weld_load();
             }
         }
         if std::mem::take(&mut self.reload_queued) {
@@ -2213,6 +2214,7 @@ impl App {
                             }
                             if unnamed {
                                 self.bolt_load();
+                                self.weld_load();
                             }
                         }
                         None => {
@@ -2819,7 +2821,7 @@ impl App {
             // holds no lane, so opening a store never makes the tools refuse.
             || self.colour_job.as_ref().is_some_and(|job| !job.auto)
             || self.annotation.commit_job.is_some()
-            || self.weld.commit_job.is_some()
+            || self.weld.busy()
             || self.fit.commit_job.is_some()
             || self.pass.commit_job.is_some()
             || self.bolt.commit_job.is_some()
@@ -3041,11 +3043,14 @@ impl App {
     }
 
     /// The display kind and name of a selected element the properties editor has no details
-    /// for, when the loaded snapshot knows it as such a kind: a bolt group is a connection
-    /// element, named from the bolt listing when it is loaded. `None` for anything else, whose
+    /// for, when the loaded snapshot knows it as such a kind: a weld or a bolt group is a
+    /// connection element, named from its listing when that is loaded. `None` for anything else, whose
     /// unreadable details stay an error.
     fn unreadable_kind(&self, id: &str) -> Option<(&'static str, String)> {
         let wanted = beamcraft_model::id::ElementId::parse(id).ok()?;
+        if let Some(weld) = self.weld.weld(wanted) {
+            return Some(("weld", weld.name.clone()));
+        }
         if let Some(group) = self.bolt.groups.iter().find(|group| group.id == wanted) {
             return Some(("bolt group", group.name.clone()));
         }
@@ -3063,18 +3068,23 @@ impl App {
 
     /// Selects a placed bolt or hole group directly and opens its properties on the Select bench.
     pub(super) fn select_bolt_group(&mut self, id: &str, name: &str) {
+        self.select_connection(id, "bolt group", name);
+    }
+
+    /// Selects a weld or a bolt group, whose properties come from its own listing.
+    fn select_connection(&mut self, id: &str, kind: &'static str, name: &str) {
         self.clear_contour_corner();
         self.selected_many.clear();
         self.reset_part_properties();
         self.editor
-            .select_kind(id.to_owned(), "bolt group", name.to_owned());
+            .select_kind(id.to_owned(), kind, name.to_owned());
         self.edit_note = None;
         self.props_note = None;
         self.props.load(
             id,
             Err(ToolError::local(
                 "NOT_A_PART",
-                "bolt group properties are read from the bolt listing",
+                "the properties of a connection are read from its listing",
             )),
         );
     }
@@ -3203,7 +3213,9 @@ impl App {
     /// reads nothing from, or `None` when the selection is not such a kind.
     fn unsupported_kind_note(&self) -> Option<String> {
         let info = self.editor.selected()?;
-        if self.props.selected() != Some(info.id.as_str()) || info.kind != "bolt group" {
+        if self.props.selected() != Some(info.id.as_str())
+            || !matches!(info.kind.as_str(), "bolt group" | "weld")
+        {
             return None;
         }
         Some(unsupported_kind_text(&info.kind, &info.name))
@@ -3225,6 +3237,11 @@ impl App {
                     .is_some_and(|(kind, _)| kind == "bolt group")
             }) {
                 self.multiple_bolt_properties(ui, &ids);
+            } else if ids.iter().all(|id| {
+                self.unreadable_kind(id)
+                    .is_some_and(|(kind, _)| kind == "weld")
+            }) {
+                ui.label("Select one weld to see and edit its properties.");
             } else {
                 self.multiple_part_properties(ui, &ids);
             }
@@ -3259,11 +3276,13 @@ impl App {
         }
         let state = self.props.state();
         if let Some(id) = self.props.selected().map(str::to_owned)
-            && self
-                .unreadable_kind(&id)
-                .is_some_and(|(kind, _)| kind == "bolt group")
+            && let Some((kind, _)) = self.unreadable_kind(&id)
         {
-            self.bolt_group_properties(ui, &id);
+            if kind == "weld" {
+                self.weld_properties(ui, &id);
+            } else {
+                self.bolt_group_properties(ui, &id);
+            }
             return;
         }
         if let (Some(State::Unknown { .. }), Some(note)) = (&state, self.unsupported_kind_note()) {
@@ -3483,6 +3502,27 @@ impl App {
                     });
                     if let Some((gid, gname)) = pick_group {
                         self.select_bolt_group(&gid, &gname);
+                        return;
+                    }
+                }
+                let welds: Vec<(String, String)> = self
+                    .weld
+                    .list
+                    .iter()
+                    .filter(|weld| weld.main == part_id || weld.secondary == part_id)
+                    .map(|weld| (weld.id.to_string(), weld.name.clone()))
+                    .collect();
+                if !welds.is_empty() {
+                    let mut pick = None;
+                    crate::kit::section(ui, "part", "Welds", true, |ui| {
+                        for weld in &welds {
+                            if crate::kit::prop_button(ui, "Weld", &weld.1) {
+                                pick = Some(weld.clone());
+                            }
+                        }
+                    });
+                    if let Some((id, name)) = pick {
+                        self.select_weld(&id, &name);
                         return;
                     }
                 }
@@ -4016,7 +4056,7 @@ impl App {
     fn writing_to_model(&self) -> bool {
         self.other_command_running_pre_colour()
             || self.annotation.commit_job.is_some()
-            || self.weld.commit_job.is_some()
+            || self.weld.busy()
             || self.fit.commit_job.is_some()
             || self.pass.commit_job.is_some()
             || self.bolt.commit_job.is_some()
@@ -7769,7 +7809,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_weld_ribbon_button_picks_two_parts_and_commits_through_the_model_worker() {
+    fn the_weld_tool_makes_and_edits_the_welds_the_commands_make() {
         let mut app =
             headless().expect("a native/software adapter is required for modelling acceptance");
         let cli = workspace_cli();
@@ -7804,43 +7844,33 @@ pub(crate) mod tests {
             );
             beamcraft_json::decode(&output.stdout, &beamcraft_json::Limits::DEFAULT).unwrap()
         };
-        let plate = |store: &std::path::Path, width: &str, name: &str, x: &str| {
-            run(
-                store,
-                &[
-                    "create-plate",
-                    "--width",
-                    width,
-                    "--length",
-                    "500",
-                    "--thickness",
-                    "10",
-                    "--name",
-                    name,
-                    "--translation",
-                    &format!("{x},0,0"),
-                ],
-            );
-            let listing = run(store, &["inspect-elements"]);
-            listing
-                .get("plates")
-                .and_then(|j| j.array())
-                .unwrap()
-                .iter()
-                .find(|p| p.get("name").ok().and_then(|j| j.string().ok()) == Some(name))
-                .and_then(|p| p.get("element_id").ok())
-                .and_then(|j| j.string().ok())
-                .map(str::to_owned)
-                .unwrap_or_else(|| panic!("{name} is not listed"))
-        };
-        let (a, b) = (
-            plate(&store, "1000", "Plate A", "0"),
-            plate(&store, "2000", "Plate B", "3000"),
-        );
-        let (hand_a, hand_b) = (
-            plate(&hand, "1000", "Plate A", "0"),
-            plate(&hand, "2000", "Plate B", "3000"),
-        );
+        // A base plate and a rib standing across its middle, with the same identities in both.
+        let a = "019a7bf0-0000-7000-8000-0000008430a1";
+        let b = "019a7bf0-0000-7000-8000-0000008430b1";
+        for folder in [&store, &hand] {
+            for (id, width, thickness, at) in
+                [(a, "1000", "10", "0,0,0"), (b, "10", "200", "495,0,10")]
+            {
+                run(
+                    folder,
+                    &[
+                        "create-plate",
+                        "--name",
+                        "P",
+                        "--new-id",
+                        id,
+                        "--width",
+                        width,
+                        "--length",
+                        "500",
+                        "--thickness",
+                        thickness,
+                        "--translation",
+                        at,
+                    ],
+                );
+            }
+        }
         // The window shows the accepted revision, as a reload delivers it.
         let snapshot = Arc::new(crate::source::load_store(&store).unwrap());
         let scene = Scene::from_snapshot(&snapshot, Representation::Full).unwrap();
@@ -7917,129 +7947,179 @@ pub(crate) mod tests {
             .expect("the ribbon shows the Weld button");
         frame(&mut app, click(weld_button));
         assert_eq!(app.bench, super::workbench::Bench::Weld);
-        // The picks resolve on the snapshot on screen: the two plates, in order.
-        let ray = |x, y| crate::edit::Ray {
-            origin: [x, y, 5000.0],
+        let ray = |x| crate::edit::Ray {
+            origin: [x, 250.0, 5000.0],
             direction: [0.0, 0.0, -1.0],
         };
-        app.weld_click(ray(500.0, 250.0));
-        assert_eq!(app.weld.main.as_deref(), Some(a.as_str()));
-        app.weld_click(ray(4000.0, 250.0));
-        assert_eq!(app.weld.secondary.as_deref(), Some(b.as_str()));
-        app.weld.name = "Weld 1".into();
-        app.weld.size = "6".into();
-        app.weld.location = super::weld_panel::Location::Workshop;
-        app.weld.side = super::weld_panel::Side::Both;
-        // The panel's Create weld button starts the same `weld create-weld` a user types.
-        let labels = frame(&mut app, vec![]);
-        let create = labels
-            .iter()
-            .find(|(text, _)| text == "Create weld")
-            .map(|(_, pos)| *pos)
-            .expect("the Weld bench shows Create weld");
-        frame(&mut app, click(create));
-        assert!(app.weld.commit_job.is_some(), "the click starts the commit");
-        let wait = |app: &mut App| {
+        // Polls as the window does until the command, the reload and the listing are done.
+        let settle = |app: &mut App| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while app.weld.commit_job.is_some() && std::time::Instant::now() < deadline {
+            loop {
                 app.poll_weld();
+                app.poll_reload();
+                app.poll_select();
+                if !app.weld.busy()
+                    && app.job.is_none()
+                    && app.select_job.is_none()
+                    && app.welds_current()
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "the window timed out");
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert!(app.weld.commit_job.is_none(), "the weld commit timed out");
         };
-        wait(&mut app);
+        let welds = |store: &std::path::Path| {
+            let reply = run(store, &["welds"]);
+            reply.get("welds").and_then(|j| j.array()).unwrap().to_vec()
+        };
+        // Everything but the identity, which every weld draws anew.
+        let same = |ours: &beamcraft_json::Json, theirs: &beamcraft_json::Json| {
+            for key in [
+                "name",
+                "main",
+                "secondary",
+                "type",
+                "size_mm",
+                "width_mm",
+                "location",
+                "side",
+                "path_source",
+                "runs_mm",
+                "all_around",
+                "contour",
+                "length_mm",
+                "volume_mm3",
+            ] {
+                let (ours, theirs) = (ours.get(key).unwrap(), theirs.get(key).unwrap());
+                assert_eq!(ours, theirs, "{key}");
+            }
+        };
+
+        // Two clicks make a weld along the line where the parts meet.
+        app.weld.form.side = steel::model::command::WeldSide::Both;
+        app.weld_click(ray(100.0));
+        assert_eq!(app.weld.main.as_deref(), Some(a));
+        app.weld_click(ray(500.0));
+        assert!(app.weld.busy(), "the second part starts the command");
+        settle(&mut app);
         assert!(matches!(app.weld.note, Some(Ok(_))), "{:?}", app.weld.note);
         assert!(app.weld.main.is_none() && app.weld.secondary.is_none());
-        let listing = |store: &std::path::Path| {
-            let reply = run(store, &["welds"]);
-            let welds = reply.get("welds").and_then(|j| j.array()).unwrap();
-            assert_eq!(welds.len(), 1);
-            welds[0].clone()
-        };
-        let made = listing(&store);
-        let expected = [
-            ("name", "Weld 1"),
-            ("main", a.as_str()),
-            ("secondary", b.as_str()),
-            ("type", "fillet"),
-            ("size_mm", "6"),
-            ("location", "workshop"),
-            ("side", "both"),
+        let common = [
+            "create-weld",
+            "--name",
+            "Weld",
+            "--main",
+            a,
+            "--secondary",
+            b,
+            "--size",
+            "6",
+            "--location",
+            "workshop",
         ];
-        for (key, value) in expected {
-            assert_eq!(
-                made.get(key).ok().and_then(|j| j.string().ok()),
-                Some(value),
-                "{key}"
-            );
-        }
-        // The same command by hand saves the same weld: every user-visible field agrees.
-        let _ = run(
+        run(
+            &hand,
+            &[&common[..], &["--side", "both", "--path", "contact"]].concat(),
+        );
+        let made = welds(&store);
+        assert_eq!(made.len(), 1);
+        same(&made[0], &welds(&hand)[0]);
+
+        // The engine's refusal reaches the status bar and publishes nothing.
+        app.weld.form.size = "0".into();
+        app.weld_click(ray(100.0));
+        app.weld_click(ray(500.0));
+        settle(&mut app);
+        assert!(
+            matches!(&app.weld.note, Some(Err(m)) if m.contains("must be greater than 0")),
+            "{:?}",
+            app.weld.note
+        );
+        assert_eq!(welds(&store).len(), 1);
+
+        // A click on the drawn weld selects it, and Apply edits its type and size at once.
+        app.set_bench(super::workbench::Bench::Select);
+        app.start_select_with_modifier(ray(508.0), false);
+        settle(&mut app);
+        let id = app.editor.selected().unwrap().id.clone();
+        assert_eq!(app.editor.selected().unwrap().kind, "weld");
+        assert_eq!(made[0].get("id").and_then(|j| j.string()).unwrap(), id);
+        frame(&mut app, vec![]);
+        let form = &mut app.weld.edit.as_mut().unwrap().form;
+        assert_eq!(form.size, "6");
+        form.weld_type = steel::model::command::WeldType::Butt;
+        form.size = "8".into();
+        form.width = "4".into();
+        frame(&mut app, vec![]);
+        let apply = frame(&mut app, vec![])
+            .into_iter()
+            .find(|(text, _)| text == "Apply")
+            .expect("a changed weld can be applied")
+            .1;
+        frame(&mut app, click(apply));
+        assert!(app.weld.busy(), "Apply starts the edit");
+        settle(&mut app);
+        let by_hand = welds(&hand)[0]
+            .get("id")
+            .and_then(|j| j.string())
+            .unwrap()
+            .to_owned();
+        run(
             &hand,
             &[
-                "create-weld",
-                "--name",
-                "Weld 1",
-                "--main",
-                hand_a.as_str(),
-                "--secondary",
-                hand_b.as_str(),
+                "update-weld",
+                "--target",
+                &by_hand,
                 "--type",
-                "fillet",
+                "butt",
                 "--size",
-                "6",
-                "--location",
-                "workshop",
-                "--side",
-                "both",
+                "8",
+                "--width",
+                "4",
             ],
         );
-        let by_hand = listing(&hand);
-        for (key, _) in expected {
-            let user_visible = !matches!(key, "main" | "secondary");
-            let left = made.get(key).ok().and_then(|j| j.string().ok());
-            let right = by_hand.get(key).ok().and_then(|j| j.string().ok());
-            if user_visible {
-                assert_eq!(left, right, "{key}");
-            } else {
-                assert_ne!(left, right, "{key} names each store's own part");
-            }
-        }
-        assert_eq!(
-            by_hand.get("main").ok().and_then(|j| j.string().ok()),
-            Some(hand_a.as_str())
+        let edited = welds(&store);
+        same(&edited[0], &welds(&hand)[0]);
+
+        // One Apply is one undo unit.
+        run(&store, &["undo-revision"]);
+        same(&welds(&store)[0], &made[0]);
+        run(&store, &["redo-revision"]);
+
+        // By points: the two parts, then the two ends of the line.
+        app.reload();
+        app.weld_load();
+        settle(&mut app);
+        app.set_bench(super::workbench::Bench::Weld);
+        app.weld.form.size = "6".into();
+        app.weld.form.side = steel::model::command::WeldSide::Arrow;
+        app.weld.form.line = super::weld_panel::Line::Points;
+        app.weld_click(ray(100.0));
+        app.weld_click(ray(500.0));
+        assert!(!app.weld.busy() && app.weld_picking_point());
+        app.accept_weld_point([505.0, 100.0, 10.0]).unwrap();
+        assert!(app.accept_weld_point([505.0, 100.0, 10.0]).is_err());
+        app.accept_weld_point([505.0, 300.0, 10.0]).unwrap();
+        settle(&mut app);
+        assert!(matches!(app.weld.note, Some(Ok(_))), "{:?}", app.weld.note);
+        run(
+            &hand,
+            &[
+                &common[..],
+                &["--side", "arrow", "--path", "505,100,10;505,300,10"],
+            ]
+            .concat(),
         );
-        // A non-positive size is the engine's refusal through the real command path: it
-        // reaches the panel and publishes nothing.
-        app.weld.size = "0".into();
-        app.weld_click(ray(500.0, 250.0));
-        app.weld_click(ray(4000.0, 250.0));
-        // The panel's layout moved with the note and the new picks; click where it is now.
-        let create_now = frame(&mut app, vec![])
-            .iter()
-            .find(|(text, _)| text == "Create weld")
-            .map(|(_, pos)| *pos)
-            .expect("the Weld bench still shows Create weld");
-        frame(&mut app, click(create_now));
-        assert!(
-            app.weld.commit_job.is_some(),
-            "the click starts the refused commit"
-        );
-        wait(&mut app);
-        let refused = match &app.weld.note {
-            Some(Err(message)) => message.clone(),
-            other => panic!("a zero size must be refused, got {other:?}"),
+        let by_points = |store: &std::path::Path| {
+            welds(store)
+                .into_iter()
+                .find(|weld| {
+                    weld.get("path_source").and_then(|j| j.string()).ok() == Some("manual")
+                })
+                .unwrap()
         };
-        assert!(refused.contains("must be greater than 0"), "{refused}");
-        assert_eq!(
-            run(&store, &["welds"])
-                .get("welds")
-                .and_then(|j| j.array())
-                .map(|w| w.len())
-                .ok(),
-            Some(1),
-            "the refusal published nothing"
-        );
+        same(&by_points(&store), &by_points(&hand));
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }

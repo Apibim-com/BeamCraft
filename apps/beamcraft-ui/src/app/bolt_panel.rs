@@ -1023,7 +1023,7 @@ fn size_label(entry: &CatalogueFastener) -> String {
     )
 }
 
-fn clean(value: f64) -> String {
+pub(super) fn clean(value: f64) -> String {
     let text = format!("{value:.6}")
         .trim_end_matches('0')
         .trim_end_matches('.')
@@ -1066,7 +1066,7 @@ fn format_distances(values: &[f64]) -> String {
 }
 
 /// One typed number of the form: a finite decimal, as the command takes it.
-fn number(label: &'static str, value: &str) -> Result<f64, String> {
+pub(super) fn number(label: &'static str, value: &str) -> Result<f64, String> {
     let value = value.trim();
     if value.is_empty() || value.len() > 32 {
         return Err(format!("{label}: enter a number"));
@@ -1876,6 +1876,34 @@ impl App {
         }
     }
 
+    /// The part under the pointer, whatever else lies over it: only parts are picked, and with an
+    /// active model view only what the view shows.
+    pub(super) fn pick_part(&self, ray: Ray) -> Result<Option<String>, ToolError> {
+        use beamcraft_engine::query::pick::SelectionClass;
+        let Some(loaded) = &self.loaded else {
+            return Ok(None);
+        };
+        let selection = SelectionClass::ALL
+            .into_iter()
+            .filter(|class| *class != SelectionClass::Parts)
+            .fold(self.selection.filter(), |filter, class| {
+                filter.with(class, false)
+            });
+        match self.views.active_view() {
+            Some(view) => beamcraft_engine::views::pick_visible(
+                &loaded.snapshot,
+                view,
+                ray.origin,
+                ray.direction,
+                selection,
+                false,
+            )
+            .map(|hit| hit.map(|part| part.element_id.to_string()))
+            .map_err(|e| ToolError::local("PICK_REFUSED", e.to_string())),
+            None => pick_in(&loaded.snapshot, &ray, selection),
+        }
+    }
+
     /// Resolves a placement click on the viewport during creation: pick parts until confirmed,
     /// then pick the two points on the work plane. Once both points are picked (or while editing
     /// an existing group), viewport clicks never overwrite the line.
@@ -1887,32 +1915,11 @@ impl App {
         {
             return;
         }
-        let Some(loaded) = &self.loaded else {
+        if self.loaded.is_none() {
             return;
-        };
+        }
         if !self.bolt.parts_done {
-            use beamcraft_engine::query::pick::SelectionClass;
-            let selection = SelectionClass::ALL
-                .into_iter()
-                .filter(|class| *class != SelectionClass::Parts)
-                .fold(self.selection.filter(), |filter, class| {
-                    filter.with(class, false)
-                });
-            let view = self.views.active_view().cloned();
-            let picked = match view.as_ref() {
-                Some(view) => beamcraft_engine::views::pick_visible(
-                    &loaded.snapshot,
-                    view,
-                    ray.origin,
-                    ray.direction,
-                    selection,
-                    false,
-                )
-                .map(|hit| hit.map(|part| part.element_id.to_string()))
-                .map_err(|e| ToolError::local("PICK_REFUSED", e.to_string())),
-                None => pick_in(&loaded.snapshot, &ray, selection),
-            };
-            match picked {
+            match self.pick_part(ray) {
                 Ok(Some(id)) => {
                     if self.bolt.parts.iter().any(|picked| picked == &id) {
                         self.bolt.note = Some(Err(
@@ -2381,6 +2388,11 @@ impl App {
         if self.bolt.form_for.as_ref() != Some(&key) || self.bolt.edit_target.as_deref() != Some(id)
         {
             let Some(listed) = self.bolt.group(id).cloned() else {
+                if !self.welds_current() {
+                    self.weld_load();
+                    ui.spinner();
+                    return;
+                }
                 ui.label("The model did not return editable placement data for this bolt group.");
                 return;
             };

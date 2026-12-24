@@ -225,15 +225,19 @@ impl App {
         if self.bolt_picking_point() {
             return self.bolt.point1;
         }
+        if self.weld_picking_point() {
+            return self.weld.point1;
+        }
         self.grid_line_start_point()
     }
 
     /// Whether the pointer is picking a point outside plate and member placement: a copy or
-    /// move by two points, the two points of a bolt group, a hole location, the points of a
+    /// move by two points, the two points of a bolt group or a weld line, a hole location, the points of a
     /// line or plane tool, or a leader endpoint.
     pub(super) fn picking_point(&self) -> bool {
         self.two_point.is_some()
             || self.bolt_picking_point()
+            || self.weld_picking_point()
             || self.bench == super::workbench::Bench::Hole
             || (self.line_tool().is_some() && self.fit.parts_done)
             || (self.bench == super::workbench::Bench::Annotations
@@ -967,7 +971,8 @@ impl App {
             || self.beam_mode
             || self.two_point.is_some()
             || self.grid_line.click.is_some()
-            || self.bolt_picking_point();
+            || self.bolt_picking_point()
+            || self.weld_picking_point();
         let has_ref =
             self.last_picked_point().is_some() || self.selected_points_reference().is_some();
         let events = ctx.input(|i| i.events.clone());
@@ -1073,6 +1078,8 @@ impl App {
                 self.accept_grid_point(point);
             } else if self.bolt_picking_point() {
                 self.accept_bolt_point(point)?;
+            } else if self.weld_picking_point() {
+                self.accept_weld_point(point)?;
             } else if self.two_point.is_some() {
                 if let Some(move_points) = self.two_point.as_mut()
                     && move_points.points.is_some()

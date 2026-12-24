@@ -77,6 +77,19 @@ revision:
 **Conflicts.** A weld with a line reads the shape and the placement of both parts, so a concurrent
 move of either conflicts.
 
+## In the window
+
+- **Create.** Weld tool: click the main part, then the secondary part; the weld is made at once.
+  With the line set to By points, two more clicks give its ends, with the same snaps and typed
+  distances as other tools. The tool starts with both sides, so a new weld is never hidden behind
+  its part. A refusal keeps the main part and is told in the status bar.
+- **Edit.** A selected weld shows the same form with its values. Apply sends only the changed
+  fields as one `update-weld`. Update line derives an automatic line again.
+- **Find.** The properties of a part list its welds.
+
+The worker carries both requests and a listing of the welds with its revision; the form is refilled
+when the revision changes.
+
 ## Limits
 
 - No edge preparation, no intermittent welds, no mitred corners, no drawing symbols.
