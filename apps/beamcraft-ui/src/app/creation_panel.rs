@@ -1691,17 +1691,19 @@ impl App {
                             false,
                         );
                         if column {
-                            let levels: Vec<crate::tools::Choice> = self
-                                .tools
-                                .definitions
-                                .levels
-                                .iter()
-                                .map(|l| crate::tools::Choice {
-                                    label: format!("{} · {} mm", l.name, l.elevation_mm),
-                                    digest: l.id.clone(),
-                                    rect_mm: None,
-                                })
-                                .collect();
+                            let levels: Vec<crate::tools::Choice> =
+                                crate::levels::sorted(&self.tools.definitions.levels)
+                                    .into_iter()
+                                    .map(|l| crate::tools::Choice {
+                                        label: format!(
+                                            "{} · {} mm",
+                                            l.name,
+                                            crate::edit::mm_text(l.elevation_mm)
+                                        ),
+                                        digest: l.id.clone(),
+                                        rect_mm: None,
+                                    })
+                                    .collect();
                             field(ui, "Height, mm", &mut self.tools.member.height);
                             choice_combo(
                                 ui,

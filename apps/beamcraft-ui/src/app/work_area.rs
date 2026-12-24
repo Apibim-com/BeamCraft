@@ -394,6 +394,21 @@ impl App {
         }
     }
 
+    /// Writes a display switch the user made (render mode, grid guides) to the views file, as
+    /// Apply in the view's properties does, so it is there when the model is opened again. A
+    /// received IFC file and a temporary view keep theirs for the session.
+    pub(super) fn save_display_switch(&mut self) {
+        let saved = self
+            .views
+            .active_pane()
+            .and_then(|pane| pane.view)
+            .and_then(|id| self.views.book.get(&id))
+            .is_some_and(|view| !view.temporary);
+        if saved && !self.source.read_only() {
+            self.persist_views();
+        }
+    }
+
     /// Whether the active pane shows its grid guides.
     pub(super) fn grids_shown(&self) -> bool {
         self.views.active_pane().is_some_and(|p| p.grids)

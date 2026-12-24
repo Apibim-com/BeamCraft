@@ -639,6 +639,13 @@ fn definition_choice_label(choice: &Choice, choices: &[Choice]) -> String {
     }
 }
 
+/// The level choices from the highest down, as the Levels panel lists them.
+fn highest_first(levels: &[(String, String, f64)]) -> Vec<&(String, String, f64)> {
+    let mut listed: Vec<_> = levels.iter().collect();
+    listed.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+    listed
+}
+
 fn level_choice_label(id: &str, levels: &[(String, String, f64)]) -> String {
     let Some((_, name, elevation)) = levels.iter().find(|(known, _, _)| known == id) else {
         return "Level unavailable".into();
@@ -648,7 +655,7 @@ fn level_choice_label(id: &str, levels: &[(String, String, f64)]) -> String {
         .filter(|(_, n, e)| n == name && e == elevation)
         .map(|(known, _, _)| known.as_str())
         .collect::<Vec<_>>();
-    let label = format!("{name} · {elevation} mm");
+    let label = format!("{name} · {} mm", crate::edit::mm_text(*elevation));
     if duplicates.iter().any(|known| *known != id) {
         format!("{label} · {}", unique_suffix(id, &duplicates))
     } else {
@@ -2715,6 +2722,7 @@ impl App {
         let pressed = ctx.input(|input| self.shortcuts.pressed(input));
         if let Some(mode) = pressed {
             self.set_active_mode(mode);
+            self.save_display_switch();
         }
     }
 
@@ -7996,8 +8004,7 @@ pub(crate) mod tests {
             }
         };
 
-        // Two clicks make a weld along the line where the parts meet.
-        app.weld.form.side = steel::model::command::WeldSide::Both;
+        // Two clicks make a weld along every line where the parts meet.
         app.weld_click(ray(100.0));
         assert_eq!(app.weld.main.as_deref(), Some(a));
         app.weld_click(ray(500.0));
@@ -8020,7 +8027,12 @@ pub(crate) mod tests {
         ];
         run(
             &hand,
-            &[&common[..], &["--side", "both", "--path", "contact"]].concat(),
+            &[
+                &common[..],
+                &["--side", "both", "--path", "contact"],
+                &["--all-around", "true"],
+            ]
+            .concat(),
         );
         let made = welds(&store);
         assert_eq!(made.len(), 1);
@@ -8095,6 +8107,7 @@ pub(crate) mod tests {
         app.weld.form.size = "6".into();
         app.weld.form.side = steel::model::command::WeldSide::Arrow;
         app.weld.form.line = super::weld_panel::Line::Points;
+        app.weld.form.all_around = false;
         app.weld_click(ray(100.0));
         app.weld_click(ray(500.0));
         assert!(!app.weld.busy() && app.weld_picking_point());
@@ -9554,8 +9567,8 @@ pub(crate) mod tests {
         assert!((portion.centre_mm[1] - 100.0).abs() <= 1e-6, "{portion:?}");
         let centre = format!(
             "{}, {}",
-            crate::edit::coordinate_text(portion.centre_mm[0]),
-            crate::edit::coordinate_text(portion.centre_mm[1])
+            crate::edit::mm_text(portion.centre_mm[0]),
+            crate::edit::mm_text(portion.centre_mm[1])
         );
         // The result section paints the portion row with its record identity and its
         // developed centre on their own rows.
@@ -10439,6 +10452,25 @@ pub(crate) mod tests {
         }
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn level_choices_go_by_height_with_rounded_elevations() {
+        let levels: Vec<(String, String, f64)> = [
+            ("a", "Level 1", 0.0),
+            ("b", "Level 3", 3000.0),
+            ("c", "Level 2", 1_500.000_04),
+        ]
+        .map(|(id, name, z)| (id.to_owned(), name.to_owned(), z))
+        .to_vec();
+        let labels: Vec<String> = super::highest_first(&levels)
+            .into_iter()
+            .map(|(id, _, _)| super::level_choice_label(id, &levels))
+            .collect();
+        assert_eq!(
+            labels,
+            ["Level 3 · 3000 mm", "Level 2 · 1500 mm", "Level 1 · 0 mm"]
+        );
     }
 
     #[test]
@@ -12175,6 +12207,41 @@ pub(crate) mod tests {
             app.views.book.get(&id).unwrap().render_mode,
             RenderMode::Wireframe
         );
+    }
+
+    #[test]
+    fn a_render_mode_switch_survives_every_reload_and_is_saved() {
+        use beamcraft_engine::RenderMode;
+        let Some(mut app) = headless() else { return };
+        let dir = std::env::temp_dir().join(format!("beamcraft-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.source.store = dir.clone();
+        deliver(&mut app, refreshed(2));
+        app.persist_views();
+        let id = app.default_view_id().unwrap();
+        app.activate_view(Some(id));
+
+        // Another process changes the same view; the window has switched the mode and written
+        // nothing. A new revision reloads the scene: both changes are there.
+        let mut theirs = crate::views::load(&dir).unwrap();
+        let read = theirs.clone();
+        theirs.get_mut(&id).unwrap().favorite = true;
+        crate::views::persist(&dir, &theirs, &read).unwrap();
+        app.set_active_mode(RenderMode::Transparent);
+        for elements in [3, 4] {
+            deliver(&mut app, refreshed(elements));
+            assert_eq!(app.active_mode(), RenderMode::Transparent);
+            let view = app.views.book.get(&id).unwrap();
+            assert_eq!(view.render_mode, RenderMode::Transparent);
+            assert!(view.favorite);
+        }
+
+        // A switch the user makes is written, so the next start opens the same way.
+        app.save_display_switch();
+        let saved = crate::views::load(&dir).unwrap();
+        assert_eq!(saved.get(&id).unwrap().render_mode, RenderMode::Transparent);
+        assert!(saved.get(&id).unwrap().favorite);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

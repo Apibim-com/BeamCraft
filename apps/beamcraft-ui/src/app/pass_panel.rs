@@ -8,7 +8,7 @@
 
 use super::App;
 use crate::command;
-use crate::edit::{Ray, coordinate_text};
+use crate::edit::{Ray, coordinate_text, mm_text};
 use crate::tools::ToolError;
 use beamcraft_commands::worker::{CutPassEdit, PassCut, cut_by_pass_at};
 use beamcraft_engine::solid::rotate_vector;
@@ -390,8 +390,8 @@ impl App {
                             "Centre, mm",
                             &format!(
                                 "{}, {}",
-                                coordinate_text(portion.centre_mm[0]),
-                                coordinate_text(portion.centre_mm[1])
+                                mm_text(portion.centre_mm[0]),
+                                mm_text(portion.centre_mm[1])
                             ),
                             Some("developed blank"),
                         );

@@ -6,9 +6,9 @@
 //! picked points.
 
 use super::App;
-use super::bolt_panel::{clean, number};
+use super::bolt_panel::number;
 use crate::command;
-use crate::edit::Ray;
+use crate::edit::{Ray, mm_text};
 use crate::props::RevisionStamp;
 use crate::tools::{MAX_TEXT, ToolError};
 use beamcraft_commands::worker::{
@@ -85,7 +85,8 @@ impl Default for Form {
             side: WeldSide::Both,
             line: Line::Auto,
             points: String::new(),
-            all_around: false,
+            // Every line where the parts meet, as a stiffener between flanges needs.
+            all_around: true,
             contour: WeldContour::None,
         }
     }
@@ -101,8 +102,8 @@ impl From<&WeldRow> for Form {
         Self {
             name: weld.name.clone(),
             weld_type: weld.weld_type,
-            size: clean(weld.size_mm),
-            width: weld.width_mm.map_or_else(|| Self::default().width, clean),
+            size: mm_text(weld.size_mm),
+            width: weld.width_mm.map_or_else(|| Self::default().width, mm_text),
             location: weld.location,
             side: weld.side,
             line,
@@ -116,7 +117,7 @@ impl From<&WeldRow> for Form {
 fn points_text(points: &[[f64; 3]]) -> String {
     points
         .iter()
-        .map(|point| point.map(clean).join(","))
+        .map(|point| point.map(mm_text).join(","))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -231,20 +232,40 @@ impl Form {
                 "Automatic runs where the parts meet and follows them; By points runs between \
                  the points you give.",
             );
+            let before = self.line;
             kit::prop_choice(ui, "weld-line", "Line", &mut self.line, lines);
+            if self.line != before {
+                // Automatic starts on every contact; for points it is only a symbol mark.
+                self.all_around = self.line == Line::Auto;
+            }
             if self.line == Line::Points && !picks_points {
                 kit::mark_next_tooltip(ui, "Points of the line in mm: X,Y,Z; X,Y,Z");
                 kit::prop_text(ui, "Points, mm", &mut self.points);
             }
-            kit::mark_next_tooltip(
-                ui,
-                "Arrow is the side of the longest line where the parts meet; Other is the \
-                 opposite side.",
-            );
-            kit::prop_choice(ui, "weld-side", "Side", &mut self.side, SIDES);
+            match self.line {
+                Line::Auto => {
+                    kit::mark_next_tooltip(
+                        ui,
+                        "Welds every line where the parts meet. Off: only the sides you choose.",
+                    );
+                    kit::prop_check(ui, "All contacts", &mut self.all_around);
+                }
+                Line::Points => {
+                    kit::mark_next_tooltip(ui, "The all-around mark of the weld symbol.");
+                    kit::prop_check(ui, "All around", &mut self.all_around);
+                }
+                Line::None => {}
+            }
+            // A weld on every contact has no side to choose.
+            if self.line != Line::Auto || !self.all_around {
+                kit::mark_next_tooltip(
+                    ui,
+                    "Arrow is the side of the longest line where the parts meet; Other is the \
+                     opposite side.",
+                );
+                kit::prop_choice(ui, "weld-side", "Side", &mut self.side, SIDES);
+            }
             if self.line != Line::None {
-                kit::mark_next_tooltip(ui, "The weld goes round the whole joint.");
-                kit::prop_check(ui, "All around", &mut self.all_around);
                 kit::prop_choice(ui, "weld-contour", "Contour", &mut self.contour, CONTOURS);
             }
         });
@@ -765,7 +786,7 @@ impl App {
                 WeldPath::Contact if weld.length_mm <= 0.0 => {
                     kit::prop_info(ui, "Length, mm", None, "The parts do not meet");
                 }
-                _ => kit::prop_info(ui, "Length, mm", Some(&clean(weld.length_mm)), ""),
+                _ => kit::prop_info(ui, "Length, mm", Some(&mm_text(weld.length_mm)), ""),
             }
             if weld.path == WeldPath::Contact {
                 kit::mark_next_tooltip(

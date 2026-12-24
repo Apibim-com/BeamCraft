@@ -363,7 +363,9 @@ impl App {
         }
     }
 
-    /// Takes the views file as the book, keeping this session's temporary views: the file
+    /// Brings the book up to the views file, keeping this session's temporary views and what
+    /// the window changed and has not written yet: every edit of the model reloads the scene and
+    /// comes here, so taking the file as it is would undo a switch of the render mode. The file
     /// also serves the CLI headlessly, and a scene that came from another process usually
     /// carries its view changes with it (issue 569 item 3). A store the window has not
     /// written views beside yet has no file: nothing to adopt, and an empty read must not
@@ -374,23 +376,9 @@ impl App {
         if !crate::views::session_path(&self.source.store).exists() {
             return;
         }
-        match crate::views::load(&self.source.store) {
-            Ok(mut book) => {
-                let temporary: Vec<ModelView> = self
-                    .views
-                    .book
-                    .views()
-                    .iter()
-                    .filter(|v| v.temporary)
-                    .cloned()
-                    .collect();
-                for view in temporary {
-                    if let Err(e) = book.insert(view) {
-                        self.view_note(Err(e.to_string()));
-                        return;
-                    }
-                }
-                self.views.baseline = book.clone();
+        match crate::views::refresh(&self.source.store, &self.views.book, &self.views.baseline) {
+            Ok((book, disk)) => {
+                self.views.baseline = disk;
                 self.views.book = book;
                 self.reconcile_panes_with_book();
             }

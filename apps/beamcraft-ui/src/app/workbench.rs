@@ -1009,10 +1009,12 @@ impl App {
                         });
                         if let Some(mode) = chosen {
                             self.set_active_mode(mode);
+                            self.save_display_switch();
                         }
                         if tool_button(ui, Icon::Grid, "Grid guides", self.grids_shown(), has_pane).clicked() {
                             let on = !self.grids_shown();
                             self.set_grids_shown(on);
+                            self.save_display_switch();
                             if !on { self.drop_grid_edit(); }
                         }
                         if tool_button(ui, Icon::Cut, "Cut marks", self.show_cuts, has_pane)

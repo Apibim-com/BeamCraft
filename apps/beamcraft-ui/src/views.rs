@@ -81,6 +81,18 @@ pub fn persist(store: &Path, book: &ViewBook, baseline: &ViewBook) -> Result<Vie
     persist_merging(store, book, baseline).map(|(merged, _)| merged)
 }
 
+/// What the file beside the store holds now, and the window's book brought up to it: another
+/// process's changes come in, and what the window changed since `baseline` and has not written
+/// yet stays, field by field. The file's book is the next baseline.
+pub fn refresh(
+    store: &Path,
+    book: &ViewBook,
+    baseline: &ViewBook,
+) -> Result<(ViewBook, ViewBook), String> {
+    let disk = load(store)?;
+    Ok((merge(book, baseline, &disk)?, disk))
+}
+
 /// [`persist`], also naming the views the window changed that another process changed too
 /// since the window read the file: the merge kept the other process's fields in those, and the
 /// window says so instead of changing a view under the user's eyes without a word.

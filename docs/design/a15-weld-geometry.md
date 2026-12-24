@@ -81,8 +81,8 @@ move of either conflicts.
 
 - **Create.** Weld tool: click the main part, then the secondary part; the weld is made at once.
   With the line set to By points, two more clicks give its ends, with the same snaps and typed
-  distances as other tools. The tool starts with both sides, so a new weld is never hidden behind
-  its part. A refusal keeps the main part and is told in the status bar.
+  distances as other tools. The tool starts with All contacts (`--all-around true`): the weld runs
+  along every line where the parts meet. Switched off, the Side field chooses the lines. A refusal keeps the main part and is told in the status bar.
 - **Edit.** A selected weld shows the same form with its values. Apply sends only the changed
   fields as one `update-weld`. Update line derives an automatic line again.
 - **Find.** The properties of a part list its welds.
