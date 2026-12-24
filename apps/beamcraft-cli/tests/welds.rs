@@ -1033,6 +1033,7 @@ fn a_contact_weld_follows_its_parts_and_survives_their_separation() {
     joint.move_part(&joint.rib, "0,0,0", "0,0,200");
     joint.assert_solid(0, 0.0, 0.0);
     assert_eq!(text(&joint.read(), "secondary"), joint.rib);
+    assert_eq!(text(&joint.read(), "length_mm"), "0");
     // Such a weld can be renamed; an edit of its size has no line to work on.
     joint.update(&["--name", "Loose"]);
     assert_eq!(joint.refused(&["--size", "8"]), "UNSUPPORTED_GEOMETRY");

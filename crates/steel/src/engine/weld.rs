@@ -568,7 +568,9 @@ fn built(spec: &WeldSpec, runs: &[WeldRun], lift_mm: f64) -> Result<WeldSolid, C
 
 /// The world length of all runs together.
 pub fn runs_length(runs: &[WeldRun]) -> f64 {
-    runs.iter().map(|run| path_length(&run.points_mm)).sum()
+    // An empty `sum` of floats is minus zero, which would be shown as "-0".
+    runs.iter()
+        .fold(0.0, |total, run| total + path_length(&run.points_mm))
 }
 
 /// The signature of the inputs a weld solid's volume was computed from.
