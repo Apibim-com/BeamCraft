@@ -10,6 +10,7 @@
 use beamcraft_layer_engine::{authored::*, *};
 use steel::layer as steel_layer;
 use steel::layer::*;
+use steel::model::command::WeldRun;
 use steel::model::command::{BendSpec, CutRecord, HoleRecord};
 use steel::model::definition::SectionProperties;
 
@@ -2881,9 +2882,20 @@ fn weld(main: &str, secondary: &str) -> Weld {
         connects: [main.into(), secondary.into()],
         weld_type: "fillet".into(),
         size_mm: 6.0,
+        width_mm: None,
         location: "workshop".into(),
         side: "both".into(),
         geometry: None,
+    }
+}
+/// A line given by points along the X axis, standing upright.
+fn manual(points_mm: Vec<[f64; 3]>) -> WeldPath {
+    let legs = vec![[[0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]; points_mm.len() - 1];
+    WeldPath {
+        source: "manual".into(),
+        runs: vec![WeldRun { points_mm, legs }],
+        all_around: false,
+        contour: "none".into(),
     }
 }
 fn create_weld(id: &str, w: Weld) -> Change {
@@ -3061,8 +3073,17 @@ fn wrong_weld_inputs_targets_and_loaded_records_are_refused() {
             ErrorCode::InvalidId,
         ),
         (
-            with(&|w| w.weld_type = "butt".into()),
+            with(&|w| w.weld_type = "plug".into()),
             ErrorCode::UnsupportedProperty,
+        ),
+        // A butt weld needs a width and a fillet weld has none.
+        (
+            with(&|w| w.weld_type = "butt".into()),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            with(&|w| w.width_mm = Some(4.0)),
+            ErrorCode::InvalidArgument,
         ),
         (
             with(&|w| w.side = "left".into()),
@@ -3150,9 +3171,9 @@ fn a_path_weld_authors_its_geometry_and_carries_a_derived_solid() {
     let (mut a, o) = populated();
     let mut w = weld(PLATE, MEMBER);
     w.geometry = Some(WeldPath {
-        points_mm: vec![[0.0; 3], [100.0, 0.0, 0.0]],
         all_around: true,
         contour: "concave".into(),
+        ..manual(vec![[0.0; 3], [100.0, 0.0, 0.0]])
     });
     // The derived solid is authored in the same batch as the weld, as every create does.
     let mut body = mesh();
@@ -3187,11 +3208,7 @@ fn a_path_weld_authors_its_geometry_and_carries_a_derived_solid() {
         f(&mut w);
         vec![create_weld(WELD, w)]
     };
-    let path_of = |points: Vec<[f64; 3]>| WeldPath {
-        points_mm: points,
-        all_around: false,
-        contour: "none".into(),
-    };
+    let path_of = manual;
     let cases: Vec<(Vec<Change>, ErrorCode)> = vec![
         (
             with(&|w| w.geometry = Some(path_of(vec![[0.0; 3]]))),
@@ -3217,6 +3234,22 @@ fn a_path_weld_authors_its_geometry_and_carries_a_derived_solid() {
             }),
             ErrorCode::InvalidArgument,
         ),
+        (
+            with(&|w| {
+                let mut g = path_of(vec![[0.0; 3], [100.0, 0.0, 0.0]]);
+                g.runs.clear();
+                w.geometry = Some(g);
+            }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            with(&|w| {
+                let mut g = path_of(vec![[0.0; 3], [100.0, 0.0, 0.0]]);
+                g.runs[0].legs.clear();
+                w.geometry = Some(g);
+            }),
+            ErrorCode::InvalidArgument,
+        ),
         (with(&|_w| ()), ErrorCode::UnsupportedProperty), // a mesh under this plain weld, added below
     ];
     // The last case pairs the plain weld with a mesh change (no path, so no body).
@@ -3232,6 +3265,99 @@ fn a_path_weld_authors_its_geometry_and_carries_a_derived_solid() {
         };
         assert_eq!(refused_code(&mut a, &o, changes), Some(*code), "case {i}");
     }
+}
+
+#[test]
+fn a_weld_edit_replaces_the_line_and_drops_a_solid_that_is_not_written_again() {
+    let (mut a, o) = populated();
+    let mut body = mesh();
+    body.id = WELD.into();
+    let lined = Weld {
+        geometry: Some(manual(vec![[0.0; 3], [100.0, 0.0, 0.0]])),
+        ..weld(PLATE, MEMBER)
+    };
+    let (_, o) = installed(
+        &mut a,
+        &o,
+        vec![create_weld(WELD, lined), Change::Mesh(body.clone())],
+    );
+    // Two runs of a butt weld, with a new solid in the same batch.
+    let run = |y: f64| WeldRun {
+        points_mm: vec![[0.0, y, 0.0], [50.0, y, 0.0]],
+        legs: vec![[[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]],
+    };
+    let mut butt = Weld {
+        weld_type: "butt".into(),
+        width_mm: Some(4.0),
+        geometry: Some(WeldPath {
+            source: "contact".into(),
+            runs: vec![run(0.0), run(9.0)],
+            all_around: false,
+            contour: "none".into(),
+        }),
+        ..weld(PLATE, MEMBER)
+    };
+    let solid = format!("{}/Geometry", path(WELD));
+    let (p, o) = installed(
+        &mut a,
+        &o,
+        vec![
+            steel_layer::replace_weld(WELD.into(), butt.clone()),
+            Change::Mesh(body.clone()),
+        ],
+    );
+    // Beside the shared body asset only the weld is written.
+    assert!(
+        p.writes
+            .iter()
+            .all(|f| f.identity == WELD || f.group == Group::Derived)
+    );
+    let prims = snapshot(&a, &o.context);
+    assert_eq!(
+        value(&prims, WELD, "steel:weld:pathCounts"),
+        Some(&Value::Array(vec![Value::Int(2), Value::Int(2)]))
+    );
+    assert_eq!(
+        value(&prims, WELD, "steel:weld:widthMm"),
+        Some(&Value::Number(4.0))
+    );
+    assert!(prims.iter().any(|p| p.path == solid));
+    // Counts that do not divide the points are a damaged record.
+    let input = tampered(
+        &a,
+        &o.context,
+        "authored.usda",
+        "int[] steel:weld:pathCounts = [2, 2]",
+        "int[] steel:weld:pathCounts = [2, 3]",
+    );
+    assert_eq!(
+        validate_layers(input, schema_identity().unwrap(), &control())
+            .err()
+            .map(|e| e.code),
+        Some(ErrorCode::InvalidArgument)
+    );
+    // The parts came apart: the link stays, the line and the solid go.
+    if let Some(geometry) = &mut butt.geometry {
+        geometry.runs.clear();
+    }
+    let (_, o) = installed(
+        &mut a,
+        &o,
+        vec![steel_layer::replace_weld(WELD.into(), butt.clone())],
+    );
+    let prims = snapshot(&a, &o.context);
+    assert_eq!(value(&prims, WELD, "steel:weld:pathMm"), None);
+    assert_eq!(
+        value(&prims, WELD, "steel:weld:pathSource"),
+        Some(&Value::Text("contact".into()))
+    );
+    assert!(!prims.iter().any(|p| p.path == solid));
+    // A solid under a weld that has no line now is refused.
+    let changes = vec![
+        steel_layer::replace_weld(WELD.into(), butt),
+        Change::Mesh(body),
+    ];
+    assert!(refused_code(&mut a, &o, changes).is_some());
 }
 
 const BOLT: &str = "0199e7a0-0000-7000-8000-000000000301";

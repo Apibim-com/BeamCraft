@@ -249,7 +249,11 @@ fn inputs_of(revision: &Revision) -> Run<steel::engine::check::RecordedInputs> {
             main: weld.main,
             secondary: weld.secondary,
             size_mm: weld.spec.size_mm,
-            path_mm: weld.solid.map(|solid| solid.geometry.path_mm.clone()),
+            fillet: weld.spec.weld_type == steel::model::command::WeldType::Fillet,
+            runs_mm: weld
+                .line
+                .map(|line| line.runs.into_iter().map(|run| run.points_mm).collect())
+                .unwrap_or_default(),
         });
     }
     Ok(inputs)

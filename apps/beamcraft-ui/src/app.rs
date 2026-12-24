@@ -8030,7 +8030,7 @@ pub(crate) mod tests {
             Some(Err(message)) => message.clone(),
             other => panic!("a zero size must be refused, got {other:?}"),
         };
-        assert!(refused.contains("size must be greater than 0"), "{refused}");
+        assert!(refused.contains("must be greater than 0"), "{refused}");
         assert_eq!(
             run(&store, &["welds"])
                 .get("welds")

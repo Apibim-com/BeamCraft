@@ -8,10 +8,11 @@
 //! hooks.
 
 use super::read::{
-    bolt_group_against, bolt_group_connects, bolt_group_values, fastener_definition,
-    weld_path_points, weld_size, weld_tokens,
+    bolt_group_against, bolt_group_connects, bolt_group_values, fastener_definition, weld_path,
+    weld_size, weld_tokens,
 };
 use super::write::author_bolt_group;
+use crate::model::command::WeldRun;
 use beamcraft_layer_engine::authored::seam::author::{
     attr, attribute, path, points, relationship_targets,
 };
@@ -33,29 +34,156 @@ pub struct Weld {
     /// Full UUIDv7 of the main part, then of the part welded to it. Distinct, each a plate, beam
     /// or column; the order is significant.
     pub connects: [String; 2],
-    /// `fillet`, the only supported type.
+    /// `fillet` or `butt`.
     pub weld_type: String,
-    /// Nominal size in millimetres, in `(0, 1000]`.
+    /// The leg of a fillet weld or the depth of a butt weld in millimetres, in `(0, 1000]`.
     pub size_mm: f64,
+    /// The width of the face of a butt weld, in `(0, 1000]`; `None` for a fillet weld.
+    pub width_mm: Option<f64>,
     /// `workshop` or `site`.
     pub location: String,
     /// `arrow`, `other` or `both`.
     pub side: String,
-    /// Optional geometry (A15): the path the weld runs along and its symbol data. `None` authors
-    /// an A06 weld without a body; `Some` also derives a solid under the connection.
+    /// Optional geometry (A15): the line the weld runs along and its symbol data. `None` authors
+    /// a weld without a body.
     pub geometry: Option<WeldPath>,
 }
 
-/// The authored geometry of one weld (A15). The path is an ordered world polyline in
-/// millimetres; the symbol tokens are the exact stored values.
+/// The authored geometry of one weld (A15). The tokens are the exact stored values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeldPath {
-    /// Ordered world points of the path, 2 to 1024, each within the coordinate cap.
-    pub points_mm: Vec<[f64; 3]>,
-    /// All-around symbol. Symbol data only.
+    /// `contact` or `manual`.
+    pub source: String,
+    /// The placed runs: 2 to 1024 world points together, each within the coordinate cap. Empty
+    /// only on a `contact` line whose parts do not meet now; such a weld has no solid.
+    pub runs: Vec<WeldRun>,
+    /// All-around symbol.
     pub all_around: bool,
     /// `none`, `flush`, `concave` or `convex`.
     pub contour: String,
+}
+
+impl WeldPath {
+    /// Splits the stored points and directions into runs; `None` when the counts do not divide
+    /// them exactly.
+    pub fn runs_of(
+        points_mm: &[[f64; 3]],
+        counts: &[usize],
+        legs: &[[f64; 3]],
+    ) -> Option<Vec<WeldRun>> {
+        let (mut points_mm, mut legs) = (points_mm, legs);
+        let mut runs = Vec::with_capacity(counts.len());
+        for &count in counts {
+            let (points, more_points) = points_mm.split_at_checked(count)?;
+            let (pairs, more_legs) =
+                legs.split_at_checked(count.checked_sub(1)?.checked_mul(2)?)?;
+            runs.push(WeldRun {
+                points_mm: points.to_vec(),
+                legs: pairs.as_chunks::<2>().0.to_vec(),
+            });
+            (points_mm, legs) = (more_points, more_legs);
+        }
+        (points_mm.is_empty() && legs.is_empty()).then_some(runs)
+    }
+}
+
+impl Weld {
+    /// Every rule of the properties and the line that needs no other element.
+    fn check(&self) -> Result<(), Diagnostic> {
+        weld_tokens(&self.weld_type, &self.location, &self.side)?;
+        weld_size(self.size_mm)?;
+        if (self.weld_type == "butt") != self.width_mm.is_some() {
+            return Err(invalid());
+        }
+        if let Some(width) = self.width_mm {
+            weld_size(width)?;
+        }
+        self.geometry.as_ref().map_or(Ok(()), weld_path)
+    }
+
+    /// Whether the optional attribute `name` is authored for this record.
+    fn authors(&self, name: &str) -> bool {
+        match name {
+            "steel:weld:widthMm" => self.width_mm.is_some(),
+            "steel:weld:pathSource" | "steel:weld:allAround" | "steel:weld:contour" => {
+                self.geometry.is_some()
+            }
+            "steel:weld:pathMm" | "steel:weld:pathCounts" | "steel:weld:legsMm" => {
+                self.geometry.as_ref().is_some_and(|g| !g.runs.is_empty())
+            }
+            _ => true,
+        }
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        [self.size_mm].into_iter().chain(self.width_mm).chain(
+            self.geometry
+                .iter()
+                .flat_map(|g| &g.runs)
+                .flat_map(|run| run.points_mm.iter().chain(run.legs.iter().flatten()))
+                .flatten()
+                .copied(),
+        )
+    }
+
+    fn authored(&self) -> Vec<(&'static str, &'static str)> {
+        WELD.iter()
+            .copied()
+            .filter(|(name, _)| self.authors(name))
+            .collect()
+    }
+
+    /// Writes every property of the weld and removes the optional ones it does not have, so an
+    /// edit never leaves a stale value behind. The `connects` record is the caller's.
+    fn author_properties(&self, data: &mut sdf::Data, p: &str) -> Result<(), Diagnostic> {
+        let runs = self.geometry.as_ref().map_or(&[][..], |g| &g.runs);
+        for &(name, ty) in WELD {
+            if name == "bim:connects" {
+                continue;
+            }
+            let value = match (name, &self.geometry) {
+                ("steel:connection:type", _) => Some(sdf::Value::token("weld")),
+                ("steel:weld:type", _) => Some(sdf::Value::token(self.weld_type.as_str())),
+                ("steel:weld:location", _) => Some(sdf::Value::token(self.location.as_str())),
+                ("steel:weld:side", _) => Some(sdf::Value::token(self.side.as_str())),
+                ("steel:weld:sizeMm", _) => Some(sdf::Value::Double(self.size_mm)),
+                ("steel:weld:widthMm", _) => self.width_mm.map(sdf::Value::Double),
+                ("steel:weld:pathSource", Some(g)) => Some(sdf::Value::token(g.source.as_str())),
+                ("steel:weld:allAround", Some(g)) => Some(sdf::Value::token(if g.all_around {
+                    "true"
+                } else {
+                    "false"
+                })),
+                ("steel:weld:contour", Some(g)) => Some(sdf::Value::token(g.contour.as_str())),
+                ("steel:weld:pathMm", Some(_)) if !runs.is_empty() => {
+                    let all: Vec<_> = runs.iter().flat_map(|r| &r.points_mm).copied().collect();
+                    Some(points(&all))
+                }
+                ("steel:weld:pathCounts", Some(_)) if !runs.is_empty() => {
+                    let counts = runs
+                        .iter()
+                        .map(|r| i32::try_from(r.points_mm.len()).map_err(|_| limit()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Some(sdf::Value::IntVec(counts))
+                }
+                ("steel:weld:legsMm", Some(_)) if !runs.is_empty() => {
+                    let all: Vec<_> = runs
+                        .iter()
+                        .flat_map(|r| &r.legs)
+                        .flatten()
+                        .copied()
+                        .collect();
+                    Some(points(&all))
+                }
+                _ => None,
+            };
+            match value {
+                Some(value) => attr(data, p, name, ty, value)?,
+                None => attribute(data, p, name, ty, Opinion::Remove, true)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The authored inputs of a bolt group (A05). The group is `count` bolts in a straight world line
@@ -155,12 +283,21 @@ impl BoltGroup {
     }
 }
 
+/// The authored attributes of a weld, replaced as a whole; the width and the line are authored
+/// only when they apply.
 pub(super) const WELD: &[(&str, &str)] = &[
     ("steel:connection:type", "token"),
     ("steel:weld:type", "token"),
     ("steel:weld:sizeMm", "double"),
+    ("steel:weld:widthMm", "double"),
     ("steel:weld:location", "token"),
     ("steel:weld:side", "token"),
+    ("steel:weld:pathSource", "token"),
+    ("steel:weld:pathMm", "double3[]"),
+    ("steel:weld:pathCounts", "int[]"),
+    ("steel:weld:legsMm", "double3[]"),
+    ("steel:weld:allAround", "token"),
+    ("steel:weld:contour", "token"),
     ("bim:connects", "rel"),
 ];
 pub(super) const BOLT: &[(&str, &str)] = &[
@@ -267,83 +404,20 @@ impl ShapeHook for Weld {
     }
 
     fn author(&self, cx: &mut AuthorCx<'_>) -> Result<(), Diagnostic> {
-        let (p, w) = (cx.path, self);
-        attr(
-            cx.data,
-            p,
-            "steel:connection:type",
-            "token",
-            sdf::Value::Token("weld".into()),
-        )?;
-        for (name, value) in [
-            ("steel:weld:type", &w.weld_type),
-            ("steel:weld:location", &w.location),
-            ("steel:weld:side", &w.side),
-        ] {
-            attr(cx.data, p, name, "token", sdf::Value::token(value.as_str()))?;
-        }
-        attr(
-            cx.data,
-            p,
-            "steel:weld:sizeMm",
-            "double",
-            sdf::Value::Double(w.size_mm),
-        )?;
-        if let Some(geometry) = &w.geometry {
-            attr(
-                cx.data,
-                p,
-                "steel:weld:pathMm",
-                "double3[]",
-                points(&geometry.points_mm),
-            )?;
-            attr(
-                cx.data,
-                p,
-                "steel:weld:allAround",
-                "token",
-                sdf::Value::token(if geometry.all_around { "true" } else { "false" }),
-            )?;
-            attr(
-                cx.data,
-                p,
-                "steel:weld:contour",
-                "token",
-                sdf::Value::token(geometry.contour.as_str()),
-            )?;
-        }
-        let targets = connect_targets(&w.connects, cx)?;
-        relationship_targets(cx.data, p, "bim:connects", Some(targets))
+        self.author_properties(cx.data, cx.path)?;
+        let targets = connect_targets(&self.connects, cx)?;
+        relationship_targets(cx.data, cx.path, "bim:connects", Some(targets))
     }
 
     fn attributes(&self) -> Vec<(&'static str, &'static str)> {
-        let mut out = WELD.to_vec();
-        if self.geometry.is_some() {
-            out.extend([
-                ("steel:weld:pathMm", "double3[]"),
-                ("steel:weld:allAround", "token"),
-                ("steel:weld:contour", "token"),
-            ]);
-        }
-        out
+        self.authored()
     }
 
     fn validate(&self, cx: &mut ValidateCx<'_>) -> Result<(), Diagnostic> {
-        let w = self;
         identity_connection(cx.element)?;
-        weld_tokens(&w.weld_type, &w.location, &w.side)?;
-        weld_size(w.size_mm)?;
-        if let Some(geometry) = &w.geometry {
-            weld_path_points(&geometry.points_mm)?;
-            if !matches!(
-                geometry.contour.as_str(),
-                "none" | "flush" | "concave" | "convex"
-            ) {
-                return Err(invalid());
-            }
-        }
+        self.check()?;
         connects_two(
-            &w.connects,
+            &self.connects,
             cx.element,
             "a weld connects two distinct other parts",
             cx.reads,
@@ -351,7 +425,69 @@ impl ShapeHook for Weld {
     }
 
     fn check_finite(&self) -> Result<(), Diagnostic> {
-        finite([self.size_mm])
+        finite(self.numbers())
+    }
+}
+
+/// The replacement of the properties and the line of a weld as a whole (A15). The engine has
+/// already placed the line; this writes it and removes the old solid, which the batch writes
+/// again when the weld still has a line. The `connects` record stays as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaceWeld {
+    /// Full target UUIDv7.
+    pub id: String,
+    /// The complete new record; its parts are those the weld already connects.
+    pub weld: Weld,
+}
+
+impl ChangeHook for ReplaceWeld {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn same_as(&self, other: &dyn ChangeHook) -> bool {
+        other.as_any().downcast_ref::<Self>() == Some(self)
+    }
+
+    fn target(&self) -> &str {
+        &self.id
+    }
+
+    fn group_key(&self) -> &'static str {
+        "steel:weld"
+    }
+
+    fn targets_kind(&self, kind: &str) -> bool {
+        kind == "connection"
+    }
+
+    fn groups(&self) -> (&'static [Group], &'static [Group]) {
+        (
+            &[Group::Lifecycle, Group::ShapeInputs, Group::Relationship],
+            &[Group::ShapeInputs, Group::Derived],
+        )
+    }
+
+    fn validate(&self, _cx: &mut ChangeValidateCx<'_>) -> Result<(), Diagnostic> {
+        self.weld.check()
+    }
+
+    fn check_finite(&self) -> Result<(), Diagnostic> {
+        self.weld.check_finite()
+    }
+
+    fn author(&self, cx: &mut ChangeAuthorCx<'_>) -> Result<(), Diagnostic> {
+        self.weld.author_properties(cx.data, cx.path)
+    }
+
+    fn attributes(&self) -> Vec<(&'static str, &'static str)> {
+        let mut out = self.weld.authored();
+        out.retain(|(name, _)| *name != "bim:connects");
+        out
+    }
+
+    fn invalidates_derived(&self) -> bool {
+        true
     }
 }
 

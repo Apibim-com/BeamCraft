@@ -75,6 +75,7 @@ pub(super) fn commit(request: NewWeld) -> Result<(Reply, Vec<u8>), Refusal> {
         weld: WeldSpec {
             weld_type: WeldType::Fillet,
             size_mm: request.size_mm,
+            width_mm: None,
             location: request.location,
             side: request.side,
         },

@@ -638,7 +638,7 @@ readable without registering a schema.
 | Beam, column | `bim:axisPointsMm` (start, end), `steel:member:rollRad`, `bim:profile` → definition, `bim:material` → definition |
 | Plate cut (plate, beam, column) | `steel:cut:pointMm`, `steel:cut:normal`; the side the normal points to is removed |
 | Assembly | no body; parts point to it |
-| Weld | `steel:weld:type`, `:sizeMm`, `:location`, `:side`; `bim:connects` → [main part, secondary part] |
+| Weld | `steel:weld:type`, `:sizeMm`, `:widthMm`, `:location`, `:side`, the line (`:pathSource`, `:pathMm`, `:pathCounts`, `:legsMm`) and symbol (`:allAround`, `:contour`); `bim:connects` → [main part, secondary part] |
 | Bolt group | `steel:bolt:diameterMm`, `:count`, `:pitchMm`, `:originMm`, `:directionMm`; `bim:connects` → [main, secondary] |
 | Level | `bim:elevationMm` |
 | Reference | wrapper placement and source pin; the foreign model is composed below it, read-only |

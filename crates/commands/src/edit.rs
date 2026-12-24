@@ -364,6 +364,19 @@ fn update_element_pinned(
         if let Some(level) = command.patch.level {
             footprint = footprint.union(levels.assign(command.target_id, level)?.footprint)?;
         }
+        // An edit that gives the plate a body again also gives its welds their line (A15).
+        if let UpdatedPart::Evaluated(record) = &element {
+            let (weld_changes, weld_footprint) = crate::weld::follow_edited_parts(
+                &base_request,
+                &control,
+                &[record],
+                command.target_id,
+                [&authored.placement, &next.placement],
+                patch_effect.mirror,
+            )?;
+            changes.extend(weld_changes);
+            footprint = footprint.union(weld_footprint)?;
+        }
         let schema = schema_identity()?;
         let (mut author, opened) =
             crate::scope::open_author(store, base_request, false, schema, &control)?;
@@ -575,6 +588,25 @@ fn update_element_pinned(
         bolt_changes = changes;
         footprint = footprint.union(bolt_footprint)?;
     }
+    // The welds over the edited parts follow them in the same transaction (A15).
+    let mut weld_changes = Vec::new();
+    if patch_effect.placement
+        || patch_effect.orientation
+        || patch_effect.mirror
+        || patch_effect.shape
+    {
+        let edited: Vec<&PartRecord> = std::iter::once(&next).chain(&shared_records).collect();
+        let (changes, weld_footprint) = crate::weld::follow_edited_parts(
+            &base_request,
+            &control,
+            &edited,
+            command.target_id,
+            [&head_element.placement(), &next.placement()],
+            patch_effect.mirror,
+        )?;
+        weld_changes = changes;
+        footprint = footprint.union(weld_footprint)?;
+    }
     let schema = schema_identity()?;
     let (mut author, opened) =
         crate::scope::open_author(store, base_request, false, schema, &control)?;
@@ -631,6 +663,7 @@ fn update_element_pinned(
         changes.push(part_mesh_change(record)?);
     }
     changes.extend(bolt_changes);
+    changes.extend(weld_changes);
     let (committed, changed_layers) = prepare_and_publish(
         &mut author,
         &opened,

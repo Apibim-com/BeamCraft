@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! A06 headless commands: `create-weld` and `welds`. They call the engine API through
+//! Headless weld commands (A06, A15): `create-weld`, `update-weld` and `welds`. They call the engine API through
 //! `beamcraft_commands::weld` and print one JSON object with the same error shape and exit codes as
 //! the plate commands.
 
 use crate::command_context::{self, CONTEXT_OPTIONS};
 use crate::plate_cmd::{footprint_json, id_error, revision_json};
-use beamcraft_commands::weld::{WeldChange, WeldView, create_weld, welds};
+use beamcraft_commands::weld::{WeldChange, WeldView, create_weld, update_weld, welds};
 use beamcraft_host::{
     ids::IdSource,
     revision::{NoFault, RevisionStore},
@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use steel::engine::weld::AssemblyWork;
 use steel::model::command::{
-    CreateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLocation, WeldSide, WeldSpec,
-    WeldSymbol, WeldType,
+    CreateWeld, UpdateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLine, WeldLineEdit,
+    WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
 };
 
 type Run<T> = Result<T, Refusal>;
@@ -60,6 +60,74 @@ fn path(text: &str) -> Run<Vec<[f64; 3]>> {
     Ok(points)
 }
 
+/// Parses the line of a weld: `contact` or world points.
+fn line(text: &str) -> Run<WeldLine> {
+    match text {
+        "contact" => Ok(WeldLine::Contact),
+        points => path(points).map(WeldLine::Manual),
+    }
+}
+
+fn weld_type(text: &str) -> Run<WeldType> {
+    WeldType::parse(text).ok_or(Refusal {
+        rule_id: None,
+        code: ErrorCode::UnsupportedGeometry,
+        message: "--type is fillet or butt",
+    })
+}
+
+fn size(text: &str) -> Run<f64> {
+    text.parse()
+        .map_err(|_| invalid("--size is a number of millimetres"))
+}
+
+fn width(text: &str) -> Run<f64> {
+    text.parse()
+        .map_err(|_| invalid("--width is a number of millimetres"))
+}
+
+fn location(text: &str) -> Run<WeldLocation> {
+    WeldLocation::parse(text).ok_or_else(|| invalid("--location is workshop or site"))
+}
+
+fn side(text: &str) -> Run<WeldSide> {
+    WeldSide::parse(text).ok_or_else(|| invalid("--side is arrow, other or both"))
+}
+
+fn all_around(text: &str) -> Run<bool> {
+    match text {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(invalid("--all-around is true or false")),
+    }
+}
+
+fn contour(text: &str) -> Run<WeldContour> {
+    WeldContour::parse(text).ok_or_else(|| invalid("--contour is none, flush, concave or convex"))
+}
+
+/// The patch `update-weld` states: an option that is not given keeps its value.
+fn patch(options: &BTreeMap<&str, &str>) -> Run<UpdateWeld> {
+    let given = |key: &str| options.get(key).copied();
+    let target = given("--target").ok_or_else(|| invalid("--target is required"))?;
+    Ok(UpdateWeld {
+        target_id: ElementId::parse(target).map_err(id_error)?,
+        name: given("--name").map(str::to_owned),
+        weld_type: given("--type").map(weld_type).transpose()?,
+        size_mm: given("--size").map(size).transpose()?,
+        width_mm: given("--width").map(width).transpose()?,
+        location: given("--location").map(location).transpose()?,
+        side: given("--side").map(side).transpose()?,
+        all_around: given("--all-around").map(all_around).transpose()?,
+        contour: given("--contour").map(contour).transpose()?,
+        line: match given("--path") {
+            None => None,
+            Some("none") => Some(WeldLineEdit::Remove),
+            Some(text) => Some(WeldLineEdit::Set(line(text)?)),
+        },
+    })
+}
+
 fn run(args: &[OsString]) -> Run<Json> {
     let args: Vec<&str> = args
         .iter()
@@ -81,9 +149,23 @@ fn run(args: &[OsString]) -> Run<Json> {
             "--secondary",
             "--type",
             "--size",
+            "--width",
             "--location",
             "--side",
             "--assemble",
+            "--path",
+            "--all-around",
+            "--contour",
+        ],
+        "update-weld" => &[
+            "--store",
+            "--target",
+            "--name",
+            "--type",
+            "--size",
+            "--width",
+            "--location",
+            "--side",
             "--path",
             "--all-around",
             "--contour",
@@ -158,24 +240,32 @@ fn run(args: &[OsString]) -> Run<Json> {
     }
     let given = |key: &str| options.get(key).copied();
     let required = |key: &str, missing: &'static str| given(key).ok_or_else(|| invalid(missing));
-    // Every weld property is authored explicitly: no option has a default except the type, of
-    // which `fillet` is the only supported value.
+    let mut source = IdSource::system();
+    let mut fresh = || {
+        source.next_id().map_err(|_| Refusal {
+            rule_id: None,
+            code: ErrorCode::BackendUnavailable,
+            message: "no identity could be generated",
+        })
+    };
+    if *command == "update-weld" {
+        let command = patch(&options)?;
+        let context = command_context::parse(&options, &mut fresh)?;
+        let change = update_weld(&store, &context, &command, &mut NoFault)?;
+        return Ok(change_json(
+            command.target_id,
+            context.op_id,
+            &change,
+            ["weld_updated", "weld_updated_replayed"],
+        ));
+    }
+    // Every weld property is authored explicitly: no option has a default except the type.
     let weld = WeldSpec {
-        weld_type: match given("--type") {
-            Some(t) => WeldType::parse(t).ok_or(Refusal {
-                rule_id: None,
-                code: ErrorCode::UnsupportedGeometry,
-                message: "--type supports fillet only",
-            })?,
-            None => WeldType::Fillet,
-        },
-        size_mm: required("--size", "--size is required")?
-            .parse::<f64>()
-            .map_err(|_| invalid("--size is a number of millimetres"))?,
-        location: WeldLocation::parse(required("--location", "--location is required")?)
-            .ok_or_else(|| invalid("--location is workshop or site"))?,
-        side: WeldSide::parse(required("--side", "--side is required")?)
-            .ok_or_else(|| invalid("--side is arrow, other or both"))?,
+        weld_type: given("--type").map_or(Ok(WeldType::Fillet), weld_type)?,
+        size_mm: size(required("--size", "--size is required")?)?,
+        width_mm: given("--width").map(width).transpose()?,
+        location: location(required("--location", "--location is required")?)?,
+        side: side(required("--side", "--side is required")?)?,
     };
     // The assembly behaviour of the amendment: `auto` (the default) lets a workshop weld join
     // its parts into one assembly; `off` never touches assemblies.
@@ -184,23 +274,14 @@ fn run(args: &[OsString]) -> Run<Json> {
         Some("off") => WeldAssemble::Off,
         Some(_) => return Err(invalid("--assemble is auto or off")),
     };
-    // The optional A15 geometry: a path switches the solid and its symbol data on; the symbol
+    // The optional A15 geometry: a line switches the solid and its symbol data on; the symbol
     // options alone have no supported meaning.
     let geometry = match given("--path") {
         Some(text) => Some(WeldGeometry {
-            path_mm: path(text)?,
+            line: line(text)?,
             symbol: WeldSymbol {
-                all_around: match given("--all-around") {
-                    None => false,
-                    Some("false") => false,
-                    Some("true") => true,
-                    Some(_) => return Err(invalid("--all-around is true or false")),
-                },
-                contour: match given("--contour") {
-                    None => WeldContour::None,
-                    Some(token) => WeldContour::parse(token)
-                        .ok_or_else(|| invalid("--contour is none, flush, concave or convex"))?,
-                },
+                all_around: given("--all-around").map_or(Ok(false), all_around)?,
+                contour: given("--contour").map_or(Ok(WeldContour::None), contour)?,
             },
         }),
         None => {
@@ -218,14 +299,6 @@ fn run(args: &[OsString]) -> Run<Json> {
         element("--secondary", "--secondary is required")?,
     );
     let name = required("--name", "--name is required")?.to_owned();
-    let mut source = IdSource::system();
-    let mut fresh = || {
-        source.next_id().map_err(|_| Refusal {
-            rule_id: None,
-            code: ErrorCode::BackendUnavailable,
-            message: "no identity could be generated",
-        })
-    };
     let context = command_context::parse(&options, &mut fresh)?;
     let new_id = match given("--new-id") {
         Some(text) => ElementId::parse(text).map_err(id_error)?,
@@ -245,7 +318,12 @@ fn run(args: &[OsString]) -> Run<Json> {
         assemble,
     };
     let change = create_weld(&store, &context, &command, &mut NoFault)?;
-    Ok(change_json(new_id, context.op_id, &change))
+    Ok(change_json(
+        new_id,
+        context.op_id,
+        &change,
+        ["weld_created", "weld_created_replayed"],
+    ))
 }
 
 fn views_json(views: &[WeldView]) -> Json {
@@ -260,30 +338,34 @@ fn weld_entry(v: &WeldView) -> Json {
         ("secondary", Json::text(v.secondary.to_string())),
         ("type", Json::text(v.spec.weld_type.as_token())),
         ("size_mm", Json::text(v.spec.size_mm.to_string())),
+        (
+            "width_mm",
+            v.spec
+                .width_mm
+                .map_or(Json::Null, |width| Json::text(width.to_string())),
+        ),
         ("location", Json::text(v.spec.location.as_token())),
         ("side", Json::text(v.spec.side.as_token())),
     ];
-    match &v.solid {
-        None => fields.push(("path_mm", Json::Null)),
-        Some(solid) => {
-            fields.push((
-                "path_mm",
-                Json::Array(
-                    solid
-                        .geometry
-                        .path_mm
-                        .iter()
-                        .map(|p| Json::Array(p.iter().map(|c| Json::text(c.to_string())).collect()))
-                        .collect(),
-                ),
-            ));
-            fields.push(("all_around", Json::Bool(solid.geometry.symbol.all_around)));
-            fields.push((
-                "contour",
-                Json::text(solid.geometry.symbol.contour.as_token()),
-            ));
-            fields.push(("length_mm", Json::text(solid.length_mm.to_string())));
-            fields.push(("volume_mm3", Json::text(solid.volume_mm3.to_string())));
+    match &v.line {
+        None => fields.push(("path_source", Json::Null)),
+        Some(line) => {
+            let symbol = &line.geometry.symbol;
+            let point =
+                |p: &[f64; 3]| Json::Array(p.iter().map(|c| Json::text(c.to_string())).collect());
+            let runs = line
+                .runs
+                .iter()
+                .map(|run| Json::Array(run.points_mm.iter().map(point).collect()))
+                .collect();
+            fields.extend([
+                ("path_source", Json::text(line.geometry.line.as_token())),
+                ("runs_mm", Json::Array(runs)),
+                ("all_around", Json::Bool(symbol.all_around)),
+                ("contour", Json::text(symbol.contour.as_token())),
+                ("length_mm", Json::text(line.length_mm.to_string())),
+                ("volume_mm3", Json::text(line.volume_mm3.to_string())),
+            ]);
         }
     }
     Json::Object(
@@ -294,12 +376,13 @@ fn weld_entry(v: &WeldView) -> Json {
     )
 }
 
-fn change_json(subject: ElementId, op_id: OpId, change: &WeldChange) -> Json {
-    let outcome = if change.replayed {
-        "weld_created_replayed"
-    } else {
-        "weld_created"
-    };
+fn change_json(
+    subject: ElementId,
+    op_id: OpId,
+    change: &WeldChange,
+    [committed, replayed]: [&'static str; 2],
+) -> Json {
+    let outcome = if change.replayed { replayed } else { committed };
     // The assembly work the amendment performed: the created assembly with its name, or the
     // existing assembly the secondary part joined.
     let assembly = match &change.assembly {

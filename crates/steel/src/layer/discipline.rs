@@ -93,6 +93,13 @@ impl Discipline for Steel {
             | "steel:weld:sizeMm"
             | "steel:weld:location"
             | "steel:weld:side"
+            | "steel:weld:widthMm"
+            | "steel:weld:pathSource"
+            | "steel:weld:pathMm"
+            | "steel:weld:pathCounts"
+            | "steel:weld:legsMm"
+            | "steel:weld:allAround"
+            | "steel:weld:contour"
             | "steel:bolt:diameterMm"
             | "steel:bolt:count"
             | "steel:bolt:pitchMm"
@@ -248,6 +255,13 @@ impl Discipline for Steel {
             ("steel:weld:sizeMm", "double"),
             ("steel:weld:location", "token"),
             ("steel:weld:side", "token"),
+            ("steel:weld:widthMm", "double"),
+            ("steel:weld:pathSource", "token"),
+            ("steel:weld:pathMm", "double3[]"),
+            ("steel:weld:pathCounts", "int[]"),
+            ("steel:weld:legsMm", "double3[]"),
+            ("steel:weld:allAround", "token"),
+            ("steel:weld:contour", "token"),
             ("steel:bolt:diameterMm", "double"),
             ("steel:bolt:count", "int"),
             ("steel:bolt:pitchMm", "double"),
