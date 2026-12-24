@@ -31,9 +31,11 @@ beamcraft welds --store ROOT
 ## Rules
 
 **Finding the line.** The kernel intersects the surfaces of the two bodies with a tolerance that
-absorbs only the rounding of stored meshes (0.01 mm). If it finds nothing, it tries once more with
-the contact tolerance of the model checks (0.5 mm), so parts modelled with a small gap or overlap
-still meet. Which sector around a line is open is decided by the exact point classification.
+absorbs only the rounding of stored meshes (0.01 mm). Parallel flat faces that look at each other
+across a fit-up gap of up to 3 mm meet as well, so a stiffener cut with clearance is welded to the
+flanges it stands between. The line then lies on the surface that runs on past the joint, and the
+weld covers the gap. If neither gives a line, the search tries once more with the contact tolerance
+of the model checks (0.5 mm), for parts modelled with a small overlap. Which sector around a line is open is decided by the exact point classification.
 
 **Fillet or butt.** A fillet weld needs a corner: an open sector of 20 to 160 degrees. Parts that
 meet flush have none, and the refusal says to use a butt weld. A butt weld takes any line.
@@ -53,7 +55,8 @@ data only.
 - butt: a rectangle, `width · size · length`, centred on the joint and going in from its face. It
   overlaps the metal of the parts, which are not cut.
 
-Segments meet as plain butt joins, so the length is exactly the length of the runs. A weld has no
+Segments meet as plain butt joins, so the length is exactly the length of the runs. The corners are
+rounded to float32, as the mesh stores them, so neighbouring segments share one point. A weld has no
 material, so its mass is unknown. The view raises the face of a butt weld by 0.05 mm: it lies in
 the surface of the parts, and two faces at one depth tear the picture.
 

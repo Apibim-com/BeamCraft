@@ -31,6 +31,9 @@ const FILLET_ANGLES: std::ops::RangeInclusive<f64> =
 const MIN_EDGE_MM: f64 = 0.1;
 /// Two lines whose ends are this close make one run, in millimetres.
 const JOIN_MM: f64 = 0.05;
+/// The widest fit-up gap a weld bridges, in millimetres: a stiffener cut with clearance is still
+/// welded to the flanges it stands between.
+const FIT_UP_GAP_MM: f64 = 3.0;
 /// How closely a line must face a side: the cosine between the two directions.
 const FACING: f64 = 0.5;
 
@@ -154,6 +157,7 @@ pub fn joint_line(
         &main.mesh,
         &secondary.mesh,
         CONTACT_TOLERANCE_MM,
+        FIT_UP_GAP_MM,
         CONTACT_LIMITS,
     );
     match &geometry.line {
@@ -600,6 +604,95 @@ mod tests {
             &on(WeldLine::Contact, false),
         ));
         assert!((length(&sides) - (200.0 + 4.0 * 47.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_stiffener_is_welded_to_the_web_and_both_flanges() {
+        // A channel open to +X; the stiffener fills it, clear of the inner corners.
+        let channel = prism(
+            &[
+                [0.0, -100.0],
+                [100.0, -100.0],
+                [100.0, -90.0],
+                [10.0, -90.0],
+                [10.0, 90.0],
+                [100.0, 90.0],
+                [100.0, 100.0],
+                [0.0, 100.0],
+            ],
+            -500.0,
+            500.0,
+        );
+        // Tight between the flanges, or cut with the clearance it needs to be fitted.
+        for gap in [0.0, 2.0] {
+            let half = 90.0 - gap;
+            let stiffener = prism(
+                &[
+                    [30.0, -half],
+                    [90.0, -half],
+                    [90.0, half],
+                    [30.0, half],
+                    [10.0, 70.0],
+                    [10.0, -70.0],
+                ],
+                0.0,
+                10.0,
+            );
+            for weld_type in [WeldType::Fillet, WeldType::Butt] {
+                let around = |on_all| {
+                    let spec = spec(weld_type, WeldSide::Both);
+                    let geometry = on(WeldLine::Contact, on_all);
+                    let found = runs(line(&channel, &stiffener, &spec, &geometry));
+                    solid(&spec, &found).unwrap();
+                    length(&found)
+                };
+                // The web and both flanges on both faces of the plate; all around adds the six
+                // short lines across the thickness at their ends.
+                let faces = 2.0 * (140.0 + 60.0 + 60.0);
+                assert!((around(false) - faces).abs() < 1e-6, "{gap} {weld_type:?}");
+                assert!(
+                    (around(true) - faces - 60.0).abs() < 1e-6,
+                    "{gap} {weld_type:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn neighbouring_segments_share_their_corners_after_storage() {
+        // A turned rib far from the origin: each segment computes the common corner on its own.
+        let (sine, cosine) = 0.37_f64.sin_cos();
+        let placed = |mesh: &TriMesh| {
+            let vertices: Vec<Vector> = mesh
+                .vertices()
+                .iter()
+                .map(|&[x, y, z]| {
+                    [
+                        x * cosine - y * sine + 3991.25,
+                        x * sine + y * cosine - 120.55,
+                        z + 1595.3,
+                    ]
+                })
+                .collect();
+            TriMesh::from_buffers(&vertices, mesh.triangles()).unwrap()
+        };
+        let spec = spec(WeldType::Fillet, WeldSide::Both);
+        let around = on(WeldLine::Contact, true);
+        let found = runs(line(&placed(&base()), &placed(&rib()), &spec, &around));
+        let weld = solid(&spec, &found).unwrap();
+        let count = |points: Vec<Vector>| {
+            points
+                .iter()
+                .map(|point| point.map(f64::to_bits))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        };
+        let exact = weld.mesh().vertices().to_vec();
+        let stored = exact
+            .iter()
+            .map(|p| p.map(|v| f64::from(v as f32)))
+            .collect();
+        assert_eq!(count(exact), count(stored));
     }
 
     #[test]

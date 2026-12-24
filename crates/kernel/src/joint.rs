@@ -9,9 +9,11 @@
 //! along the two surfaces, so a caller knows where material can be laid without a guess about
 //! which part stands on which.
 //!
-//! Lines are found twice at most: first with a tolerance that only absorbs coordinate rounding,
-//! then, when nothing was found, with the caller's contact tolerance, so parts modelled with a
-//! small gap or a small overlap still meet. Whether a sector holds a body is decided by the exact
+//! Surfaces that touch are found with a tolerance that only absorbs coordinate rounding. Two flat
+//! faces that look at each other across a fit-up gap meet as well: one body is moved up to the
+//! other to find the lines, and each line is then put back on the surface that runs on past the
+//! joint. When neither gives a line, the caller's contact tolerance is tried, so parts modelled
+//! with a small overlap or not quite parallel still meet. Whether a sector holds a body is decided by the exact
 //! point classification of the kernel.
 
 use crate::contact::{
@@ -30,6 +32,10 @@ const MAX_SEGMENTS: usize = 8192;
 const ROUNDING_MM: f64 = 0.01;
 /// Two surface directions closer than this angle are one direction (about one degree).
 const SAME_DIRECTION_RAD: f64 = 0.0175;
+/// How far from opposite the normals of two faces across a gap may be (the sine of the angle).
+const PARALLEL: f64 = 1e-4;
+/// Most different gaps one pair of bodies may have.
+const MAX_GAPS: usize = 64;
 
 /// One straight line where two bodies meet, with one open sector beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,21 +119,145 @@ fn triangles(mesh: &TriMesh) -> Result<Vec<Tri>, ContactError> {
 }
 
 /// The lines where two closed bodies in one frame meet, each with an open sector that has one
-/// body on each side. Empty when the bodies do not meet within `tolerance_mm`.
+/// body on each side. Flat faces up to `gap_mm` apart that look at each other meet across the gap.
+/// Empty when the bodies do not meet that way nor within `tolerance_mm`.
 ///
 /// The result is ordered by the lines' first appearance and is the same for the same meshes.
 pub fn joint_edges(
     a: &TriMesh,
     b: &TriMesh,
     tolerance_mm: f64,
+    gap_mm: f64,
     limits: Limits,
 ) -> Result<Vec<JointEdge>, ContactError> {
     let (a, b) = (triangles(a)?, triangles(b)?);
-    let edges = edges_within(&a, &b, ROUNDING_MM, limits)?;
+    let mut edges = edges_within(&a, &b, ROUNDING_MM, limits)?;
+    for gap in gaps(&a, &b, gap_mm, limits)? {
+        edges.extend(edges_across(&a, &b, &gap, limits)?);
+    }
     if edges.is_empty() && tolerance_mm.is_finite() && tolerance_mm > ROUNDING_MM {
         return edges_within(&a, &b, tolerance_mm, limits);
     }
     Ok(edges)
+}
+
+/// Two parallel faces looking at each other: the plane of the first body's face and how far in
+/// front of it the second body's face is.
+struct Gap {
+    normal: [f64; 3],
+    plane: f64,
+    width_mm: f64,
+}
+
+/// The different gaps up to `gap_mm` between flat faces of the two bodies.
+fn gaps(a: &[Tri], b: &[Tri], gap_mm: f64, limits: Limits) -> Result<Vec<Gap>, ContactError> {
+    let mut found: Vec<Gap> = Vec::new();
+    if !gap_mm.is_finite() || gap_mm <= ROUNDING_MM {
+        return Ok(found);
+    }
+    let normal = |[p, q, r]: Tri| segment_unit(segment_cross(segment_sub(q, p), segment_sub(r, p)));
+    for (first, second) in near_pairs(a, b, gap_mm, limits)? {
+        let (Some(n), Some(other)) = (normal(first), normal(second)) else {
+            continue;
+        };
+        let skew = segment_cross(n, other);
+        if segment_dot(n, other) >= 0.0 || segment_dot(skew, skew) > PARALLEL * PARALLEL {
+            continue;
+        }
+        let ([on_first, ..], [on_second, ..]) = (first, second);
+        let plane = segment_dot(on_first, n);
+        let width_mm = segment_dot(on_second, n) - plane;
+        if width_mm <= ROUNDING_MM || width_mm > gap_mm {
+            continue;
+        }
+        let known = found.iter().any(|gap| {
+            segment_dot(gap.normal, n) > 1.0 - PARALLEL
+                && (gap.plane - plane).abs() <= ROUNDING_MM
+                && (gap.width_mm - width_mm).abs() <= ROUNDING_MM
+        });
+        if !known {
+            if found.len() == MAX_GAPS {
+                return Err(ContactError::Index(IndexError::PairCap));
+            }
+            found.push(Gap {
+                normal: n,
+                plane,
+                width_mm,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The lines where the two bodies meet across one gap.
+fn edges_across(
+    a: &[Tri],
+    b: &[Tri],
+    gap: &Gap,
+    limits: Limits,
+) -> Result<Vec<JointEdge>, ContactError> {
+    let moved: Vec<Tri> = b
+        .iter()
+        .map(|tri| tri.map(|point| combine(point, 1.0, gap.normal, -gap.width_mm)))
+        .collect();
+    let mut edges = edges_within(a, &moved, ROUNDING_MM, limits)?;
+    // The move may also have brought other surfaces together: only this face counts.
+    edges.retain(|edge| {
+        let on_face = |point: [f64; 3]| {
+            (segment_dot(point, gap.normal) - gap.plane).abs() <= 2.0 * ROUNDING_MM
+        };
+        edge.points.iter().all(|point| on_face(*point))
+            && segment_dot(edge.inward, gap.normal).abs() <= SAME_DIRECTION_RAD
+    });
+    for edge in &mut edges {
+        // The surface that runs on past the joint carries the line; flush faces share it.
+        let [first, second] = edge.legs;
+        // The leg that turns less from the face of the joint is that surface.
+        let turn = |leg| segment_dot(leg, edge.inward);
+        let lead = turn(second) - turn(first);
+        let back = if lead > SAME_DIRECTION_RAD {
+            0.0
+        } else if lead < -SAME_DIRECTION_RAD {
+            gap.width_mm
+        } else {
+            gap.width_mm / 2.0
+        };
+        edge.points = edge
+            .points
+            .map(|point| combine(point, 1.0, gap.normal, back));
+    }
+    Ok(edges)
+}
+
+/// The triangle pairs of the two bodies whose boxes come within `reach_mm`.
+fn near_pairs(
+    a: &[Tri],
+    b: &[Tri],
+    reach_mm: f64,
+    limits: Limits,
+) -> Result<Vec<(Tri, Tri)>, ContactError> {
+    let boxed = |tri: &Tri| -> Result<Aabb, ContactError> {
+        Aabb::from_points(tri.iter().copied()).ok_or(ContactError::Range)
+    };
+    let boxes = a.iter().map(boxed).collect::<Result<Vec<_>, _>>()?;
+    let index =
+        BoxIndex::build(&boxes, limits.max_index_nodes, || false).map_err(ContactError::Index)?;
+    let mut remaining = usize::try_from(limits.max_candidate_pairs).unwrap_or(usize::MAX);
+    let mut pairs = Vec::new();
+    for tb in b {
+        let query = boxed(tb)?.inflated(reach_mm).ok_or(ContactError::Range)?;
+        let candidates = index
+            .overlapping(&query, remaining)
+            .map_err(ContactError::Index)?;
+        remaining = remaining
+            .checked_sub(candidates.len())
+            .ok_or(ContactError::Index(IndexError::PairCap))?;
+        for candidate in candidates {
+            let ta = a.get(candidate as usize).ok_or(ContactError::Range)?;
+            pairs.push((*ta, *tb));
+        }
+    }
+    Ok(pairs)
 }
 
 fn edges_within(
@@ -205,30 +335,13 @@ fn lines(
     reach: f64,
     limits: Limits,
 ) -> Result<Vec<Line>, ContactError> {
-    let boxed = |tri: &Tri| -> Result<Aabb, ContactError> {
-        Aabb::from_points(tri.iter().copied()).ok_or(ContactError::Range)
-    };
-    let boxes = a.iter().map(boxed).collect::<Result<Vec<_>, _>>()?;
-    let index =
-        BoxIndex::build(&boxes, limits.max_index_nodes, || false).map_err(ContactError::Index)?;
-    let mut remaining = usize::try_from(limits.max_candidate_pairs).unwrap_or(usize::MAX);
     let mut segments = Vec::new();
-    for tb in b {
-        let query = boxed(tb)?.inflated(eps_mm).ok_or(ContactError::Range)?;
-        let candidates = index
-            .overlapping(&query, remaining)
-            .map_err(ContactError::Index)?;
-        remaining = remaining
-            .checked_sub(candidates.len())
-            .ok_or(ContactError::Index(IndexError::PairCap))?;
-        for candidate in candidates {
-            let ta = a.get(candidate as usize).ok_or(ContactError::Range)?;
-            if let Some(segment) = transverse_segment(*ta, *tb, eps_mm) {
-                if segments.len() == MAX_SEGMENTS {
-                    return Err(ContactError::Index(IndexError::PairCap));
-                }
-                segments.push(segment);
+    for (ta, tb) in near_pairs(a, b, eps_mm, limits)? {
+        if let Some(segment) = transverse_segment(ta, tb, eps_mm) {
+            if segments.len() == MAX_SEGMENTS {
+                return Err(ContactError::Index(IndexError::PairCap));
             }
+            segments.push(segment);
         }
     }
     // The longest segments give the most exact directions, so they found the lines.
@@ -442,7 +555,7 @@ mod tests {
     }
 
     fn edges(a: &TriMesh, b: &TriMesh) -> Vec<JointEdge> {
-        joint_edges(a, b, 0.5, Limits::DEFAULT).unwrap()
+        joint_edges(a, b, 0.5, 3.0, Limits::DEFAULT).unwrap()
     }
 
     fn close(a: [f64; 3], b: [f64; 3], within: f64) -> bool {
@@ -511,6 +624,25 @@ mod tests {
             let total: f64 = found.iter().map(JointEdge::length_mm).sum();
             assert!((total - 420.0).abs() < 1e-3, "lift {lift}: {total}");
         }
+    }
+
+    #[test]
+    fn a_fit_up_gap_is_bridged_from_the_surface_that_runs_on() {
+        for gap in [1.0, 2.0, 3.0] {
+            let rib = block([-5.0, -100.0, gap], [5.0, 100.0, 80.0], same);
+            // Whichever body comes first, the line lies on the base, never in the air.
+            for found in [edges(&base(), &rib), edges(&rib, &base())] {
+                assert_eq!(found.len(), 4, "{gap}: {found:?}");
+                for edge in &found {
+                    assert!((edge.angle_rad - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+                    assert!(edge.points.iter().all(|point| point[2].abs() < 1e-9));
+                }
+                let total: f64 = found.iter().map(JointEdge::length_mm).sum();
+                assert!((total - 420.0).abs() < 1e-6);
+            }
+        }
+        let rib = block([-5.0, -100.0, 3.1], [5.0, 100.0, 80.0], same);
+        assert!(edges(&base(), &rib).is_empty());
     }
 
     #[test]

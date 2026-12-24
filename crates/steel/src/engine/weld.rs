@@ -499,6 +499,27 @@ fn section(spec: &WeldSpec, lift_mm: f64) -> Vec<[f64; 2]> {
     }
 }
 
+/// The corners of one segment as the mesh keeps them, in float32; `None` when two of them become
+/// one point there.
+///
+/// Neighbouring segments compute their common corner separately and differ in the last bits. The
+/// rounding here makes it one point, which the check of the whole mesh would otherwise report as
+/// a loss of vertices.
+fn stored_vertices(vertices: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
+    let stored: Vec<[f64; 3]> = vertices
+        .iter()
+        .map(|vertex| vertex.map(|v| f64::from(v as f32) + 0.0))
+        .collect();
+    let distinct = |points: &[[f64; 3]]| {
+        points
+            .iter()
+            .map(|point| point.map(|v| (v + 0.0).to_bits()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    (distinct(&stored) == distinct(vertices)).then_some(stored)
+}
+
 fn built(spec: &WeldSpec, runs: &[WeldRun], lift_mm: f64) -> Result<WeldSolid, CommandError> {
     let unsupported = || {
         CommandError::new(
@@ -547,7 +568,13 @@ fn built(spec: &WeldSpec, runs: &[WeldRun], lift_mm: f64) -> Result<WeldSolid, C
                 .map_err(|_| unsupported())?;
             volume += extrusion.volume_mm3();
             let offset = u32::try_from(vertices.len()).map_err(|_| unsupported())?;
-            vertices.extend(placed.vertices().iter().copied());
+            vertices.extend(stored_vertices(placed.vertices()).ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::UnsupportedGeometry,
+                    "path_mm",
+                    "a segment of the weld line is too short this far from the model origin",
+                )
+            })?);
             triangles.extend(
                 placed
                     .triangles()
