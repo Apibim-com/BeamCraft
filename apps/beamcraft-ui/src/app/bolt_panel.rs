@@ -2303,6 +2303,8 @@ impl App {
                     self.bolt.centres_for.clear();
                     self.bolt.centres.clear();
                 }
+                // The model moved while the listing ran: read it again, there is nothing to tell.
+                Some(Err(error)) if error.code == "BASE_REVISION_MISMATCH" => self.bolt_load(),
                 Some(Err(error)) => self.bolt.note = Some(Err(error.to_string())),
                 None => {}
             }

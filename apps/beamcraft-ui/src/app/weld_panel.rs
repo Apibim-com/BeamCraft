@@ -330,6 +330,8 @@ pub(crate) struct Panel {
     pub(crate) list: Vec<WeldRow>,
     list_base: Option<RevisionStamp>,
     list_job: Option<Receiver<Result<Listing, ToolError>>>,
+    /// The model changed while the listing ran: it is read once more.
+    list_again: bool,
     /// The outline of the picked parts, cached by the parts and the snapshot token.
     highlight: (String, Vec<[[f64; 3]; 2]>),
     job: Option<(Job, Receiver<Result<ChangedElement, ToolError>>)>,
@@ -590,9 +592,14 @@ impl App {
 
     /// Starts the listing of the welds when none is running.
     pub(crate) fn weld_load(&mut self) {
-        if self.source.read_only() || self.weld.list_job.is_some() {
+        if self.source.read_only() {
             return;
         }
+        if self.weld.list_job.is_some() {
+            self.weld.list_again = true;
+            return;
+        }
+        self.weld.list_again = false;
         let store = self.source.store.clone();
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
@@ -648,7 +655,13 @@ impl App {
                     self.editor.select_kind(id, "weld", name);
                 }
             }
+            // The model moved while the listing ran, as it does under every edit: not an
+            // outcome to tell, only a listing to read again.
+            Err(error) if error.code == "BASE_REVISION_MISMATCH" => self.weld.list_again = true,
             Err(error) => self.weld.note = Some(Err(error.to_string())),
+        }
+        if self.weld.list_again {
+            self.weld_load();
         }
     }
 
@@ -842,6 +855,29 @@ mod tests {
     use super::*;
 
     const ID: &str = "019a7bf0-0000-7000-8000-0000009100f1";
+
+    #[test]
+    fn a_listing_overtaken_by_an_edit_is_read_again_and_tells_nothing() {
+        let Some(mut app) = super::super::tests::headless() else {
+            return;
+        };
+        let overtaken = || ToolError::local("BASE_REVISION_MISMATCH", "the model changed");
+        let (tx, rx) = channel();
+        tx.send(Err(overtaken())).unwrap();
+        app.weld.list_job = Some(rx);
+        app.weld.note = Some(Ok("Created weld.".into()));
+        app.poll_weld();
+        assert_eq!(app.weld.note, Some(Ok("Created weld.".into())));
+        assert!(app.weld.list_job.is_some(), "the welds are read again");
+
+        let (tx, rx) = channel();
+        tx.send(Err(overtaken())).unwrap();
+        app.bolt.groups_job = Some(rx);
+        app.bolt.note = Some(Ok("Created bolts.".into()));
+        app.poll_bolt();
+        assert_eq!(app.bolt.note, Some(Ok("Created bolts.".into())));
+        assert!(app.bolt.groups_job.is_some(), "the groups are read again");
+    }
 
     fn patch(edit: impl FnOnce(&mut Form)) -> Result<Option<WeldPatch>, String> {
         let stored = Form::default();
