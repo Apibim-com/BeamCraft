@@ -891,6 +891,43 @@ fn a_contact_weld_finds_its_line_on_the_asked_side() {
 }
 
 #[test]
+fn a_second_weld_on_the_same_line_is_refused_with_nothing_written() {
+    let joint = Joint::welded(&[]);
+    joint.update(&["--side", "arrow"]);
+    let second = |main: &str, secondary: &str, extra: &[&str]| {
+        let mut args = Fixture::weld_args(SECOND, main, secondary);
+        args.extend_from_slice(&["--path", "contact"]);
+        for pair in extra.chunks(2) {
+            // An option of the fixture takes the new value.
+            match args.iter().position(|arg| *arg == pair[0]) {
+                Some(at) => args[at + 1] = pair[1],
+                None => args.extend_from_slice(pair),
+            }
+        }
+        joint.f.run("create-weld", &args)
+    };
+    let refused = |(code, body): (i32, Json)| {
+        assert_ne!(code, 0);
+        assert_eq!(text(&body, "code"), "DEPENDENCY_CONFLICT");
+    };
+    let head = joint.f.head();
+    // Another size, a line that only starts there, or the parts the other way round.
+    refused(second(
+        &joint.base,
+        &joint.rib,
+        &["--side", "arrow", "--size", "8"],
+    ));
+    refused(second(&joint.base, &joint.rib, &["--all-around", "true"]));
+    refused(second(&joint.rib, &joint.base, &["--all-around", "true"]));
+    assert_eq!(joint.f.head(), head);
+    // The other side of the rib is another line, and neither weld can then take both.
+    let (code, body) = second(&joint.base, &joint.rib, &["--side", "other"]);
+    assert_eq!(code, 0, "{body:?}");
+    assert_eq!(joint.refused(&["--side", "both"]), "DEPENDENCY_CONFLICT");
+    joint.update(&["--size", "8"]);
+}
+
+#[test]
 fn a_joint_without_a_line_for_the_weld_is_refused_with_nothing_written() {
     let joint = Joint::new();
     // The rib stands away from the base.

@@ -52,7 +52,7 @@ use steel::engine::part::PartRecord;
 use steel::engine::quantity::QuantityRecord;
 use steel::engine::transaction::PriorOp;
 use steel::engine::weld::{AssemblyWork, PartKind, Parts, WeldPlan};
-use steel::engine::weld_joint::{JointLine, PartBody, joint_line};
+use steel::engine::weld_joint::{JointLine, PartBody, joint_line, welds_overlap};
 use steel::layer as steel_layer;
 use steel::layer::{Weld, WeldPath};
 use steel::model::command::{
@@ -631,6 +631,43 @@ pub(crate) fn attach_weld_scene(decoded: &mut Decoded, views: &[WeldView]) -> Re
     Ok(())
 }
 
+/// Refuses a line that lies on a weld of the same type between the same two parts.
+///
+/// `edited` is the weld an edit replaces. A weld it already lies on does not hold the edit back,
+/// so a model that has such a pair can still be put right.
+fn refuse_overlap(
+    welds: &[WeldView],
+    parts: [ElementId; 2],
+    weld_type: WeldType,
+    runs: &[WeldRun],
+    edited: Option<&WeldView>,
+) -> Result<(), Refusal> {
+    let [main, secondary] = parts;
+    let runs_of = |weld: &WeldView| weld.line.as_ref().map_or(Vec::new(), |l| l.runs.clone());
+    let overlaps = welds
+        .iter()
+        .filter(|w| edited.is_none_or(|edited| edited.id != w.id))
+        .filter(|w| w.spec.weld_type == weld_type)
+        .filter(|w| [w.main, w.secondary] == parts || [w.main, w.secondary] == [secondary, main])
+        .any(|w| {
+            let there = runs_of(w);
+            let already = edited.is_some_and(|edited| {
+                edited.spec.weld_type == weld_type
+                    && welds_overlap(weld_type, &runs_of(edited), &there)
+            });
+            !already && welds_overlap(weld_type, runs, &there)
+        });
+    if overlaps {
+        return Err(CommandError::new(
+            ErrorCode::DependencyConflict,
+            "path_mm",
+            "these parts are already welded along this line; select that weld to change it",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Creates one weld between two existing parts and publishes the next revision, or replays the
 /// operation.
 ///
@@ -729,6 +766,13 @@ pub fn create_weld(
         }
         None => Vec::new(),
     };
+    refuse_overlap(
+        &model.welds,
+        [command.main_id, command.secondary_id],
+        command.weld.weld_type,
+        &runs,
+        None,
+    )?;
     let schema = schema_identity()?;
     let (mut author, opened) =
         crate::scope::open_author(store, base_request, false, schema, &control)?;
@@ -916,6 +960,13 @@ pub fn update_weld(
         )
         .into());
     }
+    refuse_overlap(
+        &model.welds,
+        [weld.main, weld.secondary],
+        spec.weld_type,
+        &runs,
+        Some(weld),
+    )?;
     let mut footprint = Footprint::for_weld_edit(weld.id, properties, renamed)?;
     let mut changes = Vec::new();
     if properties {

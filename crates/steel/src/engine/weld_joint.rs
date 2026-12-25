@@ -34,6 +34,11 @@ const JOIN_MM: f64 = 0.05;
 /// The widest fit-up gap a weld bridges, in millimetres: a stiffener cut with clearance is still
 /// welded to the flanges it stands between.
 const FIT_UP_GAP_MM: f64 = 3.0;
+/// Two welds share a line when they run together for more than this, in millimetres; less is a
+/// corner where one ends and the other starts.
+const SHARED_MM: f64 = 1.0;
+/// The cosine above which two segments are parallel.
+const PARALLEL: f64 = 0.99;
 /// How closely a line must face a side: the cosine between the two directions.
 const FACING: f64 = 0.5;
 
@@ -382,6 +387,57 @@ fn upright(tangent: Vector, weld_type: WeldType) -> Option<[Vector; 2]> {
     })
 }
 
+/// Whether two welds of one type lie on each other: somewhere they run along the same line, within
+/// the contact tolerance, and open the same way. Welds on the two sides of a plate, or one after
+/// the other on one line, do not.
+pub fn welds_overlap(weld_type: WeldType, first: &[WeldRun], second: &[WeldRun]) -> bool {
+    let segments = |runs: &[WeldRun]| -> Vec<(Vector, Vector, Vector)> {
+        runs.iter()
+            .flat_map(|run| run.points_mm.windows(2).zip(&run.legs))
+            .filter_map(|(pair, &[one, two])| {
+                let &[from, to] = pair else { return None };
+                // The way the section lies: between the legs of a fillet, down the depth of a
+                // butt weld.
+                let section = match weld_type {
+                    WeldType::Fillet => unit(along(one, two, 1.0))?,
+                    WeldType::Butt => two,
+                };
+                Some((from, to, section))
+            })
+            .collect()
+    };
+    let second = segments(second);
+    segments(first)
+        .into_iter()
+        .any(|a| second.iter().any(|b| segments_overlap(a, *b)))
+}
+
+fn segments_overlap(
+    (from, to, section): (Vector, Vector, Vector),
+    (other_from, other_to, other_section): (Vector, Vector, Vector),
+) -> bool {
+    let (Some(axis), Some(other_axis)) = (tangent(from, to), tangent(other_from, other_to)) else {
+        return false;
+    };
+    let slope = dot(axis, other_axis);
+    if slope.abs() < PARALLEL || dot(section, other_section) <= FACING {
+        return false;
+    }
+    // Both segments as intervals along the first one.
+    let at = |point| dot(sub(point, from), axis);
+    let (start, end) = (at(other_from), at(other_to));
+    let low = start.min(end).max(0.0);
+    let high = start.max(end).min(at(to));
+    let near = |t: f64| {
+        let off = sub(
+            along(other_from, other_axis, (t - start) / slope),
+            along(from, axis, t),
+        );
+        dot(off, off) <= CONTACT_TOLERANCE_MM * CONTACT_TOLERANCE_MM
+    };
+    high - low > SHARED_MM && near(low) && near(high)
+}
+
 /// Admits the runs as one weld line: every run on its own, and all points together.
 pub fn validate_weld_runs(runs: &[WeldRun]) -> Result<(), CommandError> {
     let mut points = 0usize;
@@ -527,6 +583,49 @@ mod tests {
         ));
         assert_eq!((around.len(), around[0].points_mm.len()), (1, 5));
         assert!((length(&around) - 420.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn welds_overlap_only_along_one_line_on_one_side() {
+        let fillet = WeldType::Fillet;
+        let weld = |main: &TriMesh, secondary: &TriMesh, side, around| {
+            runs(line(
+                main,
+                secondary,
+                &spec(fillet, side),
+                &on(WeldLine::Contact, around),
+            ))
+        };
+        let (base, rib) = (base(), rib());
+        let arrow = weld(&base, &rib, WeldSide::Arrow, false);
+        let other = weld(&base, &rib, WeldSide::Other, false);
+        let around = weld(&base, &rib, WeldSide::Both, true);
+        assert!(!welds_overlap(fillet, &arrow, &other));
+        for one in [&arrow, &other, &around] {
+            assert!(welds_overlap(fillet, one, &around));
+            assert!(welds_overlap(fillet, &around, one));
+        }
+        // The order of the parts changes nothing.
+        let swapped = weld(&rib, &base, WeldSide::Both, true);
+        assert!(welds_overlap(fillet, &around, &swapped));
+        // One after the other on one line, and then over each other by a little.
+        let piece = |from: f64, to: f64| {
+            runs(line(
+                &base,
+                &rib,
+                &spec(fillet, WeldSide::Arrow),
+                &on(
+                    WeldLine::Manual(vec![[5.0, from, 0.0], [5.0, to, 0.0]]),
+                    false,
+                ),
+            ))
+        };
+        assert!(!welds_overlap(
+            fillet,
+            &piece(-50.0, 0.0),
+            &piece(0.0, 50.0)
+        ));
+        assert!(welds_overlap(fillet, &piece(-50.0, 5.0), &piece(50.0, 0.0)));
     }
 
     #[test]
