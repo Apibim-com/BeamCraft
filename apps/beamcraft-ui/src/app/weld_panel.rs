@@ -742,8 +742,8 @@ impl App {
         let label = |id: &Option<String>| id.as_deref().map(|id| self.part_label(id));
         let (main, secondary) = (label(&self.weld.main), label(&self.weld.secondary));
         kit::section(ui, "weld", "Parts", true, |ui| {
-            kit::prop_info(ui, "Main part", main.as_deref(), "Click a part");
-            kit::prop_info(ui, "Secondary part", secondary.as_deref(), "Click a part");
+            kit::prop_info(ui, "Main part", main.as_deref(), "—");
+            kit::prop_info(ui, "Secondary part", secondary.as_deref(), "—");
         });
         self.weld.form.rows(ui, NEW_LINES, true);
     }

@@ -1588,6 +1588,9 @@ impl App {
                     palette,
                 );
                 self.paint_cut_grip(&painter, response.rect, &view, palette);
+                if self.views.active_pane().map(|p| p.key) == Some(key) {
+                    self.paint_cycle(ui, response.rect, &view, cut.as_ref());
+                }
             }
             // Draw the assembly MAIN badge last (after all selection edges and grips) offset
             // cleanly with a leader line so wireframe lines never cross through the label.
@@ -1679,7 +1682,14 @@ impl App {
             if !placing
                 && self.focus_click_selects()
                 && let Some(pos) = pointer
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                && let Some(back) = ui.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) {
+                        Some(true)
+                    } else {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                            .then_some(false)
+                    }
+                })
                 && let Some(ndc) = ndc_of(
                     [pos.x, pos.y],
                     [response.rect.min.x, response.rect.min.y],
@@ -1687,7 +1697,15 @@ impl App {
                 )
                 && let Some(ray) = ray_through(view, ndc, self.view_origin())
             {
-                self.cycle_pick(pos, ray);
+                self.cycle_pick(pos, ray, back);
+                // The same key moves the keyboard focus into a field of a panel, and typing and
+                // shortcuts would go there.
+                ui.memory_mut(|memory| {
+                    memory.move_focus(egui::FocusDirection::None);
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
             }
         }
         let finished_creation = !grip_hold && self.finish_creation_gesture(response, view);

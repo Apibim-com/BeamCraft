@@ -556,14 +556,24 @@ impl Construction {
     /// The prompt for the next pick, given how many are in.
     pub fn prompt(self, done: usize) -> &'static str {
         match (self, done) {
-            (Self::TwoPoints, 0) => "Pick the first point of the section line",
-            (Self::TwoPoints, _) => "Pick the second point of the section line",
-            (Self::ThreePoints, 0) => "Pick the origin of the view plane",
-            (Self::ThreePoints, 1) => "Pick a point along the view's X axis",
-            (Self::ThreePoints, _) => "Pick a point on the view's upper side",
-            (Self::Surface | Self::SurfaceEdge, 0) => "Pick a planar face of a part",
-            (Self::SurfaceEdge, 1) => "Pick the start of the edge on that face",
-            (Self::SurfaceEdge, _) => "Pick the end of the edge on that face",
+            (Self::TwoPoints, 0) => "Pick the first point of the section line. Esc cancels.",
+            (Self::TwoPoints, _) => {
+                "Pick the second point of the section line. Backspace takes the last pick back."
+            }
+            (Self::ThreePoints, 0) => "Pick the origin of the view plane. Esc cancels.",
+            (Self::ThreePoints, 1) => {
+                "Pick a point along the view's X axis. Backspace takes the last pick back."
+            }
+            (Self::ThreePoints, _) => {
+                "Pick a point on the view's upper side. Backspace takes the last pick back."
+            }
+            (Self::Surface | Self::SurfaceEdge, 0) => "Click a flat face of a part. Esc cancels.",
+            (Self::SurfaceEdge, 1) => {
+                "Pick the start of the edge on that face. Backspace takes the last pick back."
+            }
+            (Self::SurfaceEdge, _) => {
+                "Pick the end of the edge on that face. Backspace takes the last pick back."
+            }
             _ => "",
         }
     }

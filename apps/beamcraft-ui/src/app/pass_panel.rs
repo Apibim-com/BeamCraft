@@ -330,6 +330,15 @@ impl App {
         }
     }
 
+    /// What the directional pass tool waits for next, for the status bar.
+    pub(crate) fn pass_prompt(&self) -> &'static str {
+        if self.pass.part.is_none() {
+            "Click the bent plate to drill: the pass starts where you click."
+        } else {
+            "Set the direction, depth and diameter, then create the pass."
+        }
+    }
+
     /// The inspector panel of the directional pass bench (`Bench::Pass`).
     pub(crate) fn pass_panel(&mut self, ui: &mut egui::Ui) {
         use crate::kit;
@@ -337,16 +346,7 @@ impl App {
         ui.set_max_width(ui.available_width());
         kit::type_box(ui, crate::theme::Icon::Hole, "Directional pass");
         kit::section(ui, "pass", "Part", true, |ui| {
-            kit::prop_info(ui, "Bent plate", self.pass.part.as_deref(), "Click a part");
-            kit::prop_row(ui, "", |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "Click the bent plate to drill; the click also sets where the pass starts.",
-                    )
-                    .size(11.0)
-                    .color(palette.muted),
-                );
-            });
+            kit::prop_info(ui, "Bent plate", self.pass.part.as_deref(), "—");
         });
         kit::section(ui, "pass", "Pass", true, |ui| {
             kit::prop_text(ui, "Point X, mm", &mut self.pass.point[0]);

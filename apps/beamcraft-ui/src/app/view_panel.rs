@@ -779,6 +779,7 @@ impl App {
             };
         }
         self.views.form = form;
+        self.views.note = None;
         self.views.subject = Subject::NewView;
         self.views.picking = (construction.picks() > 0).then(|| Picking {
             construction,
@@ -1439,8 +1440,9 @@ impl App {
             )
         });
         if escape {
+            // The pick is the tool: without it there is no view to describe.
             self.views.picking = None;
-            self.view_note(Ok("The view pick was cancelled.".into()));
+            self.set_bench(Bench::Select);
         }
         if back && let Some(picking) = &mut self.views.picking {
             picking.undo();
@@ -1513,18 +1515,30 @@ impl App {
         if let Some(at) = cursor.and_then(screen) {
             painter.circle_stroke(at, 6.0, egui::Stroke::new(1.5, palette.select));
         }
-        let prompt = format!(
-            "{} · {}   Esc: cancel · Backspace: undo point",
-            picking.construction.label(),
-            picking.construction.prompt(picking.done())
-        );
-        painter.text(
-            rect.left_top() + egui::vec2(12.0, 12.0),
-            egui::Align2::LEFT_TOP,
-            prompt,
-            egui::FontId::proportional(13.0),
-            palette.text,
-        );
+    }
+
+    /// What building a new view waits for next, for the status bar.
+    pub(crate) fn view_prompt(&self) -> Option<&'static str> {
+        if let Some(picking) = &self.views.picking {
+            return Some(picking.construction.prompt(picking.done()));
+        }
+        if self.views.subject != Subject::NewView {
+            return None;
+        }
+        match self.views.form.construction {
+            Construction::WorkPlane => Some("The view lies on the current work plane."),
+            Construction::CurrentCamera => Some("The view keeps the camera as it is now."),
+            Construction::GridAxes if self.grid_scene.query_grids.is_empty() => {
+                Some("The model has no grid to lay a view on.")
+            }
+            Construction::Level if self.tools.definitions.levels.is_empty() => {
+                Some("No levels yet. Create them under Manage > Levels.")
+            }
+            Construction::Part | Construction::Assembly if self.editor.selected().is_none() => {
+                Some("Click the part; the views frame its geometry.")
+            }
+            _ => None,
+        }
     }
 
     /// The browser: icon tabs, a search field and icon toggles on top, and below them the
@@ -2911,7 +2925,6 @@ impl App {
         let mut submit = false;
         let mut reset = false;
         let mut all_appearance = false;
-        let mut restart_pick = false;
         let mut copy_from: Option<Uuid7> = None;
         let busy = self.views.job.is_some();
         let model_bounds = self
@@ -2945,7 +2958,6 @@ impl App {
             .iter()
             .map(|v| (v.id, v.name.clone()))
             .collect();
-        let picking = self.views.picking.clone();
         let mut mixed = std::collections::BTreeSet::new();
         let multi = self.views.selected.len() > 1
             && self
@@ -3140,6 +3152,16 @@ impl App {
                                                 );
                                             });
                                         }
+                                        if !sources.is_empty() {
+                                            ui.menu_button("Copy display from view", |ui| {
+                                                for (id, name) in &sources {
+                                                    if ui.button(name).clicked() {
+                                                        copy_from = Some(*id);
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        }
                                         ui.separator();
                                         ui.horizontal(|ui| {
                                             if ui
@@ -3173,38 +3195,20 @@ impl App {
                             });
                         });
                     if form.id.is_none() {
-                        ui.separator();
-                        ui.label(egui::RichText::new(form.construction.label()).strong());
                         match form.construction {
                             Construction::PlanXy
                             | Construction::ElevationXz
                             | Construction::ElevationYz => {
                                 text(ui, "Plane offset (mm)", &mut form.offset)
                             }
+                            // Built by picks or as it stands: `view_prompt` leads the way.
                             Construction::TwoPoints
                             | Construction::ThreePoints
                             | Construction::Surface
-                            | Construction::SurfaceEdge => {
-                                let done = picking.as_ref().map_or(0, Picking::done);
-                                ui.label(format!(
-                                    "{done} of {} picked in the model",
-                                    form.construction.picks()
-                                ));
-                                if let Some(p) = &picking {
-                                    ui.small(p.construction.prompt(p.done()));
-                                }
-                                restart_pick = ui.button("Restart picking").clicked();
-                            }
-                            Construction::WorkPlane => {
-                                ui.small("The view lies on the current work plane.");
-                            }
-                            Construction::CurrentCamera => {
-                                ui.small("The view keeps the camera as it is now.");
-                            }
+                            | Construction::SurfaceEdge
+                            | Construction::WorkPlane
+                            | Construction::CurrentCamera => {}
                             Construction::GridAxes => {
-                                if grids.is_empty() {
-                                    ui.small("The model has no grid.");
-                                }
                                 form.grid = form.grid.min(grids.len().saturating_sub(1));
                                 egui::ComboBox::from_id_salt("view-grid")
                                     .selected_text(
@@ -3276,11 +3280,6 @@ impl App {
                                     (false, _) => {
                                         form.levels = None;
                                         let known = &self.tools.definitions.levels;
-                                        if known.is_empty() {
-                                            ui.small(
-                                                "No levels yet. Create them under Manage > Levels.",
-                                            );
-                                        }
                                         crate::kit::prop_row(ui, "Level", |ui| {
                                             egui::ComboBox::from_id_salt("view-level")
                                                 .selected_text(form.level.clone())
@@ -3334,18 +3333,8 @@ impl App {
                                             );
                                         }
                                     });
-                                ui.small("Select the part first; the views frame its geometry.");
                             }
                         }
-                        egui::ComboBox::from_id_salt("view-copy-from")
-                            .selected_text("Copy display settings from…")
-                            .show_ui(ui, |ui| {
-                                for (id, name) in &sources {
-                                    if ui.button(name).clicked() {
-                                        copy_from = Some(*id);
-                                    }
-                                }
-                            });
                     }
                     if let Some(name) = preset_name.as_mut() {
                         // The field takes the whole value column and Save sits under it: the
@@ -3860,14 +3849,6 @@ impl App {
         if let Some(target) = edit_filter {
             self.open_filter_editor(target);
         }
-        if restart_pick {
-            let construction = self.views.form.construction;
-            self.views.form.picked = false;
-            self.views.picking = Some(Picking {
-                construction,
-                ..Picking::default()
-            });
-        }
         if reset && let Some(id) = self.views.form.id {
             self.edit_view(id);
         }
@@ -4061,8 +4042,12 @@ impl App {
         }
         if changed {
             self.tool_note = None;
-            if self.views.picking.take().is_some() {
-                self.view_note(Ok("The view pick was cancelled.".into()));
+            // The points were taken in the view left behind; the pick starts again in this one.
+            if let Some(picking) = &mut self.views.picking {
+                *picking = Picking {
+                    construction: picking.construction,
+                    ..Picking::default()
+                };
             }
         }
         self.clear_member_preview();

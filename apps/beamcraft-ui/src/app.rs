@@ -3276,7 +3276,8 @@ impl App {
                 self.unreadable_kind(id)
                     .is_some_and(|(kind, _)| kind == "weld")
             }) {
-                ui.label("Select one weld to see and edit its properties.");
+                let count = ids.len().to_string();
+                crate::kit::prop_info(ui, "Selected welds", Some(&count), "");
             } else {
                 self.multiple_part_properties(ui, &ids);
             }
@@ -4234,6 +4235,18 @@ impl App {
         }
     }
 
+    /// What Move, Copy and Delete wait for next, for the status bar.
+    pub(crate) fn edit_prompt(&self) -> Option<&'static str> {
+        match &self.two_point {
+            Some(two) if two.from.is_some() => Some(
+                "Pick the destination point, or aim, type a length and press Enter. Esc cancels.",
+            ),
+            Some(_) => Some("Pick the origin point. Esc cancels."),
+            None if self.editor.selected().is_none() => Some("Click the element."),
+            None => None,
+        }
+    }
+
     fn edit_panel(&mut self, ui: &mut egui::Ui) {
         let (icon, kind) = match self.bench {
             workbench::Bench::Copy => (crate::theme::Icon::Copy, "Copy"),
@@ -4241,30 +4254,17 @@ impl App {
             _ => (crate::theme::Icon::Move, "Move"),
         };
         crate::kit::type_box(ui, icon, kind);
-        ui.label("Click an element in the view to select it. Esc clears the selection.");
-        match self.editor.selected() {
-            Some(info) => {
-                ui.label(format!("Selected: {} {}", info.kind, info.name));
-            }
-            None => {
-                ui.label("Nothing selected.");
-            }
-        }
+        let chosen = self
+            .editor
+            .selected()
+            .map(|info| format!("{} {}", info.kind, info.name));
+        crate::kit::prop_info(ui, "Element", chosen.as_deref(), "—");
         let selected = self.editor.selected().is_some();
         let action = self.editor.action();
         ui.add_enabled_ui(selected, |ui| match action {
             EditKind::Move => {
-                if let Some(two) = self.two_point.as_ref().filter(|t| t.kind == EditKind::Move) {
-                    ui.label(if let Some(from) = two.from {
-                        format!(
-                            "Origin: {} — pick destination point in 3D view (snap, O, or distance + Enter).",
-                            PointText(from)
-                        )
-                    } else {
-                        "Pick origin point in 3D view (snap & Ctrl+click active, or enter position below)."
-                            .into()
-                    });
-                } else if ui.button("Pick two points in view").clicked() {
+                let pick = egui::Button::new("Pick two points in view");
+                if ui.add_enabled(self.two_point.is_none(), pick).clicked() {
                     self.arm_two_point(EditKind::Move);
                 }
                 match self.editor.axis_point() {
@@ -4276,17 +4276,8 @@ impl App {
                 point_fields(ui, &mut self.editor.move_to);
             }
             EditKind::Copy => {
-                if let Some(two) = self.two_point.as_ref().filter(|t| t.kind == EditKind::Copy) {
-                    ui.label(if let Some(from) = two.from {
-                        format!(
-                            "Origin: {} — pick destination point in 3D view (snap, O, or distance + Enter).",
-                            PointText(from)
-                        )
-                    } else {
-                        "Pick origin point in 3D view (snap & Ctrl+click active, or enter offset below)."
-                            .into()
-                    });
-                } else if ui.button("Pick two points in view").clicked() {
+                let pick = egui::Button::new("Pick two points in view");
+                if ui.add_enabled(self.two_point.is_none(), pick).clicked() {
                     self.arm_two_point(EditKind::Copy);
                 }
                 ui.checkbox(
@@ -4296,9 +4287,7 @@ impl App {
                 ui.label("Offset of the copy in mm:");
                 point_fields(ui, &mut self.editor.copy_offset);
             }
-            _ => {
-                ui.label("Deletes the element (refused while another element links to it).");
-            }
+            _ => {}
         });
         let busy = self.editor.busy() || self.other_command_running();
         if busy {
@@ -8065,6 +8054,18 @@ pub(crate) mod tests {
         assert_eq!(made.len(), 1);
         same(&made[0], &welds(&hand)[0]);
 
+        // The same two parts again make no second weld on the first one.
+        app.weld_click(ray(100.0));
+        app.weld_click(ray(500.0));
+        settle(&mut app);
+        assert!(
+            matches!(&app.weld.note, Some(Err(m)) if m.contains("already welded along this line")),
+            "{:?}",
+            app.weld.note
+        );
+        assert_eq!(welds(&store).len(), 1);
+        app.weld.clear_placement();
+
         // The engine's refusal reaches the status bar and publishes nothing.
         app.weld.form.size = "0".into();
         app.weld_click(ray(100.0));
@@ -8086,9 +8087,18 @@ pub(crate) mod tests {
         app.start_select_with_modifier(ray(508.0), false);
         settle(&mut app);
         assert_eq!(app.editor.selected().unwrap().id, a);
-        app.cycle_pick(egui::Pos2::ZERO, ray(508.0));
+        app.cycle_pick(egui::Pos2::ZERO, ray(508.0), false);
         assert_eq!(app.pick_cycle.take().unwrap().candidates.len(), 1);
         app.selection.set(SelectionClass::Welds, true);
+        // With it on Tab names each thing under the pointer in turn, and Shift+Tab steps back.
+        let mut offered = |back| {
+            app.cycle_pick(egui::Pos2::ZERO, ray(508.0), back);
+            app.cycle_label().unwrap()
+        };
+        assert!(offered(false).starts_with("2/2  Plate"));
+        assert_eq!(offered(false), "1/2  weld Weld, 6 mm");
+        assert!(offered(true).starts_with("2/2  Plate"));
+        app.pick_cycle = None;
         app.selection.set(SelectionClass::Bolts, false);
         app.selection.set(SelectionClass::Assemblies, false);
         app.start_select_with_modifier(ray(508.0), false);
@@ -12702,6 +12712,80 @@ pub(crate) mod tests {
         // A second call changes nothing.
         app.ensure_default_view();
         assert_eq!(app.views.book.len(), 2);
+    }
+
+    #[test]
+    fn a_tool_prompts_in_the_status_bar_and_not_in_the_properties() {
+        use super::workbench::Bench;
+        use crate::views::Construction;
+        let Some(mut app) = headless() else { return };
+        let ctx = egui::Context::default();
+        super::inter(&ctx);
+        crate::theme::install(&ctx);
+        let shown = |app: &mut App| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.inspector(ui),
+            );
+            let texts: Vec<String> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            texts
+        };
+        let check = |app: &mut App, what: &str| {
+            shown(app);
+            let texts = shown(app);
+            assert!(!texts.is_empty(), "{what}: the panel is drawn");
+            for text in &texts {
+                assert!(
+                    !text.contains("Click ")
+                        && !text.contains("picked")
+                        && !text.contains("picking")
+                        && (!text.starts_with("Pick ") || text == "Pick two points in view"),
+                    "{what}: {text}"
+                );
+            }
+            let prompt = app.status_note().expect(what).expect(what).to_owned();
+            assert!(
+                prompt.starts_with("Click ") || prompt.starts_with("Pick "),
+                "{what}: {prompt}"
+            );
+        };
+        for construction in [
+            Construction::TwoPoints,
+            Construction::ThreePoints,
+            Construction::Surface,
+            Construction::SurfaceEdge,
+        ] {
+            app.begin_view(construction);
+            check(&mut app, construction.label());
+        }
+        for (bench, name) in [
+            (Bench::Weld, "weld"),
+            (Bench::Bolt, "bolt"),
+            (Bench::Pass, "pass"),
+            (Bench::Assembly, "assembly"),
+            (Bench::Array, "array"),
+            (Bench::Move, "move"),
+            (Bench::Copy, "copy"),
+            (Bench::Delete, "delete"),
+        ] {
+            app.set_bench(bench);
+            app.edit_note = None;
+            check(&mut app, name);
+        }
     }
 
     #[test]

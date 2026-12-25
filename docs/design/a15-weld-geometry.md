@@ -49,6 +49,13 @@ together, and `allAround` takes the whole outline.
 any other segment stands upright (up is Z, or X on a nearly vertical segment). The side is symbol
 data only.
 
+**One weld on a line.** A weld that would lie on another weld of the same type between the same two
+parts, in either order, is refused with `DEPENDENCY_CONFLICT`, on create and on edit: the metal would
+be counted and drawn twice. Lying on it means more than 1 mm of one line, within the contact
+tolerance, open the same way; so the two sides of a rib, or two pieces one after the other, are
+separate welds. A pair a model already has does not hold back an edit of either weld. A weld without
+a line has no place to compare.
+
 **Solid.** One prism for each segment, extruded by the kernel with its volume certificate:
 
 - fillet: the triangle between two legs of the weld size, `size² / 2 · sin(angle) · length`;
@@ -87,6 +94,9 @@ move of either conflicts.
 - **Edit.** A selected weld shows the same form with its values. Apply sends only the changed
   fields as one `update-weld`. Update line derives an automatic line again.
 - **Find.** The properties of a part list its welds.
+- **Tab.** In a crowded joint Tab steps through everything under the pointer and Shift+Tab steps
+  back. What is offered is outlined and named beside the pointer (`2/5  weld Weld, 6 mm`), and a
+  click selects it. A part the view cuts open is offered by its section.
 - **Select.** Select welds and Select bolts switch each kind off on its own: a click and Tab then
   reach what lies behind. The engine has one kind for both, so the window tells them apart by the
   weld listing.

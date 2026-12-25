@@ -184,6 +184,23 @@ fn a_visible_pick_obeys_depth_and_hidden_kinds() {
         .unwrap()
         .expect("the cut section is picked");
     assert!((hit.point_world_mm[2] - (mid + 0.5)).abs() < 1e-6);
+    // Tab offers what that click takes: the part the slab opens is a candidate, not skipped.
+    let under = |hidden: &_| {
+        views::pick_candidates(
+            &snapshot,
+            Some(&v),
+            ray,
+            down,
+            SelectionFilter::ALL,
+            hidden,
+            None,
+            true,
+        )
+        .unwrap()
+    };
+    let part = views::PickCandidate::Part(hit.element_id);
+    assert_eq!(under(&Default::default()), vec![part]);
+    assert!(under(&[hit.element_id].into()).is_empty());
     assert_eq!(snapshot.token(), token, "views never change the snapshot");
 }
 

@@ -1695,8 +1695,8 @@ pub fn record_marks(
 /// Everything a click can select along the ray, nearest first: each visible part once, and
 /// before a part the record whose face the ray hits first, when it hits a cut face. Hidden
 /// parts, parts outside the view, the display cut and back faces are skipped exactly as
-/// [`pick_visible_except`] skips them, so the first candidate is what a plain click picks
-/// (a section face aside, which belongs to its part).
+/// [`pick_visible_except`] skips them, and a part the view or the cut opens is found by its
+/// section, so the first candidate is what a plain click picks.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_candidates(
     snapshot: &ViewSnapshot,
@@ -1719,24 +1719,55 @@ pub fn pick_candidates(
     query.selection = selection;
     let hits = pick(snapshot, &PickQuery::Ray(query))
         .map_err(|e| CommandError::new(e.f04_code(), "views.pick", "the view pick failed"))?;
-    let mut out: Vec<PickCandidate> = Vec::new();
-    for hit in &hits.hits {
-        let shown = !hidden.contains(&hit.element_id)
+    let shown = |hit: &Hit| {
+        !hidden.contains(&hit.element_id)
             && snapshot
                 .element(&hit.element_id)
-                .is_some_and(|e| view.is_none_or(|v| v.shows_kind(e.kind)));
-        if hit.back_facing
-            || !shown
-            || !kept_by(&planes, hit.point_world_mm)
-            || !view.is_none_or(|v| v.contains(hit.point_world_mm))
-            || out.iter().any(|c| c.part() == hit.element_id)
-        {
+                .is_some_and(|e| view.is_none_or(|v| v.shows_kind(e.kind)))
+    };
+    // Each hit, and whether it is a face: a section belongs to its part, never to a record.
+    let mut found: Vec<(Hit, bool)> = hits
+        .hits
+        .iter()
+        .filter(|hit| {
+            !hit.back_facing
+                && shown(hit)
+                && kept_by(&planes, hit.point_world_mm)
+                && view.is_none_or(|v| v.contains(hit.point_world_mm))
+        })
+        .map(|hit| (hit.clone(), true))
+        .collect();
+    let mut all = planes.clone();
+    all.extend(
+        view.and_then(|v| v.clipping().ok())
+            .and_then(|c| c.effective().ok())
+            .unwrap_or_default(),
+    );
+    if !all.is_empty() && view.is_none_or(|v| v.opacity != 0.0) {
+        // The faces a cut body is entered and left by are both needed; asked for apart, so they
+        // take nothing from the hit budget of the faces above.
+        let mut both = RayPick::new(origin, direction, vec![FeatureKind::Face]);
+        both.max_hits = MAX_HITS;
+        both.selection = selection;
+        both.include_backfaces = true;
+        let both = pick(snapshot, &PickQuery::Ray(both))
+            .map_err(|e| CommandError::new(e.f04_code(), "views.pick", "the view pick failed"))?;
+        let sections = section_hits(&both.hits, origin, direction, &all, &shown);
+        found.extend(sections.into_iter().map(|hit| (hit, false)));
+        found.sort_by(|(a, _), (b, _)| {
+            let t = |hit: &Hit| hit.t_mm.unwrap_or(f64::INFINITY);
+            t(a).total_cmp(&t(b))
+        });
+    }
+    let mut out: Vec<PickCandidate> = Vec::new();
+    for (hit, face) in &found {
+        if out.iter().any(|c| c.part() == hit.element_id) {
             continue;
         }
         let record = hit
             .feature_id
             .as_ref()
-            .filter(|f| with_records && f.body() == BodyKind::Cut)
+            .filter(|f| *face && with_records && f.body() == BodyKind::Cut)
             .and_then(|f| record_of(f.role()));
         if let Some((kind, ordinal)) = record {
             out.push(PickCandidate::Record {
@@ -1830,9 +1861,22 @@ fn section_hit(
     planes: &[ClipPlane],
     shown: &dyn Fn(&Hit) -> bool,
 ) -> Option<Hit> {
+    section_hits(hits, origin, direction, planes, shown)
+        .into_iter()
+        .reduce(|best, hit| if hit.t_mm < best.t_mm { hit } else { best })
+}
+
+/// Every section [`section_hit`] chooses the nearest of, in the order the bodies are entered.
+fn section_hits(
+    hits: &[Hit],
+    origin: [f64; 3],
+    direction: [f64; 3],
+    planes: &[ClipPlane],
+    shown: &dyn Fn(&Hit) -> bool,
+) -> Vec<Hit> {
     let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
     if planes.is_empty() || !length.is_finite() || length <= 0.0 {
-        return None;
+        return Vec::new();
     }
     let unit = direction.map(|v| v / length);
     let at = |t: f64| -> [f64; 3] {
@@ -1840,7 +1884,7 @@ fn section_hit(
         let [ux, uy, uz] = unit;
         [ox + ux * t, oy + uy * t, oz + uz * t]
     };
-    let mut best: Option<Hit> = None;
+    let mut out = Vec::new();
     for (i, enter) in hits.iter().enumerate() {
         let Some(t0) = enter.t_mm else { continue };
         if enter.back_facing || !shown(enter) {
@@ -1869,15 +1913,15 @@ fn section_hit(
                 hi = hi.min(-d0 / slope);
             }
         }
-        if lo <= hi && best.as_ref().is_none_or(|b| b.t_mm.is_none_or(|t| lo < t)) {
+        if lo <= hi {
             let mut hit = enter.clone();
             hit.t_mm = Some(lo);
             hit.point_world_mm = at(lo);
             hit.normal_world = None;
-            best = Some(hit);
+            out.push(hit);
         }
     }
-    best
+    out
 }
 
 /// The half-spaces `cut` keeps, empty for `None` or an invalid record (which cuts nothing).

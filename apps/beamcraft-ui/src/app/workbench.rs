@@ -1432,6 +1432,12 @@ impl App {
         }
         // What the active tool waits for next: the panels show no step hints.
         let prompt = match self.bench {
+            _ if self.plane_pick => Some("Click a face: the work plane is laid on it."),
+            Bench::View => self.view_prompt(),
+            Bench::Pass => Some(self.pass_prompt()),
+            Bench::Assembly => Some(self.assembly_prompt()),
+            Bench::Array if self.editor.selected().is_none() => Some("Click the part to copy."),
+            Bench::Move | Bench::Copy | Bench::Delete => self.edit_prompt(),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit_prompt(),
             Bench::Weld => Some(self.weld_prompt()),
             Bench::Grid => self.grid_prompt(),

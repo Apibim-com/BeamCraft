@@ -3515,7 +3515,7 @@ impl App {
                     ui,
                     "Click parts in the model view, then middle-click to pick Point 1 and Point 2.",
                 );
-                kit::prop_info(ui, &title, None, "Click a part");
+                kit::prop_info(ui, &title, None, "—");
             }
             let point1 = self.bolt.point1.map(|p| PointText(p).to_string());
             let point2 = self.bolt.point2.map(|p| PointText(p).to_string());
@@ -3523,12 +3523,12 @@ impl App {
                 ui,
                 "Start point (1) of the group axis; drag handle 1 in the view to move it.",
             );
-            kit::prop_info(ui, "Point 1", point1.as_deref(), "Click a point");
+            kit::prop_info(ui, "Point 1", point1.as_deref(), "—");
             kit::mark_next_tooltip(
                 ui,
                 "End point (2) setting the group X direction; drag handle 2 in the view to move it.",
             );
-            kit::prop_info(ui, "Point 2", point2.as_deref(), "Click a point");
+            kit::prop_info(ui, "Point 2", point2.as_deref(), "—");
             if !in_properties {
                 kit::prop_row(ui, "", |ui| {
                     if ui

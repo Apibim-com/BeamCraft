@@ -3,8 +3,9 @@
 
 //! Choosing what a click selects, and the cut records of parts (#851):
 //! - Tab over a resting pointer steps through everything under it, nearest first: the cut
-//!   or hole whose face is hit, the part, then the parts behind. A click selects the one
-//!   offered; moving the pointer starts again from the nearest.
+//!   or hole whose face is hit, the part, then the parts behind; Shift+Tab steps back. The one
+//!   offered is outlined in the view and named beside the pointer. A click selects it; moving
+//!   the pointer starts again from the nearest.
 //! - Every cut, fitting, chamfer and hole of a part has a small mark on its face, like the
 //!   centre marks of hole groups. Clicking a mark selects that record. The marks are a view
 //!   setting that can be turned off; they never change the model.
@@ -28,7 +29,7 @@ use std::sync::mpsc::channel;
 use steel::model::command::KeepSide;
 
 /// How far the pointer may drift before a Tab cycle starts over, in points.
-const STILL: f32 = 3.0;
+const STILL: f32 = 8.0;
 /// Pointer distance that hits a record mark, in points.
 const MARK_RADIUS: f32 = 7.0;
 
@@ -57,6 +58,8 @@ pub(crate) struct PickCycle {
     pos: egui::Pos2,
     pub(super) candidates: Vec<PickCandidate>,
     index: usize,
+    /// The outline of the offered part, in model millimetres.
+    edges: Vec<[[f64; 3]; 2]>,
 }
 
 /// The record marks of one loaded snapshot, computed once per snapshot.
@@ -376,15 +379,17 @@ impl App {
         self.run_record_edit(edit, "Cut moved.");
     }
 
-    /// Tab over a resting pointer: offers the next candidate under it.
-    pub(super) fn cycle_pick(&mut self, pos: egui::Pos2, ray: Ray) {
+    /// Tab over a resting pointer: offers the next candidate under it, or the one before.
+    pub(super) fn cycle_pick(&mut self, pos: egui::Pos2, ray: Ray, back: bool) {
         let still = self
             .pick_cycle
             .as_ref()
             .is_some_and(|c| c.pos.distance(pos) <= STILL && !c.candidates.is_empty());
         if still {
             if let Some(cycle) = &mut self.pick_cycle {
-                cycle.index = (cycle.index + 1) % cycle.candidates.len();
+                let count = cycle.candidates.len();
+                let step = if back { count - 1 } else { 1 };
+                cycle.index = (cycle.index + step) % count;
             }
         } else {
             let Some(loaded) = &self.loaded else {
@@ -408,22 +413,69 @@ impl App {
             )
             .unwrap_or_default();
             // The first Tab moves past what a plain click would take.
-            let index = usize::from(candidates.len() > 1);
+            let index = match candidates.len() {
+                0 | 1 => 0,
+                count if back => count - 1,
+                _ => 1,
+            };
             self.pick_cycle = Some(PickCycle {
                 pos,
                 candidates,
                 index,
+                edges: Vec::new(),
             });
         }
-        self.props_note = self.pick_cycle.as_ref().and_then(|cycle| {
-            let offered = cycle.candidates.get(cycle.index)?;
-            Some(Ok(format!(
-                "Tab {} of {}: {}. Click to select it.",
-                cycle.index + 1,
-                cycle.candidates.len(),
-                self.candidate_name(offered),
-            )))
-        });
+        if let (Some(cycle), Some(loaded)) = (&mut self.pick_cycle, &self.loaded) {
+            cycle.edges = cycle
+                .candidates
+                .get(cycle.index)
+                .map(|offered| {
+                    super::work_area::selection_edges(&loaded.snapshot, &offered.part().to_string())
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    /// The place of the offered candidate in the cycle and its name.
+    pub(super) fn cycle_label(&self) -> Option<String> {
+        let cycle = self.pick_cycle.as_ref()?;
+        let offered = cycle.candidates.get(cycle.index)?;
+        Some(format!(
+            "{}/{}  {}",
+            cycle.index + 1,
+            cycle.candidates.len(),
+            self.candidate_name(offered),
+        ))
+    }
+
+    /// Outlines what Tab offers and names it beside the pointer.
+    pub(super) fn paint_cycle(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        view: &crate::camera::View,
+        clip: Option<&beamcraft_engine::view_clipping::Clipping>,
+    ) {
+        let (Some(cycle), Some(label)) = (&self.pick_cycle, self.cycle_label()) else {
+            return;
+        };
+        let painter = ui.painter_at(rect);
+        let palette = crate::theme::Palette::current(ui);
+        super::draw_selection(&painter, rect, view, self.view_origin(), &cycle.edges, clip);
+        let text = painter.layout_no_wrap(label, egui::FontId::proportional(12.0), palette.text);
+        let size = text.size() + egui::vec2(12.0, 6.0);
+        // Kept inside the pane, beside the pointer rather than under it.
+        let room = (rect.max - size).max(rect.min);
+        let at = (cycle.pos + egui::vec2(16.0, 16.0)).clamp(rect.min, room);
+        let plate = egui::Rect::from_min_size(at, size);
+        painter.rect_filled(plate, 3, palette.head);
+        painter.rect_stroke(
+            plate,
+            3,
+            egui::Stroke::new(1.0, crate::theme::BRAND),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(at + egui::vec2(6.0, 3.0), text, palette.text);
     }
 
     /// Forgets the Tab cycle when the pointer has moved away from where it started.
@@ -438,11 +490,20 @@ impl App {
     }
 
     fn candidate_name(&self, candidate: &PickCandidate) -> String {
-        let part_name = |id: &ElementId| {
-            self.loaded
+        // The engine has one kind for welds and bolts; the weld listing tells them apart.
+        let part_name = |id: &ElementId| match self.weld.weld(*id) {
+            Some(weld) => format!("weld {}, {} mm", weld.name, weld.size_mm),
+            None => self
+                .loaded
                 .as_ref()
                 .and_then(|l| l.snapshot.element(id))
-                .map_or_else(|| "part".to_owned(), |e| e.kind.as_token().to_owned())
+                .map_or_else(
+                    || "part".to_owned(),
+                    |e| match e.kind {
+                        beamcraft_engine::ElementKind::Connection => "bolt group".to_owned(),
+                        _ => self.part_label(&id.to_string()),
+                    },
+                ),
         };
         match candidate {
             PickCandidate::Part(id) => part_name(id),
@@ -660,6 +721,7 @@ mod tests {
                 pos: egui::pos2(100.0, 100.0),
                 candidates: vec![record, PickCandidate::Part(part)],
                 index: 1,
+                edges: Vec::new(),
             });
         };
         offer(&mut app);

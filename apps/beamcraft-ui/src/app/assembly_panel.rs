@@ -255,6 +255,15 @@ impl App {
         }
     }
 
+    /// What the assembly tool waits for next, for the status bar.
+    pub(crate) fn assembly_prompt(&self) -> &'static str {
+        if self.assembly.main_part.is_none() {
+            "Click the main part of the assembly."
+        } else {
+            "Click secondary parts to add, or press Create assembly."
+        }
+    }
+
     /// Bottom action bar for `Bench::Assembly`.
     pub(crate) fn assembly_actions(&mut self, ui: &mut egui::Ui) {
         let busy = self.assembly.busy() || self.other_command_running();
