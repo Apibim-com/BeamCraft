@@ -1680,7 +1680,7 @@ impl App {
             let pointer = response.hover_pos();
             self.drop_moved_cycle(pointer);
             if !placing
-                && self.focus_click_selects()
+                && self.tab_offers()
                 && let Some(pos) = pointer
                 && let Some(back) = ui.input_mut(|i| {
                     if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) {
@@ -2080,6 +2080,7 @@ impl App {
             self.paint_view_picking(ui, response.rect, view, hover);
         }
         if let Some((pos, ray)) = picked {
+            self.offer_to_tool(pos);
             if self.views.picking.is_some() {
                 self.view_click(ray);
             } else if self.two_point.is_some() {
@@ -2167,6 +2168,7 @@ impl App {
             {
                 self.select_in_pane(draw, pos, ray, ctrl);
             }
+            self.tool_offer = None;
         }
     }
 

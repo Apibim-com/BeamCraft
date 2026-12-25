@@ -1940,16 +1940,13 @@ impl App {
     /// The part under the pointer, whatever else lies over it: only parts are picked, and with an
     /// active model view only what the view shows.
     pub(super) fn pick_part(&self, ray: Ray) -> Result<Option<String>, ToolError> {
-        use beamcraft_engine::query::pick::SelectionClass;
+        if let Some((id, _)) = self.offered_part(ray) {
+            return Ok(Some(id));
+        }
         let Some(loaded) = &self.loaded else {
             return Ok(None);
         };
-        let selection = SelectionClass::ALL
-            .into_iter()
-            .filter(|class| *class != SelectionClass::Parts)
-            .fold(self.selection.filter(), |filter, class| {
-                filter.with(class, false)
-            });
+        let selection = self.parts_filter();
         match self.views.active_view() {
             Some(view) => beamcraft_engine::views::pick_visible(
                 &loaded.snapshot,

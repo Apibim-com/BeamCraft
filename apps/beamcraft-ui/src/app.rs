@@ -210,6 +210,8 @@ pub struct App {
     pub(crate) snap_cycle: usize,
     /// Tab over a resting pointer on the Select bench: what a click takes (axisrow/BeamCraft#851).
     pick_cycle: Option<pick_cycle::PickCycle>,
+    /// The part Tab offered, while the armed tool handles the click that took it.
+    tool_offer: Option<beamcraft_engine::ElementId>,
     /// A part id the next selection reads instead of picking (from the Tab cycle or a mark).
     forced_pick: Option<String>,
     /// The selected cut or hole record: part, record family, ordinal.
@@ -806,6 +808,27 @@ fn draw_selection(
     edges: &[[[f64; 3]; 2]],
     clip: Option<&beamcraft_engine::view_clipping::Clipping>,
 ) {
+    draw_outline(
+        painter,
+        rect,
+        view,
+        origin,
+        edges,
+        clip,
+        crate::theme::BRAND,
+    );
+}
+
+/// [`draw_selection`] in another colour, for a part that is only offered.
+fn draw_outline(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &View,
+    origin: [f64; 3],
+    edges: &[[[f64; 3]; 2]],
+    clip: Option<&beamcraft_engine::view_clipping::Clipping>,
+    colour: egui::Color32,
+) {
     let project = |point: [f64; 3]| {
         let local = std::array::from_fn(|i| {
             (point.get(i).copied().unwrap_or(0.0) - origin.get(i).copied().unwrap_or(0.0)) as f32
@@ -829,7 +852,7 @@ fn draw_selection(
             a[2] + (b[2] - a[2]) * t,
         ]
     };
-    let stroke = egui::Stroke::new(2.0, crate::theme::BRAND);
+    let stroke = egui::Stroke::new(2.0, colour);
     'edge: for edge in edges {
         let (mut a, mut b) = (edge[0], edge[1]);
         for plane in &planes {
@@ -1406,6 +1429,7 @@ impl App {
             ctrl_reference: None,
             snap_cycle: 0,
             pick_cycle: None,
+            tool_offer: None,
             forced_pick: None,
             picked_record: None,
             record_form: Default::default(),
@@ -3284,16 +3308,6 @@ impl App {
             return;
         }
         let Some(_id) = self.props.selected().map(str::to_owned) else {
-            let palette = crate::theme::Palette::current(ui);
-            ui.add_space(crate::kit::SPACE_S);
-            ui.label(
-                egui::RichText::new(
-                    "Click an element to see its properties, or a view in the browser or empty \
-                     space in the model to see the view's.",
-                )
-                .size(12.0)
-                .color(palette.muted),
-            );
             if let Some(loaded) = &self.loaded {
                 ui.add_space(crate::kit::SPACE_S);
                 crate::kit::section(ui, "model", "Model overview", true, |ui| {
@@ -8054,6 +8068,15 @@ pub(crate) mod tests {
         assert_eq!(made.len(), 1);
         same(&made[0], &welds(&hand)[0]);
 
+        // Tab reaches a part under another one in the tool as well: here the base under the rib.
+        app.cycle_pick(egui::Pos2::ZERO, ray(500.0), false);
+        assert!(app.cycle_label().unwrap().starts_with("2/2  Plate"));
+        app.offer_to_tool(egui::Pos2::ZERO);
+        app.weld_click(ray(500.0));
+        app.tool_offer = None;
+        assert_eq!(app.weld.main.as_deref(), Some(a));
+        app.weld.clear_placement();
+
         // The same two parts again make no second weld on the first one.
         app.weld_click(ray(100.0));
         app.weld_click(ray(500.0));
@@ -8096,7 +8119,7 @@ pub(crate) mod tests {
             app.cycle_label().unwrap()
         };
         assert!(offered(false).starts_with("2/2  Plate"));
-        assert_eq!(offered(false), "1/2  weld Weld, 6 mm");
+        assert_eq!(offered(false), "1/2  weld Weld, 6 mm, z 10");
         assert!(offered(true).starts_with("2/2  Plate"));
         app.pick_cycle = None;
         app.selection.set(SelectionClass::Bolts, false);

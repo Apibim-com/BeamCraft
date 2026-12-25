@@ -471,6 +471,7 @@ impl App {
         self.beam_hover = None;
         self.clear_ghost();
         self.plane_pick = false;
+        self.pick_cycle = None;
         self.bench = bench;
         // The view panel's pick and subject never outlive the panel.
         if bench != Bench::View {

@@ -169,6 +169,7 @@ impl App {
             return;
         };
         let picked = match self.views.active_view() {
+            _ if let Some(offered) = self.offered_part(ray) => Ok(Some(offered)),
             Some(view) => beamcraft_engine::views::pick_visible(
                 &loaded.snapshot,
                 view,

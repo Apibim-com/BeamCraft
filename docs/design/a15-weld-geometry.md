@@ -95,8 +95,10 @@ move of either conflicts.
   fields as one `update-weld`. Update line derives an automatic line again.
 - **Find.** The properties of a part list its welds.
 - **Tab.** In a crowded joint Tab steps through everything under the pointer and Shift+Tab steps
-  back. What is offered is outlined and named beside the pointer (`2/5  weld Weld, 6 mm`), and a
-  click selects it. A part the view cuts open is offered by its section.
+  back. What is offered is outlined and named beside the pointer with the height of its underside
+  (`2/5  weld Weld, 6 mm, z 1595`), and a click selects it. A part the
+  view cuts open is offered by its section. The tools whose click takes a part, the weld tool among
+  them, offer the parts under the pointer the same way.
 - **Select.** Select welds and Select bolts switch each kind off on its own: a click and Tab then
   reach what lies behind. The engine has one kind for both, so the window tells them apart by the
   weld listing.
