@@ -7,10 +7,10 @@
 //! platform's `validate.rs` unchanged; the discipline reversal moved them to `crates/steel`,
 //! where the discipline's hooks answer the platform's questions with them.
 
-use super::BoltGroup;
 use super::definition::{
     FastenerDef, PROFILE_KINDS, RectangleProfileDef, SectionProfileDef, read_definition,
 };
+use super::{BoltGroup, WeldPath};
 use crate::model::command::CutRecord;
 use crate::model::{command::KeepSide, fastener::FastenerKind, fastener::FastenerSpec};
 use beamcraft_layer_engine::authored::seam::read::{
@@ -23,7 +23,7 @@ use beamcraft_model::digest::ContentDigest;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::OpId;
 use beamcraft_model::limits::{
-    MAX_MEMBER_PATH_POINTS, MAX_RELATIONSHIP_TARGETS, MIN_WELD_SEGMENT_MM,
+    MAX_MEMBER_PATH_POINTS, MAX_RELATIONSHIP_TARGETS, MAX_WELD_PATH_POINTS, MIN_WELD_SEGMENT_MM,
 };
 use beamcraft_model::prim::DefinitionCategory;
 use std::collections::BTreeMap;
@@ -555,68 +555,118 @@ pub(super) fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
     Ok(records)
 }
 
-/// The A15 weld path rules shared by the loaded-content and candidate checks: 2 to 1024 points,
-/// finite and within the coordinate cap, consecutive points at least the minimum apart.
-pub(super) fn weld_path_points(points: &[[f64; 3]]) -> Result<(), Diagnostic> {
-    if !(2..=1024).contains(&points.len()) {
+/// The A15 weld line rules shared by the loaded-content and candidate checks: known tokens, runs
+/// of at least 2 and together at most 1024 points, finite and within the coordinate cap,
+/// consecutive points at least the minimum apart, and two unit directions for each segment. Only
+/// a line found from the contact may be without runs.
+pub(super) fn weld_path(path: &WeldPath) -> Result<(), Diagnostic> {
+    if !matches!(path.source.as_str(), "contact" | "manual")
+        || !matches!(
+            path.contour.as_str(),
+            "none" | "flush" | "concave" | "convex"
+        )
+        || (path.source == "manual" && path.runs.len() != 1)
+    {
         return Err(invalid());
     }
-    for point in points {
-        finite(*point)?;
-        cap(*point, 1e9)?;
-    }
-    for pair in points.windows(2) {
-        let [from, to] = pair else {
-            continue;
-        };
-        let [fx, fy, fz] = from;
-        let [tx, ty, tz] = to;
-        let (dx, dy, dz) = (tx - fx, ty - fy, tz - fz);
-        if (dx * dx + dy * dy + dz * dz) < MIN_WELD_SEGMENT_MM * MIN_WELD_SEGMENT_MM {
+    let mut total = 0usize;
+    for run in &path.runs {
+        total = total.saturating_add(run.points_mm.len());
+        if run.points_mm.len() < 2
+            || total > MAX_WELD_PATH_POINTS
+            || run.legs.len().checked_add(1) != Some(run.points_mm.len())
+        {
             return Err(invalid());
+        }
+        for point in &run.points_mm {
+            finite(*point)?;
+            cap(*point, 1e9)?;
+        }
+        for (from, to) in run.points_mm.iter().zip(run.points_mm.iter().skip(1)) {
+            let squared: f64 = from.iter().zip(to).map(|(a, b)| (b - a) * (b - a)).sum();
+            if squared < MIN_WELD_SEGMENT_MM * MIN_WELD_SEGMENT_MM {
+                return Err(invalid());
+            }
+        }
+        for leg in run.legs.iter().flatten() {
+            finite(*leg)?;
+            if (leg.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-6 {
+                return Err(invalid());
+            }
         }
     }
     Ok(())
 }
 
 /// The weld properties of a loaded `connection` (A06): every one is authored, with a supported
-/// token, and the size is finite in `(0, 1000]`. A connection without them is not a weld this
-/// slice can read, so it is refused rather than guessed. The optional geometry attributes (A15)
-/// are validated as a whole when the path is present and refused in part.
+/// token, and the size is finite in `(0, 1000]`; a butt weld and only a butt weld has a width. A
+/// connection without them is not a weld this slice can read, so it is refused rather than
+/// guessed. The optional line (A15) is read as a whole and refused in part.
 pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
+    let has = |name: &str| p.properties.iter().any(|v| v.name == name);
+    let weld_type = text(p, "steel:weld:type", "token")?;
     weld_tokens(
-        text(p, "steel:weld:type", "token")?,
+        weld_type,
         text(p, "steel:weld:location", "token")?,
         text(p, "steel:weld:side", "token")?,
     )?;
     weld_size(number(p, "steel:weld:sizeMm")?)?;
-    let path = p.properties.iter().any(|v| v.name == "steel:weld:pathMm");
-    let all_around = p
-        .properties
-        .iter()
-        .any(|v| v.name == "steel:weld:allAround");
-    let contour = p.properties.iter().any(|v| v.name == "steel:weld:contour");
-    if path {
-        weld_path_points(&points(p, "steel:weld:pathMm")?)?;
-        if all_around && !matches!(text(p, "steel:weld:allAround", "token")?, "true" | "false") {
-            return Err(invalid());
-        }
-        if contour
-            && !matches!(
-                text(p, "steel:weld:contour", "token")?,
-                "none" | "flush" | "concave" | "convex"
-            )
-        {
-            return Err(invalid());
-        }
-    } else if all_around || contour {
-        // Symbol data without the path it belongs to has no supported meaning.
+    if has("steel:weld:widthMm") != (weld_type == "butt") {
         return Err(invalid());
     }
-    Ok(())
+    if weld_type == "butt" {
+        weld_size(number(p, "steel:weld:widthMm")?)?;
+    }
+    let line = [
+        "steel:weld:pathMm",
+        "steel:weld:pathCounts",
+        "steel:weld:legsMm",
+    ];
+    let stored = line.iter().filter(|name| has(name)).count();
+    if !has("steel:weld:pathSource") {
+        // A line or symbol data without its source has no supported meaning.
+        if stored > 0 || has("steel:weld:allAround") || has("steel:weld:contour") {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+    let runs = if stored == line.len() {
+        let Value::Array(counts) = required(p, "steel:weld:pathCounts", "int[]")? else {
+            return Err(invalid());
+        };
+        let counts = counts
+            .iter()
+            .map(|count| match count {
+                Value::Int(n) => usize::try_from(*n).map_err(|_| invalid()),
+                _ => Err(invalid()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let runs = WeldPath::runs_of(
+            &points(p, "steel:weld:pathMm")?,
+            &counts,
+            &points(p, "steel:weld:legsMm")?,
+        );
+        // Stored but empty is not the same as absent.
+        runs.filter(|runs| !runs.is_empty()).ok_or_else(invalid)?
+    } else if stored == 0 {
+        Vec::new()
+    } else {
+        return Err(invalid());
+    };
+    let all_around = match text(p, "steel:weld:allAround", "token")? {
+        "true" => true,
+        "false" => false,
+        _ => return Err(invalid()),
+    };
+    weld_path(&WeldPath {
+        source: text(p, "steel:weld:pathSource", "token")?.to_owned(),
+        runs,
+        all_around,
+        contour: text(p, "steel:weld:contour", "token")?.to_owned(),
+    })
 }
 pub(super) fn weld_tokens(weld_type: &str, location: &str, side: &str) -> Result<(), Diagnostic> {
-    if weld_type != "fillet" {
+    if !matches!(weld_type, "fillet" | "butt") {
         return Err(unsupported());
     }
     if !matches!(location, "workshop" | "site") || !matches!(side, "arrow" | "other" | "both") {

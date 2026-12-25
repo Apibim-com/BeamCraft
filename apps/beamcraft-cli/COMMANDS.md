@@ -789,10 +789,23 @@ write.
 
 ```text
 create-weld --store ROOT --name TEXT --main UUID --secondary UUID --size MM
-    --location workshop|site --side arrow|other|both [--assemble auto|off] [--type fillet]
-    [--path X,Y,Z;X,Y,Z;...] [--all-around true|false] [--contour none|flush|concave|convex]
-    [--new-id UUID] [--op-id UUID] [--revision-id UUID] [--actor-id UUID] [--project-id UUID]
-    [--workspace-id UUID] [--timeout-ms MS] [--cancel-after-ms MS]
+    --location workshop|site --side arrow|other|both [--assemble auto|off] [--type fillet|butt]
+    [--width MM] [--path contact|X,Y,Z;X,Y,Z;...] [--all-around true|false]
+    [--contour none|flush|concave|convex] [--new-id UUID] [--op-id UUID] [--revision-id UUID]
+    [--actor-id UUID] [--project-id UUID] [--workspace-id UUID] [--timeout-ms MS]
+    [--cancel-after-ms MS]
+```
+
+### update-weld
+
+write.
+
+```text
+update-weld --store ROOT --target UUID [--name TEXT] [--type fillet|butt] [--size MM] [--width MM]
+    [--location workshop|site] [--side arrow|other|both] [--path contact|none|X,Y,Z;X,Y,Z;...]
+    [--all-around true|false] [--contour none|flush|concave|convex] [--op-id UUID]
+    [--revision-id UUID] [--actor-id UUID] [--project-id UUID] [--workspace-id UUID]
+    [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
 ### welds

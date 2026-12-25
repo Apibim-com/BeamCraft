@@ -43,7 +43,7 @@ pub(crate) enum Bench {
     CutPlane,
     /// Colour by a saved representation set (V17); a display overlay, never a model change.
     Colour,
-    /// Create a fillet weld between two picked parts (V10); the A06 create-weld command.
+    /// Create a weld between two picked parts (V10); the create-weld command.
     Weld,
     /// Trim a part's end flush with a plate (A13); the fit-end-to-part command.
     Fit,
@@ -471,6 +471,7 @@ impl App {
         self.beam_hover = None;
         self.clear_ghost();
         self.plane_pick = false;
+        self.pick_cycle = None;
         self.bench = bench;
         // The view panel's pick and subject never outlive the panel.
         if bench != Bench::View {
@@ -511,7 +512,11 @@ impl App {
             Bench::Select => {}
             Bench::CutPlane => {}
             Bench::Colour => {}
-            Bench::Weld => {}
+            Bench::Weld => {
+                self.tool_note = None;
+                self.weld.clear_placement();
+                self.weld.note = None;
+            }
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.clear_placement(),
             Bench::Pass => {}
             Bench::Bolt => {
@@ -1005,10 +1010,12 @@ impl App {
                         });
                         if let Some(mode) = chosen {
                             self.set_active_mode(mode);
+                            self.save_display_switch();
                         }
                         if tool_button(ui, Icon::Grid, "Grid guides", self.grids_shown(), has_pane).clicked() {
                             let on = !self.grids_shown();
                             self.set_grids_shown(on);
+                            self.save_display_switch();
                             if !on { self.drop_grid_edit(); }
                         }
                         if tool_button(ui, Icon::Cut, "Cut marks", self.show_cuts, has_pane)
@@ -1324,16 +1331,11 @@ impl App {
                             _ => {}
                         });
                 }
-                let bolt_properties = (self.bench == Bench::Select
-                    && self.selection_ids().len() == 1)
+                let connection = (self.bench == Bench::Select && self.selection_ids().len() == 1)
                     .then(|| self.props.selected())
                     .flatten()
-                    .filter(|id| {
-                        self.unreadable_kind(id)
-                            .is_some_and(|(kind, _)| kind == "bolt group")
-                    })
-                    .map(str::to_owned);
-                if let Some(id) = bolt_properties {
+                    .and_then(|id| Some((id.to_owned(), self.unreadable_kind(id)?.0)));
+                if let Some((id, kind)) = connection {
                     egui::Panel::bottom("bolt-property-actions")
                         .min_size(44.0)
                         .frame(
@@ -1344,7 +1346,11 @@ impl App {
                         .show(ui, |ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.set_max_width(ui.available_width());
-                            self.bolt_property_actions(ui, &id);
+                            if kind == "weld" {
+                                self.weld_property_actions(ui, &id);
+                            } else {
+                                self.bolt_property_actions(ui, &id);
+                            }
                         });
                 } else if self.bench == Bench::Select
                     && self.props.selected().is_some()
@@ -1400,7 +1406,7 @@ impl App {
         let bench_note = match self.bench {
             Bench::View => self.views.note.as_ref(),
             Bench::Bolt => self.tool_note.as_ref().or(self.bolt.note.as_ref()),
-            Bench::Weld => self.weld.note.as_ref(),
+            Bench::Weld => self.tool_note.as_ref().or(self.weld.note.as_ref()),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit.note.as_ref(),
             Bench::Pass => self.pass.note.as_ref(),
             Bench::Assembly => self.assembly.note.as_ref(),
@@ -1427,6 +1433,12 @@ impl App {
         }
         // What the active tool waits for next: the panels show no step hints.
         let prompt = match self.bench {
+            _ if self.plane_pick => Some("Click a face: the work plane is laid on it."),
+            Bench::View => self.view_prompt(),
+            Bench::Pass => Some(self.pass_prompt()),
+            Bench::Assembly => Some(self.assembly_prompt()),
+            Bench::Array if self.editor.selected().is_none() => Some("Click the part to copy."),
+            Bench::Move | Bench::Copy | Bench::Delete => self.edit_prompt(),
             Bench::Fit | Bench::Cut | Bench::Hole => self.fit_prompt(),
             Bench::Weld => Some(self.weld_prompt()),
             Bench::Grid => self.grid_prompt(),

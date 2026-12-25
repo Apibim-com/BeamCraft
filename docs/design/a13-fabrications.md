@@ -218,7 +218,9 @@ cut edge's nearest point and midpoint exactly like a plate cut edge. The Limits:
   or grid-bound member, or a plane that misses the axis keeps the old form: two full-length
   copies, each cut.
 * **Step hints live in the status bar.** The panels show the picks and the settings; what the
-  tool waits for next is told in the bottom-left corner of the window. A tool acts as soon as
+  tool waits for next is told in the bottom-left corner of the window. This holds for every tool,
+  the new view and Move and Copy included: no panel shows a prompt, a count of picks or a button
+  that restarts them. Esc leaves the tool and Backspace takes a view point back. A tool acts as soon as
   its last pick is in: a hole on the clicked part, a weld on its second part, a bolt group on
   its second point and a drawn grid line on its end point, as the fit, cut and split tools do.
 * **One record per part.** The line is applied to each picked part separately, each as its own

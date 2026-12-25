@@ -457,7 +457,12 @@ pub fn prop_text_edit(ui: &mut Ui, label: &str, edit: egui::TextEdit<'_>) -> Res
 
 /// A yes/no property in a table row.
 pub fn prop_check(ui: &mut Ui, label: &str, value: &mut bool) -> Response {
-    prop_row(ui, label, |ui| ui.checkbox(value, ""))
+    prop_row(ui, label, |ui| {
+        // The flat cell hides frames, and an empty box without its frame cannot be seen.
+        let frame = Stroke::new(1.0, Palette::current(ui).muted);
+        ui.visuals_mut().widgets.inactive.bg_stroke = frame;
+        ui.checkbox(value, "")
+    })
 }
 
 /// A property chosen from a short fixed list, in a table row.

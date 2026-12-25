@@ -324,6 +324,44 @@ impl Footprint {
         Ok(footprint)
     }
 
+    /// The reads of a weld line derived from its parts (A15): the shape and the placement of
+    /// both, so a concurrent move or reshape of either conflicts.
+    pub fn for_weld_line(parts: &[ElementId]) -> Result<Self, CommandError> {
+        let reads: Vec<Entry> = parts
+            .iter()
+            .flat_map(|part| {
+                [Group::Lifecycle, Group::ShapeInputs, Group::Placement].map(|group| Entry {
+                    target: Target::Element(*part),
+                    group,
+                })
+            })
+            .collect();
+        Self::from_entries(&reads, &[])
+    }
+
+    /// The footprint of `UpdateWeld` (A15): the weld's properties, line and solid are replaced as
+    /// a whole; its `connects` record is only read. A rename writes the label, and a pure rename
+    /// (`properties` false) writes nothing else.
+    pub fn for_weld_edit(
+        id: ElementId,
+        properties: bool,
+        renamed: bool,
+    ) -> Result<Self, CommandError> {
+        let entry = |group| Entry {
+            target: Target::Element(id),
+            group,
+        };
+        let reads = [Group::Lifecycle, Group::ShapeInputs, Group::Relationship].map(entry);
+        let mut writes = Vec::new();
+        if properties {
+            writes.extend([Group::ShapeInputs, Group::Derived].map(entry));
+        }
+        if renamed {
+            writes.push(entry(Group::Label));
+        }
+        Self::from_entries(&reads, &writes)
+    }
+
     /// The footprint of `CreateBolt` (A05): the same shape as [`Self::for_weld`], for a bolt
     /// group: it writes the group's own lifecycle, every authored group (the bolt properties are
     /// its shape inputs, the `connects` record its relationships) and the derived group, plus the
