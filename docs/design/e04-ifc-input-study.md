@@ -5,7 +5,7 @@ Date: 2026-11-05. Status: **input-side slice delivered (2026-11-05), the shapes 
 one IFC4 delivery into one read-only USD reference layer with its loaded/skipped report**
 (`beamcraft ifc-convert`); the stored-reference workflow beyond the current admission profile,
 refresh and assignments are not implemented and remain owner-tracked in
-[Apibim-com/BeamCraftaxisrow/BeamCraft#527](https://github.com/Apibim-com/BeamCraft/issues/527).
+[Apibim-com/BeamCraft#527](https://github.com/Apibim-com/BeamCraft/issues/527).
 
 The owner requires a read-only IFC reference workflow in the MVP (decision of 2026-10-27) and
 separately a native editable steel IFC import. This slice serves only the first: it never makes
@@ -44,7 +44,7 @@ study records upstream.
 
 ## The first conversion slice (2026-12-15)
 
-The owner decisions of 2026-12-12 (recorded upstream through PR axisrow/BeamCraft#956) answer the open
+The owner decisions of 2026-12-12 (recorded upstream through PR #956) answer the open
 questions: the MVP reference workflow supports **IFC4**, the admitted converter is the Rust
 **IFClite** exporter (`ifc-lite-export` 33.0.0 with its three required packages
 `ifc-lite-core`, `ifc-lite-geometry`, `ifc-lite-processing`, each exactly 33.0.0) under the

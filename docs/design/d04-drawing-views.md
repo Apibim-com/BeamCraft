@@ -95,14 +95,14 @@ Boundary update: the whole-sheet renderer (`drawing::sheet`, D05) draws placed v
 sections and details in document order beside the primary dimension groups, and the labels,
 titles and title block are laid out on the paper they describe. The UI hand-placement of
 views lives in the sheet editor; a native drafting-tool surface stays outside the delivered
-headless scope and is tracked in issue axisrow/BeamCraft#333.
+headless scope and is tracked in issue #333.
 
 ## Slice 3: the subject resolved from a model view's filter
 
 Baseline: verified fork `master` `3042e173` (2026-12-21), after the assembly-subject slices
 (axisrow/BeamCraft#830: the subject in the engine, drawn by every view beside the primary member with its
 position mark; axisrow/BeamCraft#839: the CLI authoring with repeatable `--subject`). This slice is delivery
-item 1 of the upstream drawings epic (axisrow/BeamCraft#899) as this issue frames it: create a drawing from a
+item 1 of the upstream drawings epic (#899) as this issue frames it: create a drawing from a
 model view through its view filter. Fork issue 825.
 
 The subject stays the explicit element set; the view filter is an **authoring path that

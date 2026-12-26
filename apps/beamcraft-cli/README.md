@@ -10,7 +10,7 @@ size and depth budgets; the project's own layers are verified by SHA-256 before 
 reads only the layer-schema pins of a project head);
 `create-plate` (P01, below) and the other modelling commands author USD and publish it.
 
-The commands themselves are the library `beamcraft-commands` (`crates/commands`, axisrow/BeamCraft#208); this
+The commands themselves are the library `beamcraft-commands` (`crates/commands`, #208); this
 package is the binary: argument parsing, help, dispatch and JSON rendering.
 
 Build offline with `cargo build --offline -p beamcraft-cli -p beamcraft-usd-worker --bins`.
