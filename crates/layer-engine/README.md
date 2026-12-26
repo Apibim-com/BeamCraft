@@ -223,7 +223,7 @@ The layer's mapping identity is its own digest, separate from the element profil
 
 
 
-## F10 vocabulary alignment (axisrow/BeamCraft#148)
+## F10 vocabulary alignment (#148)
 
 Deactivation is `bool bim:isDeactivated` (absent means false); a present declaration must have
 an actual boolean value. USD `active` remains separate. Connections author the required token

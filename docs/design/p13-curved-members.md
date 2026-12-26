@@ -27,7 +27,7 @@ sections are parallel-transported by G12 and authored roll on an arc is refused.
 
 ## Quantities and representation
 
-The [owner decision of 2026-12-12](../plan/decisions.mdaxisrow/BeamCraft#2026-12-12) sets a 0.1 mm modeling
+The [owner decision of 2026-12-12](../plan/decisions.md#2026-12-12) sets a 0.1 mm modeling
 tolerance. For P13, use a 0.1 mm chord deviation by default, including on long arcs.
 Use the [10 m chord, 12 m radius reproduction](https://github.com/Apibim-com/BeamCraft/issues/769#issuecomment-7584168835)
 as an acceptance case and check the reported `arc_deviation_mm` against that bound. The
@@ -42,7 +42,7 @@ The distinct algorithm label makes obsolete derived records stale.
 
 The mesh is G12's certified sweep with a requested **0.1 mm path-surface chord bound** (the
 maintainer decision of 2026-12-13 on upstream
-[axisrow/BeamCraft#769](https://github.com/Apibim-com/BeamCraft/issues/769); the default was 0.05 mm before
+[#769](https://github.com/Apibim-com/BeamCraft/issues/769); the default was 0.05 mm before
 it). The change alters the certified output of identical authored inputs, so the F06
 tolerance policy is versioned: the curved-beam volume label carries
 `tolerance-policy-4`, and stored records signed under policy 3 read stale.

@@ -429,7 +429,7 @@ small bodies, and the relative term grows only with the body's own size inside e
    global +Y. To align the section in plan as for a plumb column, use
    `create-member --start 0,0,0 --end 1,0,3000 --kind column --roll -1.5707963267948966` with
    the store and section options. The roll is −π/2 radians about the inclined member axis.
-   See the [reproduction in axisrow/BeamCraft#864](https://github.com/Apibim-com/BeamCraft/issues/864#issuecomment-7628764780).
+   See the [reproduction in #864](https://github.com/Apibim-com/BeamCraft/issues/864#issuecomment-7628764780).
 4. The kernel never snaps, welds or merges vertices, and never heals geometry. Vertices are distinct
    by construction, not by a tolerance test, and every box edge is at least `eps_dim` long after the
    range checks.

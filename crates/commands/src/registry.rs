@@ -30,7 +30,8 @@ pub enum Route {
     Export,
     /// The IFC input study commands, which read a received file and change nothing.
     Ifc,
-    /// `import-ifc`, which turns a received steel IFC file into native members of a store.
+    /// `import-ifc` and `import-elements`: a received steel IFC file, or a JSON document of
+    /// plates, holes, bolt groups and welds, becomes native elements of a store.
     Import,
     /// The view snapshot commands.
     View,
@@ -74,7 +75,7 @@ pub enum Route {
     Bolt,
     /// `export-bom`.
     Bom,
-    /// `check-model`.
+    /// The check commands: `check-model` and `check-calculations`.
     Check,
     /// `schedule-export`.
     Schedule,
@@ -576,6 +577,8 @@ pub const COMMANDS: &[Command] = &[
             opt("--name", "TEXT"),
             opt("--offset", "N"),
             opt("--limit", "N"),
+            opt("--used-by-offset", "N"),
+            opt("--used-by-limit", "N"),
         ],
     ),
     entry(
@@ -1109,7 +1112,7 @@ pub const COMMANDS: &[Command] = &[
         Ids::Common,
         &[
             req("--store", "ROOT"),
-            req("--id", "UUID"),
+            req("--id", "UUID[,UUID...]"),
             req("--count", "N"),
             req("--direction", "X,Y,Z"),
             req("--spacing", "MM"),
@@ -2056,6 +2059,14 @@ pub const COMMANDS: &[Command] = &[
         ],
     ),
     entry(
+        Route::Import,
+        "import",
+        "import-elements",
+        Access::Write,
+        Ids::Common,
+        &[req("--file", "FILE"), req("--store", "ROOT")],
+    ),
+    entry(
         Route::Numbering,
         "numbering",
         "preview-numbering",
@@ -2752,6 +2763,20 @@ pub const COMMANDS: &[Command] = &[
         Route::Check,
         "checks",
         "check-model",
+        Access::Read,
+        Ids::None,
+        &[
+            req("--store", "ROOT"),
+            opt("--revision", "UUID"),
+            opt("--element", "UUID"),
+            opt("--offset", "N"),
+            opt("--limit", "N"),
+        ],
+    ),
+    entry(
+        Route::Check,
+        "checks",
+        "check-calculations",
         Access::Read,
         Ids::None,
         &[
