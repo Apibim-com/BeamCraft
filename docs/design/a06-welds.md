@@ -47,8 +47,8 @@ main part stays refused (the draft's open question O-W1); nested assemblies are 
 ## What is implemented
 
 ```text
-beamcraft create-weld --store ROOT --name TEXT --main PART_UUID --secondary PART_UUID --size MM
-                      --location workshop|site --side arrow|other|both [--type fillet|butt]
+beamcraft create-weld --store ROOT --name TEXT --main PART_UUID --secondary PART_UUID --size MM|full
+                      --location workshop|site --side arrow|other|both [--type TYPE and the groove, see A15]
                       [--new-id UUID] [--op-id UUID ...]
 beamcraft welds --store ROOT
 ```
@@ -75,7 +75,7 @@ beamcraft welds --store ROOT
   joins parts, so an assembly target is refused as unsupported (`UNSUPPORTED_GEOMETRY` from the
   command, `UNSUPPORTED_PROPERTY` from loaded content), never accepted with a guessed meaning.
 - **Explicit properties.** Size, location and side have no default; omitting one is
-  `INVALID_ARGUMENT`. The type defaults to `fillet`; `butt` also needs a width, and any other type
+  `INVALID_ARGUMENT`. The type defaults to `fillet`; the groove types are in [A15](a15-weld-geometry.md), and any other type
   is `UNSUPPORTED_GEOMETRY`. Tokens are stored exactly (`steel:weld:type`, `steel:weld:location`,
   `steel:weld:side` as `token`, `steel:weld:sizeMm` as `double`).
 - **A body only with a line.** A weld has no material. Without a line it has no derived mesh, a

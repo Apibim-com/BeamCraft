@@ -12,7 +12,8 @@ use crate::edit::{Ray, mm_text};
 use crate::props::RevisionStamp;
 use crate::tools::{MAX_TEXT, ToolError};
 use beamcraft_commands::worker::{
-    ChangedElement, NewWeld, WeldPatch, WeldPath, WeldRow, create_weld_at, update_weld_at, welds_at,
+    ChangedElement, NewWeld, WeldGrooveValues, WeldPatch, WeldPath, WeldRow, WeldSize,
+    create_weld_at, update_weld_at, welds_at,
 };
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::id::ElementId;
@@ -20,7 +21,15 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use steel::model::command::{WeldContour, WeldLocation, WeldSide, WeldType};
 
-const TYPES: &[(WeldType, &str)] = &[(WeldType::Fillet, "Fillet"), (WeldType::Butt, "Butt")];
+const TYPES: &[(WeldType, &str)] = &[
+    (WeldType::Fillet, "Fillet"),
+    (WeldType::Square, "Square groove"),
+    (WeldType::V, "V groove"),
+    (WeldType::Bevel, "Bevel groove"),
+    (WeldType::U, "U groove"),
+    (WeldType::J, "J groove"),
+];
+const PENETRATIONS: &[(bool, &str)] = &[(true, "Full (CJP)"), (false, "Partial (PJP)")];
 const LOCATIONS: &[(WeldLocation, &str)] = &[
     (WeldLocation::Workshop, "Workshop"),
     (WeldLocation::Site, "Site"),
@@ -60,10 +69,16 @@ pub(crate) enum Line {
 pub(crate) struct Form {
     pub(crate) name: String,
     pub(crate) weld_type: WeldType,
-    /// The fillet leg or the butt depth, as typed.
+    /// The fillet leg or the depth of a partial penetration weld, as typed.
     pub(crate) size: String,
-    /// The butt width, as typed.
-    pub(crate) width: String,
+    /// Whether a groove weld goes through the whole thickness.
+    pub(crate) full: bool,
+    /// The root gap, the root face and the root radius in millimetres and the groove angle in
+    /// degrees, as typed.
+    pub(crate) gap: String,
+    pub(crate) root_face: String,
+    pub(crate) radius: String,
+    pub(crate) angle: String,
     pub(crate) location: WeldLocation,
     pub(crate) side: WeldSide,
     pub(crate) line: Line,
@@ -79,7 +94,11 @@ impl Default for Form {
             name: "Weld".into(),
             weld_type: WeldType::Fillet,
             size: "6".into(),
-            width: "6".into(),
+            full: true,
+            gap: "0".into(),
+            root_face: "0".into(),
+            radius: "0".into(),
+            angle: "0".into(),
             location: WeldLocation::Workshop,
             // One side may face away from the viewer; both sides are always seen.
             side: WeldSide::Both,
@@ -99,18 +118,23 @@ impl From<&WeldRow> for Form {
             WeldPath::Contact => (Line::Auto, String::new()),
             WeldPath::Points(points) => (Line::Points, points_text(points)),
         };
-        Self {
+        let mut form = Self {
             name: weld.name.clone(),
             weld_type: weld.weld_type,
-            size: mm_text(weld.size_mm),
-            width: weld.width_mm.map_or_else(|| Self::default().width, mm_text),
+            size: weld.size_mm.map_or_else(|| Self::default().size, mm_text),
+            full: weld.size_mm.is_none(),
             location: weld.location,
             side: weld.side,
             line,
             points,
             all_around: weld.all_around,
             contour: weld.contour,
+            ..Self::default()
+        };
+        if let Some(groove) = weld.groove {
+            form.show_groove(groove);
         }
+        form
     }
 }
 
@@ -157,11 +181,49 @@ impl Form {
         number(size_label(self.weld_type), &self.size)
     }
 
-    fn width_mm(&self) -> Result<Option<f64>, String> {
-        match self.weld_type {
-            WeldType::Fillet => Ok(None),
-            WeldType::Butt => number("Width, mm", &self.width).map(Some),
+    fn full_penetration(&self) -> bool {
+        self.weld_type.is_groove() && self.full
+    }
+
+    fn show_groove(&mut self, groove: WeldGrooveValues) {
+        self.gap = mm_text(groove.gap_mm);
+        self.root_face = mm_text(groove.root_face_mm);
+        self.radius = mm_text(groove.radius_mm);
+        self.angle = mm_text(groove.angle_rad.to_degrees());
+    }
+
+    /// Fills the fields a newly chosen type starts with.
+    fn start_type(&mut self) {
+        let Some(groove) = self.weld_type.usual_groove() else {
+            return;
+        };
+        self.show_groove(groove.into());
+        if self.line == Line::Auto {
+            // A groove is first made from one side; both sides or every line are a choice.
+            self.all_around = false;
+            self.side = WeldSide::Arrow;
         }
+    }
+
+    /// The groove of the chosen type; a dimension it lacks is 0 whatever its hidden field says.
+    fn groove(&self) -> Result<Option<WeldGrooveValues>, String> {
+        let weld_type = self.weld_type;
+        if !weld_type.is_groove() {
+            return Ok(None);
+        }
+        let given = |has: bool, label: &'static str, text: &str| {
+            if has { number(label, text) } else { Ok(0.0) }
+        };
+        Ok(Some(WeldGrooveValues {
+            gap_mm: number("Root gap, mm", &self.gap)?,
+            root_face_mm: given(
+                self.full && weld_type.has_angle(),
+                "Root face, mm",
+                &self.root_face,
+            )?,
+            angle_rad: given(weld_type.has_angle(), "Angle, deg", &self.angle)?.to_radians(),
+            radius_mm: given(weld_type.has_radius(), "Root radius, mm", &self.radius)?,
+        }))
     }
 
     fn path(&self) -> Result<WeldPath, String> {
@@ -181,8 +243,13 @@ impl Form {
         actor: Option<&str>,
     ) -> Result<Option<WeldPatch>, String> {
         let new_type = self.weld_type != stored.weld_type;
-        let new_width =
-            self.weld_type == WeldType::Butt && (new_type || self.width != stored.width);
+        let new_groove = new_type
+            || self.full != stored.full
+            || self.gap != stored.gap
+            || self.root_face != stored.root_face
+            || self.radius != stored.radius
+            || self.angle != stored.angle;
+        let was_full = stored.full_penetration();
         let new_path =
             self.line != stored.line || (self.line == Line::Points && self.points != stored.points);
         // The flag and the contour belong to the line and go with it.
@@ -192,11 +259,13 @@ impl Form {
             patch.name = Some(self.checked_name()?);
         }
         patch.weld_type = new_type.then_some(self.weld_type);
-        if self.size != stored.size {
-            patch.size_mm = Some(self.size_mm()?);
+        if self.full_penetration() {
+            patch.size = (!was_full).then_some(WeldSize::Full);
+        } else if was_full || self.size != stored.size {
+            patch.size = Some(WeldSize::Mm(self.size_mm()?));
         }
-        if new_width {
-            patch.width_mm = self.width_mm()?;
+        if new_groove {
+            patch.groove = self.groove()?;
         }
         patch.location = (self.location != stored.location).then_some(self.location);
         patch.side = (self.side != stored.side).then_some(self.side);
@@ -213,10 +282,44 @@ impl Form {
         use crate::kit;
         kit::section(ui, "weld", "Weld", true, |ui| {
             kit::prop_text(ui, "Name", &mut self.name);
+            let before = self.weld_type;
             kit::prop_choice(ui, "weld-type", "Type", &mut self.weld_type, TYPES);
-            kit::prop_text(ui, size_label(self.weld_type), &mut self.size);
-            if self.weld_type == WeldType::Butt {
-                kit::prop_text(ui, "Width, mm", &mut self.width);
+            if self.weld_type != before {
+                self.start_type();
+            }
+            if self.weld_type.is_groove() {
+                kit::mark_next_tooltip(
+                    ui,
+                    "Full goes through the whole thickness, half of it from each side when both \
+                     sides are welded. Partial goes as deep as the depth you give.",
+                );
+                kit::prop_choice(
+                    ui,
+                    "weld-penetration",
+                    "Penetration",
+                    &mut self.full,
+                    PENETRATIONS,
+                );
+            }
+            if !self.full_penetration() {
+                kit::prop_text(ui, size_label(self.weld_type), &mut self.size);
+            }
+            if self.weld_type.is_groove() {
+                kit::prop_text(ui, "Root gap, mm", &mut self.gap);
+            }
+            if self.weld_type.has_angle() {
+                if self.full {
+                    kit::prop_text(ui, "Root face, mm", &mut self.root_face);
+                }
+                kit::mark_next_tooltip(
+                    ui,
+                    "Between the two edges of a V or U groove; of the one prepared edge of a \
+                     bevel or J groove.",
+                );
+                kit::prop_text(ui, "Angle, deg", &mut self.angle);
+            }
+            if self.weld_type.has_radius() {
+                kit::prop_text(ui, "Root radius, mm", &mut self.radius);
             }
             kit::prop_choice(
                 ui,
@@ -273,9 +376,10 @@ impl Form {
 }
 
 const fn size_label(weld_type: WeldType) -> &'static str {
-    match weld_type {
-        WeldType::Fillet => "Size, mm",
-        WeldType::Butt => "Depth, mm",
+    if weld_type.is_groove() {
+        "Depth, mm"
+    } else {
+        "Size, mm"
     }
 }
 
@@ -286,8 +390,8 @@ fn empty_patch(target: ElementId, store: &Path, actor: Option<&str>) -> WeldPatc
         target,
         name: None,
         weld_type: None,
-        size_mm: None,
-        width_mm: None,
+        size: None,
+        groove: None,
         location: None,
         side: None,
         path: None,
@@ -381,8 +485,12 @@ impl Panel {
             main: ElementId::parse(main).map_err(|error| error.to_string())?,
             secondary: ElementId::parse(secondary).map_err(|error| error.to_string())?,
             weld_type: form.weld_type,
-            size_mm: form.size_mm()?,
-            width_mm: form.width_mm()?,
+            size_mm: if form.full_penetration() {
+                None
+            } else {
+                Some(form.size_mm()?)
+            },
+            groove: form.groove()?,
             location: form.location,
             side: form.side,
             path,
@@ -901,15 +1009,39 @@ mod tests {
         };
         assert_eq!(
             patch(|form| form.size = "8".into()).unwrap(),
-            expected(|p| p.size_mm = Some(8.0))
+            expected(|p| p.size = Some(WeldSize::Mm(8.0)))
         );
-        // A butt weld needs a width, so the change of type carries it.
+        // The change of type carries the groove it starts with, and goes through from one side.
+        let bevel = |form: &mut Form| {
+            form.weld_type = WeldType::Bevel;
+            form.start_type();
+        };
+        let groove = WeldGrooveValues {
+            gap_mm: 0.0,
+            root_face_mm: 0.0,
+            angle_rad: std::f64::consts::FRAC_PI_4,
+            radius_mm: 0.0,
+        };
+        let found = patch(bevel).unwrap().unwrap();
+        assert_eq!(found.weld_type, Some(WeldType::Bevel));
+        assert_eq!(found.size, Some(WeldSize::Full));
+        assert_eq!(found.groove, Some(groove));
         assert_eq!(
-            patch(|form| form.weld_type = WeldType::Butt).unwrap(),
-            expected(|p| {
-                p.weld_type = Some(WeldType::Butt);
-                p.width_mm = Some(6.0);
-            })
+            (found.side, found.all_around),
+            (Some(WeldSide::Arrow), Some(false))
+        );
+        // Partial penetration keeps the typed depth.
+        let found = patch(|form| {
+            bevel(form);
+            form.full = false;
+            form.root_face = "3".into();
+            form.size = "4".into();
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (found.size, found.groove),
+            (Some(WeldSize::Mm(4.0)), Some(groove))
         );
         // The symbol goes with the line.
         assert_eq!(

@@ -222,7 +222,7 @@ certifies the weld.
 **Which weld counts.** Among the model's welds connecting the two recorded neighbours, the
 judged weld is one whose local attachment is validated (section 5.1) and whose authored path
 passes the derived corner: the corner lies within the product tolerance of one of its runs. Only a
-fillet weld is judged: the identity below is that of a fillet, so a butt weld counts as no
+fillet weld is judged: the identity below is that of a fillet, so a groove weld counts as no
 qualifying weld.
 A validated path that misses the corner is a weld elsewhere between the same parts (section
 4.3): it produces no corner finding. With no qualifying weld and no unvalidated weld between

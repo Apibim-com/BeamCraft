@@ -77,7 +77,8 @@ pub use reference::{
 };
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{
-    NewWeld, WeldListing, WeldPatch, WeldPath, WeldRow, create_weld_at, update_weld_at, welds_at,
+    NewWeld, WeldGrooveValues, WeldListing, WeldPatch, WeldPath, WeldRow, WeldSize, create_weld_at,
+    update_weld_at, welds_at,
 };
 
 const MAGIC: [u8; 8] = *b"BCWORK26";

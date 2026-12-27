@@ -8022,7 +8022,9 @@ pub(crate) mod tests {
                 "secondary",
                 "type",
                 "size_mm",
-                "width_mm",
+                "penetration",
+                "groove",
+                "depths_mm",
                 "location",
                 "side",
                 "path_source",
@@ -8137,9 +8139,10 @@ pub(crate) mod tests {
         frame(&mut app, vec![]);
         let form = &mut app.weld.edit.as_mut().unwrap().form;
         assert_eq!(form.size, "6");
-        form.weld_type = steel::model::command::WeldType::Butt;
+        form.weld_type = steel::model::command::WeldType::Square;
         form.size = "8".into();
-        form.width = "4".into();
+        form.full = false;
+        form.gap = "4".into();
         frame(&mut app, vec![]);
         let apply = frame(&mut app, vec![])
             .into_iter()
@@ -8161,10 +8164,10 @@ pub(crate) mod tests {
                 "--target",
                 &by_hand,
                 "--type",
-                "butt",
+                "square",
                 "--size",
                 "8",
-                "--width",
+                "--gap",
                 "4",
             ],
         );

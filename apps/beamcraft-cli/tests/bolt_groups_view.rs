@@ -295,7 +295,7 @@ fn a_group_whose_fastener_definition_is_missing_refuses_the_export() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// A butt weld with a line is drawn with its own mesh, its face a hair above the plates; the same
+/// A groove weld with a line is drawn with its own mesh, its face and ends a hair out of the plates; the same
 /// weld without a line is not in the picture.
 #[test]
 fn a_weld_with_a_line_is_drawn_and_one_without_is_not() {
@@ -314,10 +314,10 @@ fn a_weld_with_a_line_is_drawn_and_one_without_is_not() {
         "--secondary",
         PLATE_HIGH,
         "--type",
-        "butt",
+        "square",
         "--size",
         "4",
-        "--width",
+        "--gap",
         "6",
         "--location",
         "site",
@@ -345,9 +345,9 @@ fn a_weld_with_a_line_is_drawn_and_one_without_is_not() {
         .min
         .iter()
         .chain(&bounds.max)
-        .zip([-3.0, 100.0, 16.05, 3.0, 300.0, 20.05])
+        .zip([-3.0, 99.95, 16.05, 3.0, 300.05, 20.05])
     {
-        assert!((got - want).abs() <= 1e-6, "{got} != {want}");
+        assert!((got - want).abs() <= 1e-4, "{got} != {want}");
     }
     ok(&[
         "update-weld",

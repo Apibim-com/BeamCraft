@@ -788,9 +788,10 @@ assemblies --store ROOT [--timeout-ms MS] [--cancel-after-ms MS]
 write.
 
 ```text
-create-weld --store ROOT --name TEXT --main UUID --secondary UUID --size MM
-    --location workshop|site --side arrow|other|both [--assemble auto|off] [--type fillet|butt]
-    [--width MM] [--path contact|X,Y,Z;X,Y,Z;...] [--all-around true|false]
+create-weld --store ROOT --name TEXT --main UUID --secondary UUID --size MM|full
+    --location workshop|site --side arrow|other|both [--assemble auto|off]
+    [--type fillet|square|v|bevel|u|j] [--gap MM] [--root-face MM] [--angle-rad RAD] [--radius MM]
+    [--path contact|X,Y,Z;X,Y,Z;...] [--all-around true|false]
     [--contour none|flush|concave|convex] [--new-id UUID] [--op-id UUID] [--revision-id UUID]
     [--actor-id UUID] [--project-id UUID] [--workspace-id UUID] [--timeout-ms MS]
     [--cancel-after-ms MS]
@@ -801,7 +802,8 @@ create-weld --store ROOT --name TEXT --main UUID --secondary UUID --size MM
 write.
 
 ```text
-update-weld --store ROOT --target UUID [--name TEXT] [--type fillet|butt] [--size MM] [--width MM]
+update-weld --store ROOT --target UUID [--name TEXT] [--type fillet|square|v|bevel|u|j]
+    [--size MM|full] [--gap MM] [--root-face MM] [--angle-rad RAD] [--radius MM]
     [--location workshop|site] [--side arrow|other|both] [--path contact|none|X,Y,Z;X,Y,Z;...]
     [--all-around true|false] [--contour none|flush|concave|convex] [--op-id UUID]
     [--revision-id UUID] [--actor-id UUID] [--project-id UUID] [--workspace-id UUID]

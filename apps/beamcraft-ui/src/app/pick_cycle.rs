@@ -610,7 +610,10 @@ impl App {
     fn candidate_name(&self, candidate: &PickCandidate) -> String {
         // The engine has one kind for welds and bolts; the weld listing tells them apart.
         let part_name = |id: &ElementId| match self.weld.weld(*id) {
-            Some(weld) => format!("weld {}, {} mm", weld.name, weld.size_mm),
+            Some(weld) => match weld.size_mm {
+                Some(size) => format!("weld {}, {size} mm", weld.name),
+                None => format!("weld {}, full penetration", weld.name),
+            },
             None => self
                 .loaded
                 .as_ref()

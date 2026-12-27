@@ -38,8 +38,11 @@ use beamcraft_model::id::ElementId;
 use beamcraft_model::limits::{MAX_WELD_LENGTH_MM, MAX_WELD_PATH_POINTS, MIN_WELD_SEGMENT_MM};
 use std::collections::BTreeMap;
 
-use super::weld_joint::{across, tangent, validate_weld_runs};
-use crate::model::command::{CreateWeld, WeldAssemble, WeldLocation, WeldRun, WeldSpec, WeldType};
+use super::weld_groove;
+use super::weld_joint::{across, tangent, validate_weld_grooves, validate_weld_runs};
+use crate::model::command::{
+    CreateWeld, WeldAssemble, WeldGroove, WeldLocation, WeldRun, WeldSpec,
+};
 
 /// The kind of an element as far as a weld is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,8 +305,8 @@ impl WeldSolid {
         self.length_mm
     }
     /// Analytic volume in mm3: the sum of the per-segment certified extrusion volumes, which is
-    /// `size^2 / 2 * length` for a fillet weld in a right corner and `width * size * length` for
-    /// a butt weld.
+    /// `size^2 / 2 * length` for a fillet weld in a right corner and the area of the groove times
+    /// the length for a groove weld.
     pub const fn volume_mm3(&self) -> f64 {
         self.volume_mm3
     }
@@ -453,27 +456,28 @@ pub fn circular_weld_path(
 ///
 /// Every segment carries one prism extruded by the kernel (G05) with its volume certificate. The
 /// cross-section lies on the two stored directions of the segment: a fillet weld is the triangle
-/// between two legs of the weld size, a butt weld the rectangle of its width, centred on the
-/// line, and its depth. Segments meet as plain butt joins, so the length is exactly the length
+/// between two legs of the weld size, a groove weld the filled groove, which overlaps the metal
+/// of the parts: they are not cut. Segments meet as plain butt joins, so the length is exactly the length
 /// of the runs; mitred corners stay open.
 pub fn solid(spec: &WeldSpec, runs: &[WeldRun]) -> Result<WeldSolid, CommandError> {
     built(spec, runs, 0.0)
 }
 
-/// How far the drawn face of a butt weld floats above the parts, in millimetres. The face lies in
-/// the surface of the parts, and two faces at one depth tear the picture.
-const BUTT_FACE_LIFT_MM: f64 = 0.05;
+/// How far the drawn face and the free ends of a groove weld stand out of the parts, in
+/// millimetres. They lie in the surfaces of the parts, and two faces at one depth tear the picture.
+const GROOVE_FACE_LIFT_MM: f64 = 0.05;
 
-/// The weld as a view draws it, in world millimetres at the identity pose: the face of a butt
-/// weld is raised a hair out of the surface of the parts.
+/// The weld as a view draws it, in world millimetres at the identity pose: the face and the free
+/// ends of a groove weld are raised a hair out of the surfaces of the parts.
 pub fn scene_element(
     id: ElementId,
     spec: &WeldSpec,
     runs: &[WeldRun],
 ) -> Result<SceneElement, CommandError> {
-    let lift = match spec.weld_type {
-        WeldType::Fillet => 0.0,
-        WeldType::Butt => BUTT_FACE_LIFT_MM,
+    let lift = if spec.weld_type.is_groove() {
+        GROOVE_FACE_LIFT_MM
+    } else {
+        0.0
     };
     let solid = built(spec, runs, lift)?;
     let identity = Translation3::new(0.0, 0.0, 0.0)
@@ -486,16 +490,21 @@ pub fn scene_element(
     ))
 }
 
-/// The corners of the cross-section along two directions, before they are placed.
-fn section(spec: &WeldSpec, lift_mm: f64) -> Vec<[f64; 2]> {
-    let size = spec.size_mm;
-    match spec.width_mm {
-        None => vec![[0.0, 0.0], [size, 0.0], [0.0, size]],
-        Some(width) => {
-            let (half, top) = (width / 2.0, -lift_mm);
-            let deep = size - lift_mm;
-            vec![[-half, top], [half, top], [half, deep], [-half, deep]]
+/// The corners of the cross-section of one segment along its two directions, before they are
+/// placed; `None` for a weld without the dimensions of its type.
+fn section(spec: &WeldSpec, placed: Option<&WeldGroove>, lift_mm: f64) -> Option<Vec<[f64; 2]>> {
+    match (&spec.groove, placed) {
+        (None, None) => {
+            let size = spec.size_mm?;
+            Some(vec![[0.0, 0.0], [size, 0.0], [0.0, size]])
         }
+        (Some(groove), Some(placed)) => Some(
+            weld_groove::section(spec.weld_type, groove, placed)
+                .into_iter()
+                .map(|[across, deep]| [across, deep - lift_mm])
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
@@ -520,6 +529,27 @@ fn stored_vertices(vertices: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
     (distinct(&stored) == distinct(vertices)).then_some(stored)
 }
 
+/// The points of a run with its free ends moved out by `lift_mm`; a closed run has none.
+fn lengthened(points: &[[f64; 3]], lift_mm: f64) -> Vec<[f64; 3]> {
+    let mut moved = points.to_vec();
+    if let ([first, second, ..], [.., before, last]) = (points, points)
+        && lift_mm > 0.0
+        && path_length(&[*first, *last]) > MIN_WELD_SEGMENT_MM
+    {
+        let out = |from: [f64; 3], to: [f64; 3]| {
+            tangent(from, to).map_or(to, |way| super::weld_joint::along(to, way, lift_mm))
+        };
+        let ends = [out(*second, *first), out(*before, *last)];
+        if let Some(point) = moved.first_mut() {
+            *point = ends[0];
+        }
+        if let Some(point) = moved.last_mut() {
+            *point = ends[1];
+        }
+    }
+    moved
+}
+
 fn built(spec: &WeldSpec, runs: &[WeldRun], lift_mm: f64) -> Result<WeldSolid, CommandError> {
     let unsupported = || {
         CommandError::new(
@@ -528,15 +558,17 @@ fn built(spec: &WeldSpec, runs: &[WeldRun], lift_mm: f64) -> Result<WeldSolid, C
             "the weld solid failed the kernel admission",
         )
     };
-    let corners = section(spec, lift_mm);
+    validate_weld_grooves(spec.weld_type, runs)?;
     let mut vertices = Vec::new();
     let mut triangles = Vec::new();
     let mut volume = 0.0;
     for run in runs {
-        for (pair, legs) in run.points_mm.windows(2).zip(&run.legs) {
+        let points = lengthened(&run.points_mm, lift_mm);
+        for (at, (pair, legs)) in points.windows(2).zip(&run.legs).enumerate() {
             let &[from, to] = pair else {
                 continue;
             };
+            let corners = section(spec, run.grooves.get(at), lift_mm).ok_or_else(unsupported)?;
             let along = tangent(from, to).ok_or_else(unsupported)?;
             let [first, second] = *legs;
             let first = across(first, along).ok_or_else(unsupported)?;
@@ -617,8 +649,17 @@ fn signature(spec: &WeldSpec, runs: &[WeldRun]) -> Result<ContentDigest, Command
                 .with_rule("DV-ATTR-003")
             })
     };
-    write(spec.size_mm)?;
-    write(spec.width_mm.unwrap_or(0.0))?;
+    write(spec.size_mm.unwrap_or(0.0))?;
+    if let Some(groove) = spec.groove {
+        for value in [
+            groove.gap_mm,
+            groove.root_face_mm,
+            groove.angle_rad,
+            groove.radius_mm,
+        ] {
+            write(value)?;
+        }
+    }
     for run in runs {
         // The point count keeps two runs apart from one longer run.
         write(run.points_mm.len() as f64)?;
@@ -630,6 +671,11 @@ fn signature(spec: &WeldSpec, runs: &[WeldRun]) -> Result<ContentDigest, Command
         {
             write(*value)?;
         }
+        for groove in &run.grooves {
+            for value in [groove.depth_mm, groove.root_face_mm, groove.root_start_mm] {
+                write(value)?;
+            }
+        }
     }
     Sha256::digest(&bytes)
         .map_err(|_| CommandError::new(ErrorCode::LimitExceeded, "content", "content is too large"))
@@ -638,7 +684,7 @@ fn signature(spec: &WeldSpec, runs: &[WeldRun]) -> Result<ContentDigest, Command
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::command::{WeldGeometry, WeldLine, WeldSide};
+    use crate::model::command::{WeldGeometry, WeldLine, WeldSide, WeldType};
     use beamcraft_engine::footprint::{Entry, Group, Target};
 
     fn id(n: u32) -> ElementId {
@@ -653,8 +699,8 @@ mod tests {
             secondary_id: id(secondary),
             weld: WeldSpec {
                 weld_type: WeldType::Fillet,
-                size_mm: 5.0,
-                width_mm: None,
+                size_mm: Some(5.0),
+                groove: None,
                 location: WeldLocation::Site,
                 side: WeldSide::Other,
             },
@@ -966,7 +1012,7 @@ mod tests {
     /// The solid of one upright fillet run along `path`.
     fn fillet(size_mm: f64, path: &[[f64; 3]]) -> Result<WeldSolid, CommandError> {
         let spec = WeldSpec {
-            size_mm,
+            size_mm: Some(size_mm),
             ..command(1, 2).weld
         };
         let legs = path
@@ -992,6 +1038,7 @@ mod tests {
             &[WeldRun {
                 points_mm: path.to_vec(),
                 legs,
+                grooves: Vec::new(),
             }],
         )
     }

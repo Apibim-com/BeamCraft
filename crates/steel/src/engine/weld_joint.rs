@@ -5,14 +5,14 @@
 //! line, with the directions the cross-section is built along.
 //!
 //! The kernel gives the lines where the two bodies meet and the open space beside each. A fillet
-//! weld needs a corner between the two surfaces; a butt weld takes any of the lines. The side of
-//! a line is the direction the joint opens to: the longest line faces the `arrow` side, the lines
-//! that face the opposite way are the `other` side, and `both` is the two together. The whole
-//! outline is taken for an all-around weld.
+//! weld needs a corner between the two surfaces; a groove weld goes in along the face where they
+//! touch, as its own module decides. The side of a line is the direction the joint opens to: the
+//! longest line faces the `arrow` side, the lines that face the opposite way are the `other` side,
+//! and `both` is the two together. The whole outline is taken for an all-around weld.
 
 use crate::engine::check::{CONTACT_LIMITS, CONTACT_TOLERANCE_MM};
 use crate::model::command::{
-    WeldGeometry, WeldLine, WeldRun, WeldSide, WeldSpec, WeldType, validate_weld_path,
+    WeldGeometry, WeldGroove, WeldLine, WeldRun, WeldSide, WeldSpec, WeldType, validate_weld_path,
 };
 use beamcraft_engine::solid::rotate_vector;
 use beamcraft_kernel::joint::{JointEdge, joint_edges};
@@ -21,6 +21,8 @@ use beamcraft_model::command::{CommandError, Placement};
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::limits::MAX_WELD_PATH_POINTS;
 use std::cmp::Ordering;
+
+use super::weld_groove::{self, Unfit, complete};
 
 type Vector = [f64; 3];
 
@@ -79,6 +81,19 @@ pub enum JointLine {
     Apart,
     /// The parts meet, but nowhere in a way the weld type fits.
     NoUsableEdge,
+    /// A full penetration weld on a line whose thickness is not known.
+    NoThickness,
+    /// The root face of the weld is as thick as the joint.
+    TooThin,
+}
+
+impl From<Unfit> for JointLine {
+    fn from(unfit: Unfit) -> Self {
+        match unfit {
+            Unfit::NoThickness => Self::NoThickness,
+            Unfit::TooThin => Self::TooThin,
+        }
+    }
 }
 
 impl JointLine {
@@ -97,11 +112,18 @@ impl JointLine {
                 "the parts do not touch; move them together or give the weld line by points",
             ),
             (Self::NoUsableEdge, WeldType::Fillet) => refused(
-                "the parts meet flush, without a corner for a fillet weld on this side; use a butt weld",
+                "the parts meet flush, without a corner for a fillet weld on this side; use a groove weld",
             ),
-            (Self::NoUsableEdge, WeldType::Butt) => {
+            (Self::NoUsableEdge, WeldType::V | WeldType::U) => refused(
+                "a V or U groove needs two parts that meet edge to edge on this side; use a bevel or J groove in a corner",
+            ),
+            (Self::NoUsableEdge, _) => {
                 refused("the parts meet without an edge for a weld on this side")
             }
+            (Self::NoThickness, _) => refused(
+                "the thickness of the joint is not known along this line; give the depth of the weld",
+            ),
+            (Self::TooThin, _) => refused("the root face leaves no groove in this thickness"),
         }
     }
 
@@ -109,20 +131,20 @@ impl JointLine {
     pub fn followed(self) -> Vec<WeldRun> {
         match self {
             Self::Runs(runs) => runs,
-            Self::Apart | Self::NoUsableEdge => Vec::new(),
+            Self::Apart | Self::NoUsableEdge | Self::NoThickness | Self::TooThin => Vec::new(),
         }
     }
 }
 
-fn dot([ax, ay, az]: Vector, [bx, by, bz]: Vector) -> f64 {
+pub(super) fn dot([ax, ay, az]: Vector, [bx, by, bz]: Vector) -> f64 {
     ax * bx + ay * by + az * bz
 }
 
-fn sub([ax, ay, az]: Vector, [bx, by, bz]: Vector) -> Vector {
+pub(super) fn sub([ax, ay, az]: Vector, [bx, by, bz]: Vector) -> Vector {
     [ax - bx, ay - by, az - bz]
 }
 
-fn along([ax, ay, az]: Vector, [bx, by, bz]: Vector, t: f64) -> Vector {
+pub(super) fn along([ax, ay, az]: Vector, [bx, by, bz]: Vector, t: f64) -> Vector {
     [ax + bx * t, ay + by * t, az + bz * t]
 }
 
@@ -168,8 +190,7 @@ pub fn joint_line(
     match &geometry.line {
         WeldLine::Manual(points) => {
             // An undecided joint only leaves the line its upright frame.
-            manual_run(points, spec.weld_type, &edges.unwrap_or_default())
-                .map(|run| JointLine::Runs(vec![run]))
+            manual_run(points, spec, &edges.unwrap_or_default())
         }
         WeldLine::Contact => {
             let edges = edges.map_err(|_| {
@@ -184,25 +205,38 @@ pub fn joint_line(
     }
 }
 
-fn fits(edge: &JointEdge, weld_type: WeldType) -> bool {
-    match weld_type {
-        WeldType::Fillet => FILLET_ANGLES.contains(&edge.angle_rad),
-        WeldType::Butt => true,
+/// The joint lines a weld of this type can lie on.
+fn usable(edges: &[JointEdge], weld_type: WeldType) -> Vec<&JointEdge> {
+    let mut lines = if weld_type.is_groove() {
+        weld_groove::usable(edges, weld_type)
+    } else {
+        let corner = |edge: &&JointEdge| FILLET_ANGLES.contains(&edge.angle_rad);
+        edges.iter().filter(corner).collect()
+    };
+    lines.retain(|edge| edge.length_mm() >= MIN_EDGE_MM);
+    lines
+}
+
+/// The cross-section on a joint line: its two directions, and the groove of a groove weld.
+type Frame = ([Vector; 2], Option<WeldGroove>);
+
+/// The cross-section of the weld on one of the joint lines it takes, `chosen`.
+fn frame_on(
+    edge: &JointEdge,
+    edges: &[JointEdge],
+    chosen: &[&JointEdge],
+    spec: &WeldSpec,
+) -> Result<Frame, Unfit> {
+    match &spec.groove {
+        None => Ok((edge.legs, None)),
+        Some(groove) => weld_groove::on_edge(edge, edges, chosen, spec, groove)
+            .map(|(legs, groove)| (legs, Some(groove))),
     }
 }
 
-/// The directions of the cross-section on a joint line.
-fn legs_on(edge: &JointEdge, weld_type: WeldType, tangent: Vector) -> Option<[Vector; 2]> {
-    match weld_type {
-        WeldType::Fillet => {
-            let [first, second] = edge.legs;
-            Some([across(first, tangent)?, across(second, tangent)?])
-        }
-        WeldType::Butt => {
-            let depth = across(edge.inward, tangent)?;
-            Some([unit(cross(tangent, depth))?, depth])
-        }
-    }
+/// The directions of a segment, square to it.
+fn squared([first, second]: [Vector; 2], tangent: Vector) -> Option<[Vector; 2]> {
+    Some([across(first, tangent)?, across(second, tangent)?])
 }
 
 /// The direction a joint line opens to: away from the inside of the joint.
@@ -219,10 +253,7 @@ fn contact_runs(
     if edges.is_empty() {
         return Ok(JointLine::Apart);
     }
-    let usable: Vec<&JointEdge> = edges
-        .iter()
-        .filter(|edge| edge.length_mm() >= MIN_EDGE_MM && fits(edge, spec.weld_type))
-        .collect();
+    let usable = usable(edges, spec.weld_type);
     // Equal lines are told apart by their direction in the main part, so the same joint always
     // has the same arrow side.
     let [x, y, z, w] = main_orientation;
@@ -262,22 +293,30 @@ fn contact_runs(
     if chosen.is_empty() {
         return Ok(JointLine::NoUsableEdge);
     }
-    let runs = chain(&chosen, spec.weld_type)?;
+    let framed = chosen
+        .iter()
+        .map(|edge| Ok((*edge, frame_on(edge, edges, &chosen, spec)?)))
+        .collect::<Result<Vec<_>, Unfit>>();
+    let framed = match framed {
+        Ok(framed) => framed,
+        Err(unfit) => return Ok(unfit.into()),
+    };
+    let runs = chain(&framed)?;
     validate_weld_runs(&runs)?;
     Ok(JointLine::Runs(runs))
 }
 
 /// Joins lines that share an end into runs, in the order the lines were found.
-fn chain(edges: &[&JointEdge], weld_type: WeldType) -> Result<Vec<WeldRun>, CommandError> {
+fn chain(edges: &[(&JointEdge, Frame)]) -> Result<Vec<WeldRun>, CommandError> {
     let near = |a: Vector, b: Vector| {
         let d = sub(a, b);
         dot(d, d) <= JOIN_MM * JOIN_MM
     };
-    let mut left: Vec<&JointEdge> = edges.to_vec();
+    let mut left = edges.to_vec();
     let mut runs = Vec::new();
     while !left.is_empty() {
         let seed = left.remove(0);
-        let [from, to] = seed.points;
+        let [from, to] = seed.0.points;
         let mut points = std::collections::VecDeque::from([from, to]);
         let mut members = std::collections::VecDeque::from([seed]);
         while let (Some(&head), Some(&tail)) = (points.front(), points.back()) {
@@ -285,7 +324,7 @@ fn chain(edges: &[&JointEdge], weld_type: WeldType) -> Result<Vec<WeldRun>, Comm
             if members.len() > 2 && near(head, tail) {
                 break;
             }
-            let next = left.iter().enumerate().find_map(|(at, edge)| {
+            let next = left.iter().enumerate().find_map(|(at, (edge, _))| {
                 let [from, to] = edge.points;
                 if near(from, tail) {
                     Some((at, true, to))
@@ -315,13 +354,17 @@ fn chain(edges: &[&JointEdge], weld_type: WeldType) -> Result<Vec<WeldRun>, Comm
         let legs = points_mm
             .windows(2)
             .zip(&members)
-            .map(|(pair, edge)| {
+            .map(|(pair, (_, (legs, _)))| {
                 let &[from, to] = pair else { return None };
-                legs_on(edge, weld_type, tangent(from, to)?)
+                squared(*legs, tangent(from, to)?)
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(undirected)?;
-        runs.push(WeldRun { points_mm, legs });
+        runs.push(WeldRun {
+            points_mm,
+            legs,
+            grooves: members.iter().filter_map(|(_, (_, g))| *g).collect(),
+        });
     }
     Ok(runs)
 }
@@ -336,28 +379,44 @@ fn undirected() -> CommandError {
 
 fn manual_run(
     points: &[Vector],
-    weld_type: WeldType,
+    spec: &WeldSpec,
     edges: &[JointEdge],
-) -> Result<WeldRun, CommandError> {
+) -> Result<JointLine, CommandError> {
     validate_weld_path(points)?;
-    let legs = points
+    let usable = usable(edges, spec.weld_type);
+    let segments = points
         .windows(2)
         .map(|pair| {
             let &[from, to] = pair else { return None };
             let tangent = tangent(from, to)?;
-            edges
+            let frame = usable
                 .iter()
-                .filter(|edge| fits(edge, weld_type))
                 .find(|edge| lies_on(from, edge) && lies_on(to, edge))
-                .and_then(|edge| legs_on(edge, weld_type, tangent))
-                .or_else(|| upright(tangent, weld_type))
+                .map(|edge| frame_on(edge, edges, &[], spec));
+            let frame = match (frame, &spec.groove) {
+                (Some(frame), _) => frame,
+                (None, None) => Ok((upright(tangent, spec.weld_type)?, None)),
+                (None, Some(groove)) => {
+                    let legs = upright(tangent, spec.weld_type)?;
+                    weld_groove::free(spec, groove).map(|groove| (legs, Some(groove)))
+                }
+            };
+            Some(match frame {
+                Ok((legs, groove)) => Ok((squared(legs, tangent)?, groove)),
+                Err(unfit) => Err(unfit),
+            })
         })
-        .collect::<Option<Vec<_>>>()
+        .collect::<Option<Result<Vec<Frame>, Unfit>>>()
         .ok_or_else(undirected)?;
-    Ok(WeldRun {
+    let segments = match segments {
+        Ok(segments) => segments,
+        Err(unfit) => return Ok(unfit.into()),
+    };
+    Ok(JointLine::Runs(vec![WeldRun {
         points_mm: points.to_vec(),
-        legs,
-    })
+        legs: segments.iter().map(|(legs, _)| *legs).collect(),
+        grooves: segments.iter().filter_map(|(_, groove)| *groove).collect(),
+    }]))
 }
 
 /// Whether a point lies on a joint line within the contact tolerance.
@@ -383,11 +442,11 @@ fn upright(tangent: Vector, weld_type: WeldType) -> Option<[Vector; 2]> {
     let aside = unit(cross(up, tangent))?;
     Some(match weld_type {
         WeldType::Fillet => [aside, up],
-        WeldType::Butt => [aside, up.map(|x| -x)],
+        _ => [aside, up.map(|x| -x)],
     })
 }
 
-/// Whether two welds of one type lie on each other: somewhere they run along the same line, within
+/// Whether two welds, both fillets or both groove welds, lie on each other: somewhere they run along the same line, within
 /// the contact tolerance, and open the same way. Welds on the two sides of a plate, or one after
 /// the other on one line, do not.
 pub fn welds_overlap(weld_type: WeldType, first: &[WeldRun], second: &[WeldRun]) -> bool {
@@ -397,10 +456,10 @@ pub fn welds_overlap(weld_type: WeldType, first: &[WeldRun], second: &[WeldRun])
             .filter_map(|(pair, &[one, two])| {
                 let &[from, to] = pair else { return None };
                 // The way the section lies: between the legs of a fillet, down the depth of a
-                // butt weld.
+                // groove weld.
                 let section = match weld_type {
                     WeldType::Fillet => unit(along(one, two, 1.0))?,
-                    WeldType::Butt => two,
+                    _ => two,
                 };
                 Some((from, to, section))
             })
@@ -436,6 +495,15 @@ fn segments_overlap(
         dot(off, off) <= CONTACT_TOLERANCE_MM * CONTACT_TOLERANCE_MM
     };
     high - low > SHARED_MM && near(low) && near(high)
+}
+
+/// Admits the runs of a weld of `weld_type`: every segment has its groove, or none has.
+pub fn validate_weld_grooves(weld_type: WeldType, runs: &[WeldRun]) -> Result<(), CommandError> {
+    if complete(weld_type, runs) {
+        Ok(())
+    } else {
+        Err(undirected())
+    }
 }
 
 /// Admits the runs as one weld line: every run on its own, and all points together.
@@ -503,8 +571,8 @@ mod tests {
     fn spec(weld_type: WeldType, side: WeldSide) -> WeldSpec {
         WeldSpec {
             weld_type,
-            size_mm: 6.0,
-            width_mm: (weld_type == WeldType::Butt).then_some(4.0),
+            size_mm: Some(6.0),
+            groove: weld_type.usual_groove(),
             location: WeldLocation::Workshop,
             side,
         }
@@ -642,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn plates_end_to_end_refuse_a_fillet_and_take_a_butt_weld() {
+    fn plates_end_to_end_refuse_a_fillet_and_take_a_groove_weld() {
         let left = block([-100.0, 0.0, 0.0], [0.0, 200.0, 10.0]);
         let right = block([0.0, 0.0, 0.0], [100.0, 200.0, 10.0]);
         let contact = on(WeldLine::Contact, false);
@@ -654,15 +722,15 @@ mod tests {
         );
         assert_eq!(fillet, JointLine::NoUsableEdge);
         let refused = fillet.required(WeldType::Fillet).unwrap_err();
-        assert!(refused.message.contains("butt"), "{}", refused.message);
-        let butt = spec(WeldType::Butt, WeldSide::Arrow);
-        let runs = runs(line(&left, &right, &butt, &contact));
+        assert!(refused.message.contains("groove"), "{}", refused.message);
+        let square = spec(WeldType::Square, WeldSide::Arrow);
+        let runs = runs(line(&left, &right, &square, &contact));
         assert!((length(&runs) - 200.0).abs() < 1e-6);
-        let solid = solid(&butt, &runs).unwrap();
-        assert!((solid.volume_mm3() - 4.0 * 6.0 * 200.0).abs() < 1e-6);
+        let solid = solid(&square, &runs).unwrap();
+        assert!((solid.volume_mm3() - 2.0 * 6.0 * 200.0).abs() < 1e-6);
         for &[x, _, z] in solid.mesh().vertices() {
             // Centred on the joint, from one face of the plates into them.
-            assert!(x.abs() <= 2.0 + 1e-9);
+            assert!(x.abs() <= 1.0 + 1e-9);
             assert!((-1e-9..=10.0 + 1e-9).contains(&z));
         }
     }
@@ -816,6 +884,195 @@ mod tests {
         }
     }
 
+    /// A weld of the usual groove of its type, through the whole thickness.
+    fn full(weld_type: WeldType, side: WeldSide) -> WeldSpec {
+        WeldSpec {
+            size_mm: None,
+            ..spec(weld_type, side)
+        }
+    }
+
+    #[test]
+    fn full_penetration_goes_through_from_one_side_and_half_way_from_two() {
+        let left = block([-100.0, 0.0, 0.0], [0.0, 200.0, 10.0]);
+        let right = block([0.0, 0.0, 0.0], [100.0, 200.0, 10.0]);
+        let slope = 30.0_f64.to_radians().tan();
+        let made = |spec: &WeldSpec, all| {
+            let found = runs(line(&left, &right, spec, &on(WeldLine::Contact, all)));
+            let volume = solid(spec, &found).unwrap().volume_mm3();
+            (length(&found), volume)
+        };
+        let near = |(length, volume): (f64, f64), expected: (f64, f64)| {
+            assert!((length - expected.0).abs() < 1e-6, "{length} {expected:?}");
+            assert!((volume - expected.1).abs() < 0.1, "{volume} {expected:?}");
+        };
+        let single = full(WeldType::V, WeldSide::Arrow);
+        near(made(&single, false), (200.0, 100.0 * slope * 200.0));
+        // Both sides and every line are the same X: the ends of the seam are no lines of it.
+        let double = full(WeldType::V, WeldSide::Both);
+        let half = 25.0 * slope * 400.0;
+        near(made(&double, false), (400.0, half));
+        near(made(&double, true), (400.0, half));
+        // One prepared edge, on the secondary part only.
+        let bevel = full(WeldType::Bevel, WeldSide::Arrow);
+        near(made(&bevel, false), (200.0, 50.0 * 200.0));
+        let found = runs(line(&left, &right, &bevel, &on(WeldLine::Contact, false)));
+        for &[x, _, z] in solid(&bevel, &found).unwrap().mesh().vertices() {
+            assert!(x > -1e-6 && (-1e-6..=10.0 + 1e-6).contains(&z));
+        }
+        // A depth past the thickness ends with it; a root face as thick leaves nothing.
+        let deep = WeldSpec {
+            size_mm: Some(50.0),
+            ..single
+        };
+        near(made(&deep, false), (200.0, 100.0 * slope * 200.0));
+        let mut faced = single;
+        if let Some(groove) = &mut faced.groove {
+            groove.root_face_mm = 10.0;
+        }
+        let contact = on(WeldLine::Contact, false);
+        assert_eq!(line(&left, &right, &faced, &contact), JointLine::TooThin);
+        // By points the joint gives the thickness; off the joint nothing does.
+        let given = |points: [Vector; 2]| {
+            let geometry = on(WeldLine::Manual(points.to_vec()), false);
+            line(&left, &right, &single, &geometry)
+        };
+        let part = runs(given([[0.0, 50.0, 10.0], [0.0, 150.0, 10.0]]));
+        assert!((part[0].grooves[0].depth_mm - 10.0).abs() < 1e-6);
+        let off = given([[30.0, 50.0, 10.0], [30.0, 150.0, 10.0]]);
+        assert_eq!(off, JointLine::NoThickness);
+    }
+
+    #[test]
+    fn in_a_corner_only_the_standing_part_is_prepared() {
+        let contact = on(WeldLine::Contact, false);
+        for weld_type in [WeldType::V, WeldType::U] {
+            let spec = full(weld_type, WeldSide::Arrow);
+            let refused = line(&base(), &rib(), &spec, &contact);
+            assert_eq!(refused, JointLine::NoUsableEdge);
+        }
+        // Whichever part is named first, the groove is in the rib, above the base.
+        for (main, secondary) in [(base(), rib()), (rib(), base())] {
+            for weld_type in [WeldType::Bevel, WeldType::J] {
+                let spec = full(weld_type, WeldSide::Both);
+                let found = runs(line(&main, &secondary, &spec, &contact));
+                assert_eq!(found.len(), 2);
+                for groove in found.iter().flat_map(|run| &run.grooves) {
+                    assert!((groove.depth_mm - 5.0).abs() < 1e-6);
+                }
+                for &[x, _, z] in solid(&spec, &found).unwrap().mesh().vertices() {
+                    assert!(z > -1e-6 && x.abs() < 5.0 + 0.001, "{x} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_plate_of_a_section_is_penetrated_by_its_own_thickness() {
+        // An I section, flanges of 12 and a web of 8, on a base plate.
+        let section = prism(
+            &[
+                [-50.0, -100.0],
+                [50.0, -100.0],
+                [50.0, -88.0],
+                [4.0, -88.0],
+                [4.0, 88.0],
+                [50.0, 88.0],
+                [50.0, 100.0],
+                [-50.0, 100.0],
+                [-50.0, 88.0],
+                [-4.0, 88.0],
+                [-4.0, -88.0],
+                [-50.0, -88.0],
+            ],
+            10.0,
+            500.0,
+        );
+        let plate = block([-150.0, -150.0, 0.0], [150.0, 150.0, 10.0]);
+        let spec = full(WeldType::Bevel, WeldSide::Both);
+        let found = runs(line(&plate, &section, &spec, &on(WeldLine::Contact, true)));
+        solid(&spec, &found).unwrap();
+        let along = |depth: f64| -> f64 {
+            found
+                .iter()
+                .flat_map(|run| run.points_mm.windows(2).zip(&run.grooves))
+                .filter(|(_, groove)| (groove.depth_mm - depth).abs() < 1e-6)
+                .map(|(pair, _)| {
+                    let d = sub(pair[1], pair[0]);
+                    dot(d, d).sqrt()
+                })
+                .sum()
+        };
+        assert!((along(4.0) - 2.0 * 176.0).abs() < 1e-6);
+        assert!((along(6.0) - 2.0 * (100.0 + 92.0)).abs() < 1e-6);
+        // The tips of the flanges are the ends of their strips.
+        assert!((length(&found) - 352.0 - 384.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_tube_is_penetrated_by_its_wall_all_around() {
+        let ring = |radius: f64| -> Vec<[f64; 2]> {
+            (0..48)
+                .map(|i| {
+                    let (y, x) = (f64::from(i) * std::f64::consts::TAU / 48.0).sin_cos();
+                    [radius * x, radius * y]
+                })
+                .collect()
+        };
+        let tube = {
+            use beamcraft_kernel::profile::{Cavity, Point2, extrude};
+            let points = |ring: Vec<[f64; 2]>| -> Vec<Point2> {
+                ring.into_iter().map(|[x, y]| Point2 { x, y }).collect()
+            };
+            let mut hole = points(ring(96.0));
+            hole.reverse();
+            let solid = extrude(&points(ring(100.0)), &[Cavity::polygon(hole)], 300.0).unwrap();
+            TriMesh::from_blob(solid.mesh().blob()).unwrap()
+        };
+        let plate = block([-150.0, -150.0, -20.0], [150.0, 150.0, 0.0]);
+        let spec = full(WeldType::Bevel, WeldSide::Arrow);
+        let found = runs(line(&plate, &tube, &spec, &on(WeldLine::Contact, true)));
+        solid(&spec, &found).unwrap();
+        // The outside and the inside meet half way through the wall.
+        assert_eq!(found.len(), 2);
+        for groove in found.iter().flat_map(|run| &run.grooves) {
+            assert!((groove.depth_mm - 2.0).abs() < 0.01, "{groove:?}");
+        }
+    }
+
+    #[test]
+    fn a_rib_cut_clear_of_a_bend_has_no_stubs_at_the_cut() {
+        // A bent plate of 8 mm on an inner radius of 8, and a rib in its corner cut by 12.
+        let arc = |radius: f64, from: i32, to: i32| {
+            let turn = move |i: i32| f64::from(from + (to - from) * i / 8).to_radians();
+            (0..=8).map(move |i| {
+                let (sine, cosine) = turn(i).sin_cos();
+                [16.0 + radius * cosine, 16.0 + radius * sine]
+            })
+        };
+        let mut section: Vec<[f64; 2]> = arc(16.0, 180, 270).collect();
+        section.extend([[200.0, 0.0], [200.0, 8.0]]);
+        section.extend(arc(8.0, 270, 180));
+        section.extend([[8.0, 100.0], [0.0, 100.0]]);
+        let bent = prism(&section, 0.0, 300.0);
+        let rib = prism(
+            &[
+                [20.0, 8.0],
+                [150.0, 8.0],
+                [150.0, 40.0],
+                [40.0, 80.0],
+                [8.0, 80.0],
+                [8.0, 20.0],
+            ],
+            100.0,
+            108.0,
+        );
+        let spec = spec(WeldType::Fillet, WeldSide::Both);
+        let found = runs(line(&bent, &rib, &spec, &on(WeldLine::Contact, true)));
+        assert_eq!(found.len(), 2, "one around each straight side: {found:?}");
+        assert!((length(&found) - 2.0 * (130.0 + 60.0) - 4.0 * 8.0).abs() < 1.0);
+    }
+
     #[test]
     fn a_stiffener_is_welded_to_the_web_and_both_flanges() {
         // A channel open to +X; the stiffener fills it, clear of the inner corners.
@@ -848,7 +1105,7 @@ mod tests {
                 0.0,
                 10.0,
             );
-            for weld_type in [WeldType::Fillet, WeldType::Butt] {
+            for weld_type in [WeldType::Fillet, WeldType::Square] {
                 let around = |on_all| {
                     let spec = spec(weld_type, WeldSide::Both);
                     let geometry = on(WeldLine::Contact, on_all);
@@ -856,12 +1113,13 @@ mod tests {
                     solid(&spec, &found).unwrap();
                     length(&found)
                 };
-                // The web and both flanges on both faces of the plate; all around adds the six
-                // short lines across the thickness at their ends.
+                // The web and both flanges on both faces of the plate; all around a fillet weld
+                // adds the six short lines across the thickness at their ends.
                 let faces = 2.0 * (140.0 + 60.0 + 60.0);
                 assert!((around(false) - faces).abs() < 1e-6, "{gap} {weld_type:?}");
+                let ends = if weld_type.is_groove() { 0.0 } else { 60.0 };
                 assert!(
-                    (around(true) - faces - 60.0).abs() < 1e-6,
+                    (around(true) - faces - ends).abs() < 1e-6,
                     "{gap} {weld_type:?}"
                 );
             }

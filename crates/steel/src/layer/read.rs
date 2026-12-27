@@ -10,8 +10,8 @@
 use super::definition::{
     FastenerDef, PROFILE_KINDS, RectangleProfileDef, SectionProfileDef, read_definition,
 };
-use super::{BoltGroup, WeldPath};
-use crate::model::command::CutRecord;
+use super::{BoltGroup, GrooveRecord, WeldPath};
+use crate::model::command::{CutRecord, Groove, WeldLocation, WeldSide, WeldSpec, WeldType};
 use crate::model::{command::KeepSide, fastener::FastenerKind, fastener::FastenerSpec};
 use beamcraft_layer_engine::authored::seam::read::{
     cap, definition, finite, link, number, optional, optional_number, points, relationship,
@@ -559,7 +559,7 @@ pub(super) fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
 /// of at least 2 and together at most 1024 points, finite and within the coordinate cap,
 /// consecutive points at least the minimum apart, and two unit directions for each segment. Only
 /// a line found from the contact may be without runs.
-pub(super) fn weld_path(path: &WeldPath) -> Result<(), Diagnostic> {
+pub(super) fn weld_path(path: &WeldPath, grooved: bool) -> Result<(), Diagnostic> {
     if !matches!(path.source.as_str(), "contact" | "manual")
         || !matches!(
             path.contour.as_str(),
@@ -575,6 +575,7 @@ pub(super) fn weld_path(path: &WeldPath) -> Result<(), Diagnostic> {
         if run.points_mm.len() < 2
             || total > MAX_WELD_PATH_POINTS
             || run.legs.len().checked_add(1) != Some(run.points_mm.len())
+            || run.grooves.len() != if grooved { run.legs.len() } else { 0 }
         {
             return Err(invalid());
         }
@@ -585,6 +586,15 @@ pub(super) fn weld_path(path: &WeldPath) -> Result<(), Diagnostic> {
         for (from, to) in run.points_mm.iter().zip(run.points_mm.iter().skip(1)) {
             let squared: f64 = from.iter().zip(to).map(|(a, b)| (b - a) * (b - a)).sum();
             if squared < MIN_WELD_SEGMENT_MM * MIN_WELD_SEGMENT_MM {
+                return Err(invalid());
+            }
+        }
+        for groove in &run.grooves {
+            weld_size(groove.depth_mm)?;
+            finite([groove.root_face_mm, groove.root_start_mm])?;
+            if !(0.0..=groove.depth_mm).contains(&groove.root_face_mm)
+                || !(-1000.0..=0.0).contains(&groove.root_start_mm)
+            {
                 return Err(invalid());
             }
         }
@@ -599,8 +609,8 @@ pub(super) fn weld_path(path: &WeldPath) -> Result<(), Diagnostic> {
 }
 
 /// The weld properties of a loaded `connection` (A06): every one is authored, with a supported
-/// token, and the size is finite in `(0, 1000]`; a butt weld and only a butt weld has a width. A
-/// connection without them is not a weld this slice can read, so it is refused rather than
+/// token, and the size is finite in `(0, 1000]`; a groove weld and only a groove weld has a groove,
+/// and it alone may go without a size, as full penetration. A connection without them is not a weld this slice can read, so it is refused rather than
 /// guessed. The optional line (A15) is read as a whole and refused in part.
 pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
     let has = |name: &str| p.properties.iter().any(|v| v.name == name);
@@ -610,13 +620,35 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
         text(p, "steel:weld:location", "token")?,
         text(p, "steel:weld:side", "token")?,
     )?;
-    weld_size(number(p, "steel:weld:sizeMm")?)?;
-    if has("steel:weld:widthMm") != (weld_type == "butt") {
-        return Err(invalid());
-    }
-    if weld_type == "butt" {
-        weld_size(number(p, "steel:weld:widthMm")?)?;
-    }
+    let size_mm = if has("steel:weld:sizeMm") {
+        Some(number(p, "steel:weld:sizeMm")?)
+    } else {
+        None
+    };
+    let parts = [
+        "steel:weld:penetration",
+        "steel:weld:gapMm",
+        "steel:weld:rootFaceMm",
+        "steel:weld:grooveAngleRad",
+        "steel:weld:grooveRadiusMm",
+    ];
+    let groove = match parts.iter().filter(|name| has(name)).count() {
+        0 => None,
+        5 => {
+            let penetration = text(p, "steel:weld:penetration", "token")?;
+            if penetration != if size_mm.is_some() { "partial" } else { "full" } {
+                return Err(invalid());
+            }
+            Some(GrooveRecord {
+                gap_mm: number(p, "steel:weld:gapMm")?,
+                root_face_mm: number(p, "steel:weld:rootFaceMm")?,
+                angle_rad: number(p, "steel:weld:grooveAngleRad")?,
+                radius_mm: number(p, "steel:weld:grooveRadiusMm")?,
+            })
+        }
+        _ => return Err(invalid()),
+    };
+    weld_groove(weld_type, size_mm, groove.as_ref())?;
     let line = [
         "steel:weld:pathMm",
         "steel:weld:pathCounts",
@@ -625,10 +657,17 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
     let stored = line.iter().filter(|name| has(name)).count();
     if !has("steel:weld:pathSource") {
         // A line or symbol data without its source has no supported meaning.
-        if stored > 0 || has("steel:weld:allAround") || has("steel:weld:contour") {
+        if stored > 0
+            || has("steel:weld:groovesMm")
+            || has("steel:weld:allAround")
+            || has("steel:weld:contour")
+        {
             return Err(invalid());
         }
         return Ok(());
+    }
+    if has("steel:weld:groovesMm") != (groove.is_some() && stored == line.len()) {
+        return Err(invalid());
     }
     let runs = if stored == line.len() {
         let Value::Array(counts) = required(p, "steel:weld:pathCounts", "int[]")? else {
@@ -645,6 +684,10 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
             &points(p, "steel:weld:pathMm")?,
             &counts,
             &points(p, "steel:weld:legsMm")?,
+            groove
+                .map(|_| points(p, "steel:weld:groovesMm"))
+                .transpose()?
+                .as_deref(),
         );
         // Stored but empty is not the same as absent.
         runs.filter(|runs| !runs.is_empty()).ok_or_else(invalid)?
@@ -658,15 +701,44 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
         "false" => false,
         _ => return Err(invalid()),
     };
-    weld_path(&WeldPath {
+    let path = WeldPath {
         source: text(p, "steel:weld:pathSource", "token")?.to_owned(),
         runs,
         all_around,
         contour: text(p, "steel:weld:contour", "token")?.to_owned(),
-    })
+    };
+    weld_path(&path, groove.is_some())
+}
+
+/// The size and the groove of a weld by the rules of its type, as the command admits them.
+pub(super) fn weld_groove(
+    weld_type: &str,
+    size_mm: Option<f64>,
+    groove: Option<&GrooveRecord>,
+) -> Result<(), Diagnostic> {
+    let spec = WeldSpec {
+        weld_type: WeldType::parse(weld_type).ok_or_else(unsupported)?,
+        size_mm,
+        groove: groove.map(|g| Groove {
+            gap_mm: g.gap_mm,
+            root_face_mm: g.root_face_mm,
+            angle_rad: g.angle_rad,
+            radius_mm: g.radius_mm,
+        }),
+        // Neither takes part in the rules.
+        location: WeldLocation::Workshop,
+        side: WeldSide::Arrow,
+    };
+    if let Some(size) = size_mm {
+        weld_size(size)?;
+    }
+    finite(groove.map_or([0.0; 4], |g| {
+        [g.gap_mm, g.root_face_mm, g.angle_rad, g.radius_mm]
+    }))?;
+    spec.validate().map_err(|_| invalid())
 }
 pub(super) fn weld_tokens(weld_type: &str, location: &str, side: &str) -> Result<(), Diagnostic> {
-    if !matches!(weld_type, "fillet" | "butt") {
+    if WeldType::parse(weld_type).is_none() {
         return Err(unsupported());
     }
     if !matches!(location, "workshop" | "site") || !matches!(side, "arrow" | "other" | "both") {

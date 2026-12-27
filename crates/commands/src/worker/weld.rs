@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use session::Refusal;
 use std::path::{Path, PathBuf};
 use steel::model::command::{
-    CreateWeld, UpdateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLine, WeldLineEdit,
-    WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
+    CreateWeld, Groove, GrooveEdit, UpdateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLine,
+    WeldLineEdit, WeldLocation, WeldSide, WeldSizeEdit, WeldSpec, WeldSymbol, WeldType,
 };
 
 /// Carries an enumeration of the weld command as its stored token.
@@ -85,6 +85,50 @@ impl WeldPath {
     }
 }
 
+/// The size an edit gives a weld.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum WeldSize {
+    /// Leg or depth in millimetres.
+    Mm(f64),
+    /// Full penetration.
+    Full,
+}
+
+/// The groove of a weld as the window sends and shows it; a dimension its type lacks is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeldGrooveValues {
+    /// Root gap in millimetres.
+    pub gap_mm: f64,
+    /// Root face in millimetres.
+    pub root_face_mm: f64,
+    /// Groove angle in radians.
+    pub angle_rad: f64,
+    /// Root radius in millimetres.
+    pub radius_mm: f64,
+}
+
+impl From<Groove> for WeldGrooveValues {
+    fn from(groove: Groove) -> Self {
+        Self {
+            gap_mm: groove.gap_mm,
+            root_face_mm: groove.root_face_mm,
+            angle_rad: groove.angle_rad,
+            radius_mm: groove.radius_mm,
+        }
+    }
+}
+
+impl From<WeldGrooveValues> for Groove {
+    fn from(values: WeldGrooveValues) -> Self {
+        Self {
+            gap_mm: values.gap_mm,
+            root_face_mm: values.root_face_mm,
+            angle_rad: values.angle_rad,
+            radius_mm: values.radius_mm,
+        }
+    }
+}
+
 /// Creates a weld on two parts selected in the model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewWeld {
@@ -100,13 +144,14 @@ pub struct NewWeld {
     /// Secondary part identity.
     #[serde(with = "crate::view::identity")]
     pub secondary: ElementId,
-    /// Fillet or butt.
+    /// The weld type.
     #[serde(with = "type_wire")]
     pub weld_type: WeldType,
-    /// Leg of a fillet weld or depth of a butt weld in millimetres.
-    pub size_mm: f64,
-    /// Width of a butt weld in millimetres.
-    pub width_mm: Option<f64>,
+    /// Leg of a fillet weld or depth of a groove weld in millimetres; `None` for full
+    /// penetration.
+    pub size_mm: Option<f64>,
+    /// The groove of a weld that is not a fillet.
+    pub groove: Option<WeldGrooveValues>,
     /// Workshop or site.
     #[serde(with = "location_wire")]
     pub location: WeldLocation,
@@ -137,10 +182,10 @@ pub struct WeldPatch {
     /// New type.
     #[serde(with = "type_wire::option")]
     pub weld_type: Option<WeldType>,
-    /// New size in millimetres.
-    pub size_mm: Option<f64>,
-    /// New width of a butt weld in millimetres.
-    pub width_mm: Option<f64>,
+    /// New size.
+    pub size: Option<WeldSize>,
+    /// New groove as a whole.
+    pub groove: Option<WeldGrooveValues>,
     /// New location.
     #[serde(with = "location_wire::option")]
     pub location: Option<WeldLocation>,
@@ -170,13 +215,14 @@ pub struct WeldRow {
     /// The part welded to it.
     #[serde(with = "crate::view::identity")]
     pub secondary: ElementId,
-    /// Fillet or butt.
+    /// The weld type.
     #[serde(with = "type_wire")]
     pub weld_type: WeldType,
-    /// Leg of a fillet weld or depth of a butt weld in millimetres.
-    pub size_mm: f64,
-    /// Width of a butt weld in millimetres.
-    pub width_mm: Option<f64>,
+    /// Leg of a fillet weld or depth of a groove weld in millimetres; `None` for full
+    /// penetration.
+    pub size_mm: Option<f64>,
+    /// The groove of a weld that is not a fillet.
+    pub groove: Option<WeldGrooveValues>,
     /// Workshop or site.
     #[serde(with = "location_wire")]
     pub location: WeldLocation,
@@ -215,7 +261,7 @@ impl From<WeldView> for WeldRow {
             secondary: weld.secondary,
             weld_type: weld.spec.weld_type,
             size_mm: weld.spec.size_mm,
-            width_mm: weld.spec.width_mm,
+            groove: weld.spec.groove.map(WeldGrooveValues::from),
             location: weld.spec.location,
             side: weld.spec.side,
             path,
@@ -303,7 +349,7 @@ pub(super) fn commit(request: NewWeld) -> Result<(Reply, Vec<u8>), Refusal> {
         weld: WeldSpec {
             weld_type: request.weld_type,
             size_mm: request.size_mm,
-            width_mm: request.width_mm,
+            groove: request.groove.map(Groove::from),
             location: request.location,
             side: request.side,
         },
@@ -326,8 +372,18 @@ pub(super) fn update(request: WeldPatch) -> Result<(Reply, Vec<u8>), Refusal> {
         target_id: request.target,
         name: request.name,
         weld_type: request.weld_type,
-        size_mm: request.size_mm,
-        width_mm: request.width_mm,
+        size: request.size.map(|size| match size {
+            WeldSize::Mm(size) => WeldSizeEdit::Mm(size),
+            WeldSize::Full => WeldSizeEdit::Full,
+        }),
+        groove: request
+            .groove
+            .map_or_else(GrooveEdit::default, |groove| GrooveEdit {
+                gap_mm: Some(groove.gap_mm),
+                root_face_mm: Some(groove.root_face_mm),
+                angle_rad: Some(groove.angle_rad),
+                radius_mm: Some(groove.radius_mm),
+            }),
         location: request.location,
         side: request.side,
         all_around: request.all_around,

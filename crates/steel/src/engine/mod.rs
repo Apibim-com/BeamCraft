@@ -38,4 +38,5 @@ pub mod transaction;
 pub mod transform;
 pub mod update;
 pub mod weld;
+pub mod weld_groove;
 pub mod weld_joint;

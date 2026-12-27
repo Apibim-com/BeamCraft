@@ -350,7 +350,7 @@ fn wrong_parts_and_properties_are_refused_with_nothing_written() {
     assert_eq!(with("--size", Some("1000.5")), "INVALID_ARGUMENT");
     assert_eq!(with("--size", Some("NaN")), "NON_FINITE_NUMBER");
     assert_eq!(with("--type", Some("plug")), "UNSUPPORTED_GEOMETRY");
-    assert_eq!(with("--type", Some("butt")), "INVALID_ARGUMENT");
+    assert_eq!(with("--size", Some("full")), "INVALID_ARGUMENT");
     assert_eq!(with("--colour", Some("red")), "INVALID_ARGUMENT");
     assert_eq!(f.welds().len(), 1);
 }
@@ -938,7 +938,7 @@ fn a_joint_without_a_line_for_the_weld_is_refused_with_nothing_written() {
         joint.f.rejected("create-weld", &args),
         "UNSUPPORTED_GEOMETRY"
     );
-    // Two plates end to end are flush: a fillet weld has no corner there, a butt weld fits.
+    // Two plates end to end are flush: a fillet weld has no corner there, a groove weld fits.
     let second = joint.f.ok(
         "create-plate",
         &[
@@ -959,11 +959,24 @@ fn a_joint_without_a_line_for_the_weld_is_refused_with_nothing_written() {
         joint.f.rejected("create-weld", &args),
         "UNSUPPORTED_GEOMETRY"
     );
-    args.extend_from_slice(&["--type", "butt"]);
+    args.extend_from_slice(&["--type", "square", "--gap", "0"]);
     assert_eq!(joint.f.rejected("create-weld", &args), "INVALID_ARGUMENT");
-    args.extend_from_slice(&["--width", "4"]);
+    args.pop();
+    args.push("4");
     joint.f.ok("create-weld", &args);
     joint.assert_solid(2, 800.0, 4.0 * 6.0 * 800.0);
+    // Full penetration of the 20 mm plates: half from each side, all of it from one.
+    joint.update(&["--type", "v", "--size", "full"]);
+    let slope = 30.0_f64.to_radians().tan();
+    joint.assert_solid(2, 800.0, 2.0 * 100.0 * slope * 400.0);
+    let weld = joint.read();
+    assert_eq!(text(&weld, "penetration"), "full");
+    assert_eq!(at(&weld, &["size_mm"]), &Json::Null);
+    joint.update(&["--side", "arrow", "--root-face", "2"]);
+    joint.assert_solid(1, 400.0, 18.0 * 18.0 * slope * 400.0);
+    joint.update(&["--size", "8"]);
+    joint.assert_solid(1, 400.0, 64.0 * slope * 400.0);
+    assert_eq!(text(&joint.read(), "penetration"), "partial");
 }
 
 #[test]
@@ -974,10 +987,10 @@ fn an_edit_changes_every_field_as_one_revision_and_one_undo_unit() {
         "--name",
         "W9",
         "--type",
-        "butt",
+        "square",
         "--size",
         "5",
-        "--width",
+        "--gap",
         "3",
         "--location",
         "site",
@@ -998,23 +1011,24 @@ fn an_edit_changes_every_field_as_one_revision_and_one_undo_unit() {
     let after = joint.read();
     for (key, value) in [
         ("name", "W9"),
-        ("type", "butt"),
+        ("type", "square"),
         ("size_mm", "5"),
-        ("width_mm", "3"),
+        ("penetration", "partial"),
         ("location", "site"),
         ("side", "arrow"),
         ("contour", "flush"),
     ] {
         assert_eq!(text(&after, key), value);
     }
-    joint.assert_solid(1, 420.0, 15.0 * 420.0);
+    // Along both sides of the rib; the ends of the strip are filled by them.
+    joint.assert_solid(2, 400.0, 15.0 * 400.0);
     joint.f.ok("undo-revision", &[]);
     assert_eq!(joint.read(), before);
     joint.f.ok("redo-revision", &[]);
     assert_eq!(joint.read(), after);
-    // Back to a fillet weld: the width goes with the type.
+    // Back to a fillet weld: the groove goes with the type.
     joint.update(&["--type", "fillet"]);
-    assert_eq!(at(&joint.read(), &["width_mm"]), &Json::Null);
+    assert_eq!(at(&joint.read(), &["groove"]), &Json::Null);
     // The line can be given by points or taken away.
     joint.update(&["--path", "95,150,20;95,250,20"]);
     assert_eq!(text(&joint.read(), "path_source"), "manual");
@@ -1029,8 +1043,8 @@ fn a_wrong_edit_is_refused_and_a_repeated_one_replays() {
     assert_eq!(joint.refused(&[]), "INVALID_ARGUMENT");
     assert_eq!(joint.refused(&["--size", "6"]), "INVALID_ARGUMENT");
     assert_eq!(joint.refused(&["--size", "0"]), "INVALID_ARGUMENT");
-    assert_eq!(joint.refused(&["--width", "4"]), "INVALID_ARGUMENT");
-    assert_eq!(joint.refused(&["--type", "butt"]), "INVALID_ARGUMENT");
+    assert_eq!(joint.refused(&["--gap", "4"]), "INVALID_ARGUMENT");
+    assert_eq!(joint.refused(&["--size", "full"]), "INVALID_ARGUMENT");
     assert_eq!(joint.refused(&["--type", "plug"]), "UNSUPPORTED_GEOMETRY");
     let args = ["--target", &joint.base, "--size", "8"];
     assert_eq!(joint.f.rejected("update-weld", &args), "NOT_FOUND");

@@ -3088,14 +3088,24 @@ fn push_f64(bytes: &mut Vec<u8>, value: f64) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// The supported weld types. Every other type (a prepared butt, plug, spot and so on) is not
-/// modelled and has no token here, so it cannot be requested.
+/// The supported weld types: the fillet weld and the groove (butt) welds, named by the shape of
+/// the prepared edges as in ISO 2553 and AWS A2.4. Every other type (flare, plug, spot and so on)
+/// is not modelled and has no token here, so it cannot be requested. A double weld (X, K, double
+/// U) is the same type on both sides of the joint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeldType {
     /// A fillet weld: a triangle in the corner between two surfaces.
     Fillet,
-    /// A square butt weld, without edge preparation: a rectangle along the joint.
-    Butt,
+    /// A groove weld between square edges, without edge preparation.
+    Square,
+    /// Both edges bevelled.
+    V,
+    /// One edge bevelled.
+    Bevel,
+    /// Both edges cut to a round root.
+    U,
+    /// One edge cut to a round root.
+    J,
 }
 
 /// Where a weld is made. It is always authored explicitly; there is no default.
@@ -3124,16 +3134,59 @@ impl WeldType {
     pub const fn as_token(self) -> &'static str {
         match self {
             Self::Fillet => "fillet",
-            Self::Butt => "butt",
+            Self::Square => "square",
+            Self::V => "v",
+            Self::Bevel => "bevel",
+            Self::U => "u",
+            Self::J => "j",
         }
     }
     /// Parses an exact token.
     pub fn parse(token: &str) -> Option<Self> {
-        match token {
-            "fillet" => Some(Self::Fillet),
-            "butt" => Some(Self::Butt),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|t| t.as_token() == token)
+    }
+    /// Every supported type.
+    pub const ALL: [Self; 6] = [
+        Self::Fillet,
+        Self::Square,
+        Self::V,
+        Self::Bevel,
+        Self::U,
+        Self::J,
+    ];
+    /// Whether the weld lies in a groove between the edges, and not in a corner.
+    pub const fn is_groove(self) -> bool {
+        !matches!(self, Self::Fillet)
+    }
+    /// Whether both edges are prepared; such a groove needs two parts that meet edge to edge.
+    pub const fn prepares_both(self) -> bool {
+        matches!(self, Self::V | Self::U)
+    }
+    /// Whether the groove has an angle.
+    pub const fn has_angle(self) -> bool {
+        matches!(self, Self::V | Self::Bevel | Self::U | Self::J)
+    }
+    /// Whether the groove has a root radius.
+    pub const fn has_radius(self) -> bool {
+        matches!(self, Self::U | Self::J)
+    }
+    /// The groove a new weld of this type starts with: the angles and radii AWS D1.1 details for
+    /// these grooves, on parts modelled in contact. `None` for a fillet weld.
+    pub const fn usual_groove(self) -> Option<Groove> {
+        let (gap_mm, degrees, radius_mm) = match self {
+            Self::Fillet => return None,
+            Self::Square => (2.0, 0.0, 0.0),
+            Self::V => (0.0, 60.0, 0.0),
+            Self::Bevel => (0.0, 45.0, 0.0),
+            Self::U => (0.0, 20.0, 6.0),
+            Self::J => (0.0, 45.0, 10.0),
+        };
+        Some(Groove {
+            gap_mm,
+            root_face_mm: 0.0,
+            angle_rad: degrees * std::f64::consts::PI / 180.0,
+            radius_mm,
+        })
     }
 }
 
@@ -3175,28 +3228,50 @@ impl WeldSide {
     }
 }
 
-/// The authored properties of one weld (A06).
+/// The groove between the edges of a weld that is not a fillet.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WeldSpec {
-    /// The weld type.
-    pub weld_type: WeldType,
-    /// The leg of a fillet weld or the depth of a butt weld, in millimetres: finite, greater
-    /// than 0 and at most [`WELD_SIZE_CAP_MM`].
-    pub size_mm: f64,
-    /// The width of the face of a butt weld in millimetres, with the bounds of the size.
-    /// Required for a butt weld and refused for a fillet weld.
-    pub width_mm: Option<f64>,
-    /// Workshop or site.
-    pub location: WeldLocation,
-    /// Arrow side, other side or both.
-    pub side: WeldSide,
+pub struct Groove {
+    /// Root gap (root opening): the distance between the edges at the root, at least 0. A square
+    /// groove is as wide as its gap, so it needs one.
+    pub gap_mm: f64,
+    /// Root face: how much of the thickness stays square at the root of a full penetration weld.
+    /// 0 for a partial penetration weld, which leaves the rest of the thickness anyway, and for
+    /// a square groove.
+    pub root_face_mm: f64,
+    /// The angle in radians: between the two edges of a V or U groove, of the one prepared edge
+    /// of a bevel or J groove; 0 for a square groove.
+    pub angle_rad: f64,
+    /// The root radius of a U or J groove; 0 for the others.
+    pub radius_mm: f64,
 }
 
-impl WeldSpec {
-    /// Admits the size and the width: finite values in `(0, WELD_SIZE_CAP_MM]`, a width exactly
-    /// when the weld is a butt weld.
-    pub fn validate(&self) -> Result<(), CommandError> {
-        let bounded = |value: f64, field: &'static str| {
+/// The widest slope of one prepared edge, in radians.
+const MAX_GROOVE_SLOPE_RAD: f64 = std::f64::consts::FRAC_PI_3 + 1e-9;
+
+impl Groove {
+    /// The slope of one prepared edge.
+    pub fn slope_rad(&self, weld_type: WeldType) -> f64 {
+        if weld_type.prepares_both() {
+            self.angle_rad / 2.0
+        } else {
+            self.angle_rad
+        }
+    }
+
+    fn validate(&self, weld_type: WeldType, full: bool) -> Result<(), CommandError> {
+        let refused = |field, message| {
+            Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                field,
+                message,
+            ))
+        };
+        for (value, field) in [
+            (self.gap_mm, "gap_mm"),
+            (self.root_face_mm, "root_face_mm"),
+            (self.angle_rad, "angle_rad"),
+            (self.radius_mm, "radius_mm"),
+        ] {
             if !value.is_finite() {
                 return Err(CommandError::new(
                     ErrorCode::NonFiniteNumber,
@@ -3205,29 +3280,94 @@ impl WeldSpec {
                 )
                 .with_rule("DV-ATTR-003"));
             }
-            if value <= 0.0 || value > WELD_SIZE_CAP_MM {
+            if !(0.0..=WELD_SIZE_CAP_MM).contains(&value) {
+                return refused(field, "a groove dimension is from 0 to 1000 mm");
+            }
+        }
+        if weld_type == WeldType::Square && self.gap_mm == 0.0 {
+            return refused("gap_mm", "a square groove weld needs a root gap");
+        }
+        if self.root_face_mm > 0.0 && (!full || weld_type == WeldType::Square) {
+            return refused(
+                "root_face_mm",
+                "only a prepared full penetration weld has a root face",
+            );
+        }
+        let slope = self.slope_rad(weld_type);
+        if weld_type.has_angle() != (slope > 0.0) || slope > MAX_GROOVE_SLOPE_RAD {
+            return refused(
+                "angle_rad",
+                "each prepared edge slopes by more than 0 and at most 60 degrees; a square groove has no angle",
+            );
+        }
+        if weld_type.has_radius() != (self.radius_mm > 0.0) {
+            return refused(
+                "radius_mm",
+                "a U or J groove needs a root radius and the others have none",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The authored properties of one weld (A06).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeldSpec {
+    /// The weld type.
+    pub weld_type: WeldType,
+    /// The leg of a fillet weld or the penetration depth of a groove weld, in millimetres:
+    /// finite, greater than 0 and at most [`WELD_SIZE_CAP_MM`]. `None` is a full penetration
+    /// groove weld, through the whole thickness of the joint; a fillet weld always has a size.
+    pub size_mm: Option<f64>,
+    /// The groove; present exactly when the weld is not a fillet.
+    pub groove: Option<Groove>,
+    /// Workshop or site.
+    pub location: WeldLocation,
+    /// Arrow side, other side or both.
+    pub side: WeldSide,
+}
+
+impl WeldSpec {
+    /// Whether a groove weld goes through the whole thickness; `None` for a fillet weld.
+    pub fn full_penetration(&self) -> Option<bool> {
+        self.weld_type.is_groove().then_some(self.size_mm.is_none())
+    }
+
+    /// Admits the size and the groove: finite values within their bounds, a groove exactly when
+    /// the weld is a groove weld, and a size unless the weld penetrates fully.
+    pub fn validate(&self) -> Result<(), CommandError> {
+        if let Some(size) = self.size_mm {
+            if !size.is_finite() {
+                return Err(CommandError::new(
+                    ErrorCode::NonFiniteNumber,
+                    "size_mm",
+                    "a weld dimension must be finite",
+                )
+                .with_rule("DV-ATTR-003"));
+            }
+            if size <= 0.0 || size > WELD_SIZE_CAP_MM {
                 return Err(CommandError::new(
                     ErrorCode::InvalidArgument,
-                    field,
+                    "size_mm",
                     "a weld dimension must be greater than 0 and at most 1000 mm",
                 ));
             }
-            Ok(())
+        }
+        let refused = |field, message| {
+            Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                field,
+                message,
+            ))
         };
-        bounded(self.size_mm, "size_mm")?;
-        match (self.weld_type, self.width_mm) {
-            (WeldType::Fillet, None) => Ok(()),
-            (WeldType::Butt, Some(width)) => bounded(width, "width_mm"),
-            (WeldType::Butt, None) => Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "width_mm",
-                "a butt weld needs a width",
-            )),
-            (WeldType::Fillet, Some(_)) => Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "width_mm",
-                "a fillet weld has no width, only a size",
-            )),
+        match (self.weld_type.is_groove(), &self.groove) {
+            (true, Some(groove)) => groove.validate(self.weld_type, self.size_mm.is_none()),
+            (true, None) => refused("groove", "a groove weld needs its groove"),
+            (false, Some(_)) => refused("groove", "a fillet weld has no groove, only a size"),
+            (false, None) if self.size_mm.is_none() => {
+                refused("size_mm", "a fillet weld needs a size")
+            }
+            (false, None) => Ok(()),
         }
     }
 
@@ -3239,10 +3379,69 @@ impl WeldSpec {
         ] {
             encode_text(bytes, token);
         }
-        encode_weld_number(bytes, "size_mm", self.size_mm)?;
-        encode_option(bytes, self.width_mm, |bytes, width| {
-            encode_weld_number(bytes, "width_mm", width)
+        encode_option(bytes, self.size_mm, |bytes, size| {
+            encode_weld_number(bytes, "size_mm", size)
+        })?;
+        encode_option(bytes, self.groove, |bytes, groove| {
+            encode_weld_number(bytes, "gap_mm", groove.gap_mm)?;
+            encode_weld_number(bytes, "root_face_mm", groove.root_face_mm)?;
+            encode_weld_number(bytes, "angle_rad", groove.angle_rad)?;
+            encode_weld_number(bytes, "radius_mm", groove.radius_mm)
         })
+    }
+}
+
+/// The size a weld edit asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeldSizeEdit {
+    /// The leg of a fillet weld or the penetration depth of a groove weld in millimetres.
+    Mm(f64),
+    /// Full penetration.
+    Full,
+}
+
+/// The groove dimensions a weld edit or a new weld states; an absent one keeps its value.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GrooveEdit {
+    /// The new root gap.
+    pub gap_mm: Option<f64>,
+    /// The new root face.
+    pub root_face_mm: Option<f64>,
+    /// The new angle.
+    pub angle_rad: Option<f64>,
+    /// The new root radius.
+    pub radius_mm: Option<f64>,
+}
+
+impl GrooveEdit {
+    /// The groove after the edit. A groove dimension on a weld without a groove is refused.
+    pub fn apply(&self, groove: Option<Groove>) -> Result<Option<Groove>, CommandError> {
+        let Some(groove) = groove else {
+            return if *self == Self::default() {
+                Ok(None)
+            } else {
+                Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "groove",
+                    "a fillet weld has no groove, only a size",
+                ))
+            };
+        };
+        Ok(Some(Groove {
+            gap_mm: self.gap_mm.unwrap_or(groove.gap_mm),
+            root_face_mm: self.root_face_mm.unwrap_or(groove.root_face_mm),
+            angle_rad: self.angle_rad.unwrap_or(groove.angle_rad),
+            radius_mm: self.radius_mm.unwrap_or(groove.radius_mm),
+        }))
+    }
+
+    fn values(&self) -> [(&'static str, Option<f64>); 4] {
+        [
+            ("gap_mm", self.gap_mm),
+            ("root_face_mm", self.root_face_mm),
+            ("angle_rad", self.angle_rad),
+            ("radius_mm", self.radius_mm),
+        ]
     }
 }
 
@@ -3389,8 +3588,24 @@ pub struct WeldGeometry {
 pub struct WeldRun {
     /// Ordered world points in millimetres, at least two.
     pub points_mm: Vec<[f64; 3]>,
-    /// One pair of directions for each segment: one less than the points.
+    /// One pair of directions for each segment: one less than the points. Along the two surfaces
+    /// for a fillet weld; along the prepared edge, then into the joint, for a groove weld.
     pub legs: Vec<[[f64; 3]; 2]>,
+    /// How the groove lies on each segment of a groove weld; empty for a fillet weld.
+    pub grooves: Vec<WeldGroove>,
+}
+
+/// How the groove of a weld lies on one segment, in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeldGroove {
+    /// The penetration depth: the thickness of the joint there, half of it where the weld is made
+    /// from both sides, or the depth of a partial penetration weld.
+    pub depth_mm: f64,
+    /// The part of the root face on this side.
+    pub root_face_mm: f64,
+    /// Where the root gap starts along the prepared edge: half a gap before the line between two
+    /// edges, on the line in a corner.
+    pub root_start_mm: f64,
 }
 
 /// Admits a bounded path of finite world points within the coordinate cap, consecutive points at
@@ -3581,12 +3796,12 @@ pub struct UpdateWeld {
     pub target_id: ElementId,
     /// The new label.
     pub name: Option<String>,
-    /// The new type. A fillet weld drops the width.
+    /// The new type. The groove starts again from the usual one of that type.
     pub weld_type: Option<WeldType>,
     /// The new size.
-    pub size_mm: Option<f64>,
-    /// The new width of a butt weld.
-    pub width_mm: Option<f64>,
+    pub size: Option<WeldSizeEdit>,
+    /// The new groove dimensions.
+    pub groove: GrooveEdit,
     /// The new location.
     pub location: Option<WeldLocation>,
     /// The new side.
@@ -3606,8 +3821,13 @@ impl UpdateWeld {
             target_id,
             name: None,
             weld_type: None,
-            size_mm: None,
-            width_mm: None,
+            size: None,
+            groove: GrooveEdit {
+                gap_mm: None,
+                root_face_mm: None,
+                angle_rad: None,
+                radius_mm: None,
+            },
             location: None,
             side: None,
             all_around: None,
@@ -3643,14 +3863,24 @@ impl UpdateWeld {
     ) -> Result<(WeldSpec, Option<WeldGeometry>), CommandError> {
         self.validate_arguments()?;
         let weld_type = self.weld_type.unwrap_or(spec.weld_type);
-        let kept_width = match weld_type {
-            WeldType::Butt => spec.width_mm,
-            WeldType::Fillet => None,
+        let size_mm = match self.size {
+            None => spec.size_mm,
+            Some(WeldSizeEdit::Mm(size)) => Some(size),
+            Some(WeldSizeEdit::Full) => None,
         };
+        let mut groove = if weld_type == spec.weld_type {
+            spec.groove
+        } else {
+            weld_type.usual_groove()
+        };
+        // A partial penetration weld has no root face of its own.
+        if let Some(groove) = groove.as_mut().filter(|_| size_mm.is_some()) {
+            groove.root_face_mm = 0.0;
+        }
         let spec = WeldSpec {
             weld_type,
-            size_mm: self.size_mm.unwrap_or(spec.size_mm),
-            width_mm: self.width_mm.or(kept_width),
+            size_mm,
+            groove: self.groove.apply(groove)?,
             location: self.location.unwrap_or(spec.location),
             side: self.side.unwrap_or(spec.side),
         };
@@ -3703,7 +3933,14 @@ impl UpdateWeld {
                 Ok(())
             })?;
         }
-        for (field, value) in [("size_mm", self.size_mm), ("width_mm", self.width_mm)] {
+        encode_option(&mut bytes, self.size, |bytes, size| match size {
+            WeldSizeEdit::Mm(size) => encode_weld_number(bytes, "size_mm", size),
+            WeldSizeEdit::Full => {
+                encode_text(bytes, "full");
+                Ok(())
+            }
+        })?;
+        for (field, value) in self.groove.values() {
             encode_option(&mut bytes, value, |bytes, value| {
                 encode_weld_number(bytes, field, value)
             })?;
@@ -5652,9 +5889,9 @@ mod tests {
     use crate::model::command::{
         AddHole, BoltGroupInputs, BoltLength, BoltSpacing, BoltSpec, CreateBolt, CreateBoltGroup,
         CreatePlate, CreatePolybeam, CreateStraightMember, CreateWeld, CutByPlane, FastenerSpec,
-        HOLE_POINT_CAP, HoleSpec, KeepSide, MAX_HOLES, MemberKind, SectionPlacement,
-        SectionPlanePosition, UpdateBoltGroup, WeldAssemble, WeldContour, WeldGeometry,
-        WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
+        Groove, GrooveEdit, HOLE_POINT_CAP, HoleSpec, KeepSide, MAX_HOLES, MemberKind,
+        SectionPlacement, SectionPlanePosition, UpdateBoltGroup, WeldAssemble, WeldContour,
+        WeldGeometry, WeldLocation, WeldSide, WeldSizeEdit, WeldSpec, WeldSymbol, WeldType,
     };
     use beamcraft_model::id::OpId;
     use beamcraft_model::limits::MAX_BOLT_GROUP_SIZE;
@@ -6738,8 +6975,8 @@ mod tests {
             secondary_id: id(3),
             weld: WeldSpec {
                 weld_type: WeldType::Fillet,
-                size_mm: 6.0,
-                width_mm: None,
+                size_mm: Some(6.0),
+                groove: None,
                 location: WeldLocation::Workshop,
                 side: WeldSide::Arrow,
             },
@@ -6771,7 +7008,7 @@ mod tests {
             },
             CreateWeld {
                 weld: WeldSpec {
-                    size_mm: 8.0,
+                    size_mm: Some(8.0),
                     ..weld.weld
                 },
                 ..weld.clone()
@@ -6803,7 +7040,7 @@ mod tests {
             assert_eq!(
                 refused(CreateWeld {
                     weld: WeldSpec {
-                        size_mm: size,
+                        size_mm: Some(size),
                         ..weld.weld
                     },
                     ..weld.clone()
@@ -6814,7 +7051,7 @@ mod tests {
         assert_eq!(
             refused(CreateWeld {
                 weld: WeldSpec {
-                    size_mm: f64::NAN,
+                    size_mm: Some(f64::NAN),
                     ..weld.weld
                 },
                 ..weld.clone()
@@ -6849,8 +7086,8 @@ mod tests {
             secondary_id: id(3),
             weld: WeldSpec {
                 weld_type: WeldType::Fillet,
-                size_mm: 6.0,
-                width_mm: None,
+                size_mm: Some(6.0),
+                groove: None,
                 location: WeldLocation::Workshop,
                 side: WeldSide::Arrow,
             },
@@ -6969,11 +7206,65 @@ mod tests {
     }
 
     #[test]
+    fn a_groove_weld_has_exactly_the_dimensions_of_its_type() {
+        for weld_type in WeldType::ALL {
+            assert_eq!(WeldType::parse(weld_type.as_token()), Some(weld_type));
+            let spec = WeldSpec {
+                weld_type,
+                size_mm: (weld_type == WeldType::Fillet).then_some(6.0),
+                groove: weld_type.usual_groove(),
+                location: WeldLocation::Workshop,
+                side: WeldSide::Arrow,
+            };
+            spec.validate().unwrap();
+            let Some(groove) = spec.groove else { continue };
+            let refused = |groove: Groove, size_mm| {
+                WeldSpec {
+                    groove: Some(groove),
+                    size_mm,
+                    ..spec
+                }
+                .validate()
+                .is_err()
+            };
+            let swap = |on: bool, value: f64| if on { 0.0 } else { value };
+            let no_angle = Groove {
+                angle_rad: swap(weld_type.has_angle(), 0.5),
+                ..groove
+            };
+            let no_radius = Groove {
+                radius_mm: swap(weld_type.has_radius(), 5.0),
+                ..groove
+            };
+            let steep = Groove {
+                angle_rad: 2.2,
+                ..groove
+            };
+            let faced = Groove {
+                root_face_mm: 2.0,
+                ..groove
+            };
+            for wrong in [no_angle, no_radius, steep] {
+                assert!(refused(wrong, None), "{weld_type:?} {wrong:?}");
+            }
+            assert_eq!(refused(faced, None), weld_type == WeldType::Square);
+            assert!(refused(faced, Some(5.0)));
+            assert!(!refused(groove, Some(5.0)));
+            assert!(refused(groove, Some(0.0)));
+            let closed = Groove {
+                gap_mm: 0.0,
+                ..groove
+            };
+            assert_eq!(refused(closed, None), weld_type == WeldType::Square);
+        }
+    }
+
+    #[test]
     fn update_weld_patches_a_whole_valid_weld() {
         let head = WeldSpec {
             weld_type: WeldType::Fillet,
-            size_mm: 6.0,
-            width_mm: None,
+            size_mm: Some(6.0),
+            groove: None,
             location: WeldLocation::Workshop,
             side: WeldSide::Arrow,
         };
@@ -6991,31 +7282,48 @@ mod tests {
         assert_eq!(code(&none, Some(&line)), ErrorCode::InvalidArgument);
         // An absent field keeps its value.
         let bigger = UpdateWeld {
-            size_mm: Some(8.0),
+            size: Some(WeldSizeEdit::Mm(8.0)),
             ..none.clone()
         };
         let (spec, geometry) = bigger.apply(&head, Some(&line)).unwrap();
-        assert_eq!((spec.size_mm, spec.side), (8.0, WeldSide::Arrow));
+        assert_eq!((spec.size_mm, spec.side), (Some(8.0), WeldSide::Arrow));
         assert_eq!(geometry.as_ref(), Some(&line));
-        // A butt weld needs a width; going back to a fillet weld drops it.
-        let butt = UpdateWeld {
-            weld_type: Some(WeldType::Butt),
+        // A new type starts with its usual groove and keeps the size; full penetration drops it.
+        let v = UpdateWeld {
+            weld_type: Some(WeldType::V),
             ..none.clone()
         };
-        assert_eq!(code(&butt, None), ErrorCode::InvalidArgument);
-        let butt = UpdateWeld {
-            width_mm: Some(4.0),
-            ..butt
+        let (partial, _) = v.apply(&head, None).unwrap();
+        assert_eq!(partial.size_mm, Some(6.0));
+        assert_eq!(partial.groove, WeldType::V.usual_groove());
+        assert_eq!(partial.full_penetration(), Some(false));
+        let full = UpdateWeld {
+            size: Some(WeldSizeEdit::Full),
+            groove: GrooveEdit {
+                root_face_mm: Some(2.0),
+                ..GrooveEdit::default()
+            },
+            ..none.clone()
         };
-        let (wide, _) = butt.apply(&head, None).unwrap();
-        assert_eq!(wide.width_mm, Some(4.0));
+        let (whole, _) = full.apply(&partial, None).unwrap();
+        assert_eq!(whole.full_penetration(), Some(true));
+        assert_eq!(whole.groove.unwrap().root_face_mm, 2.0);
+        // A depth again takes the root face away.
+        let (again, _) = bigger.apply(&whole, None).unwrap();
+        assert_eq!(again.groove.unwrap().root_face_mm, 0.0);
+        // A fillet weld needs a size and has no groove.
+        assert_eq!(code(&full, None), ErrorCode::InvalidArgument);
         let fillet = UpdateWeld {
             weld_type: Some(WeldType::Fillet),
             ..none.clone()
         };
-        assert_eq!(fillet.apply(&wide, None).unwrap().0, head);
+        assert_eq!(fillet.apply(&partial, None).unwrap().0, head);
+        assert!(fillet.apply(&whole, None).is_err());
         let odd = UpdateWeld {
-            width_mm: Some(4.0),
+            groove: GrooveEdit {
+                gap_mm: Some(4.0),
+                ..GrooveEdit::default()
+            },
             ..none.clone()
         };
         assert_eq!(code(&odd, None), ErrorCode::InvalidArgument);
@@ -7031,7 +7339,7 @@ mod tests {
             ..none.clone()
         };
         assert_eq!(bare.apply(&head, Some(&line)).unwrap().1, None);
-        let prints: Vec<_> = [&bigger, &butt, &fillet, &odd, &flag, &bare]
+        let prints: Vec<_> = [&bigger, &v, &full, &fillet, &odd, &flag, &bare]
             .iter()
             .map(|patch| patch.content_fingerprint().unwrap())
             .collect();

@@ -8,11 +8,11 @@
 //! hooks.
 
 use super::read::{
-    bolt_group_against, bolt_group_connects, bolt_group_values, fastener_definition, weld_path,
-    weld_size, weld_tokens,
+    bolt_group_against, bolt_group_connects, bolt_group_values, fastener_definition, weld_groove,
+    weld_path, weld_tokens,
 };
 use super::write::author_bolt_group;
-use crate::model::command::WeldRun;
+use crate::model::command::{WeldGroove, WeldRun};
 use beamcraft_layer_engine::authored::seam::author::{
     attr, attribute, path, points, relationship_targets,
 };
@@ -34,12 +34,14 @@ pub struct Weld {
     /// Full UUIDv7 of the main part, then of the part welded to it. Distinct, each a plate, beam
     /// or column; the order is significant.
     pub connects: [String; 2],
-    /// `fillet` or `butt`.
+    /// `fillet`, `square`, `v`, `bevel`, `u` or `j`.
     pub weld_type: String,
-    /// The leg of a fillet weld or the depth of a butt weld in millimetres, in `(0, 1000]`.
-    pub size_mm: f64,
-    /// The width of the face of a butt weld, in `(0, 1000]`; `None` for a fillet weld.
-    pub width_mm: Option<f64>,
+    /// The leg of a fillet weld or the depth of a groove weld in millimetres, in `(0, 1000]`;
+    /// `None` for a full penetration groove weld.
+    pub size_mm: Option<f64>,
+    /// Root gap, root face and root radius in millimetres and the groove angle in radians, each
+    /// 0 where the type has none; `None` for a fillet weld.
+    pub groove: Option<GrooveRecord>,
     /// `workshop` or `site`.
     pub location: String,
     /// `arrow`, `other` or `both`.
@@ -47,6 +49,19 @@ pub struct Weld {
     /// Optional geometry (A15): the line the weld runs along and its symbol data. `None` authors
     /// a weld without a body.
     pub geometry: Option<WeldPath>,
+}
+
+/// The authored groove of a weld that is not a fillet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrooveRecord {
+    /// Root gap in millimetres, in `[0, 1000]`.
+    pub gap_mm: f64,
+    /// Root face in millimetres, in `[0, 1000]`.
+    pub root_face_mm: f64,
+    /// Groove angle in radians, in `[0, 2.1]`.
+    pub angle_rad: f64,
+    /// Root radius in millimetres, in `[0, 1000]`.
+    pub radius_mm: f64,
 }
 
 /// The authored geometry of one weld (A15). The tokens are the exact stored values.
@@ -64,26 +79,39 @@ pub struct WeldPath {
 }
 
 impl WeldPath {
-    /// Splits the stored points and directions into runs; `None` when the counts do not divide
-    /// them exactly.
+    /// Splits the stored points, directions and grooves into runs; `None` when the counts do not
+    /// divide them exactly. `grooves` is `None` for a fillet weld.
     pub fn runs_of(
         points_mm: &[[f64; 3]],
         counts: &[usize],
         legs: &[[f64; 3]],
+        grooves: Option<&[[f64; 3]]>,
     ) -> Option<Vec<WeldRun>> {
         let (mut points_mm, mut legs) = (points_mm, legs);
+        let has_grooves = grooves.is_some();
+        let mut grooves = grooves.unwrap_or_default();
         let mut runs = Vec::with_capacity(counts.len());
         for &count in counts {
             let (points, more_points) = points_mm.split_at_checked(count)?;
-            let (pairs, more_legs) =
-                legs.split_at_checked(count.checked_sub(1)?.checked_mul(2)?)?;
+            let segments = count.checked_sub(1)?;
+            let (pairs, more_legs) = legs.split_at_checked(segments.checked_mul(2)?)?;
+            let (placed, more_grooves) =
+                grooves.split_at_checked(if has_grooves { segments } else { 0 })?;
             runs.push(WeldRun {
                 points_mm: points.to_vec(),
                 legs: pairs.as_chunks::<2>().0.to_vec(),
+                grooves: placed
+                    .iter()
+                    .map(|&[depth_mm, root_face_mm, root_start_mm]| WeldGroove {
+                        depth_mm,
+                        root_face_mm,
+                        root_start_mm,
+                    })
+                    .collect(),
             });
-            (points_mm, legs) = (more_points, more_legs);
+            (points_mm, legs, grooves) = (more_points, more_legs, more_grooves);
         }
-        (points_mm.is_empty() && legs.is_empty()).then_some(runs)
+        (points_mm.is_empty() && legs.is_empty() && grooves.is_empty()).then_some(runs)
     }
 }
 
@@ -91,20 +119,24 @@ impl Weld {
     /// Every rule of the properties and the line that needs no other element.
     fn check(&self) -> Result<(), Diagnostic> {
         weld_tokens(&self.weld_type, &self.location, &self.side)?;
-        weld_size(self.size_mm)?;
-        if (self.weld_type == "butt") != self.width_mm.is_some() {
-            return Err(invalid());
-        }
-        if let Some(width) = self.width_mm {
-            weld_size(width)?;
-        }
-        self.geometry.as_ref().map_or(Ok(()), weld_path)
+        weld_groove(&self.weld_type, self.size_mm, self.groove.as_ref())?;
+        self.geometry
+            .as_ref()
+            .map_or(Ok(()), |path| weld_path(path, self.groove.is_some()))
     }
 
     /// Whether the optional attribute `name` is authored for this record.
     fn authors(&self, name: &str) -> bool {
         match name {
-            "steel:weld:widthMm" => self.width_mm.is_some(),
+            "steel:weld:sizeMm" => self.size_mm.is_some(),
+            "steel:weld:penetration"
+            | "steel:weld:gapMm"
+            | "steel:weld:rootFaceMm"
+            | "steel:weld:grooveAngleRad"
+            | "steel:weld:grooveRadiusMm" => self.groove.is_some(),
+            "steel:weld:groovesMm" => {
+                self.groove.is_some() && self.geometry.as_ref().is_some_and(|g| !g.runs.is_empty())
+            }
             "steel:weld:pathSource" | "steel:weld:allAround" | "steel:weld:contour" => {
                 self.geometry.is_some()
             }
@@ -116,14 +148,25 @@ impl Weld {
     }
 
     fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
-        [self.size_mm].into_iter().chain(self.width_mm).chain(
-            self.geometry
-                .iter()
-                .flat_map(|g| &g.runs)
-                .flat_map(|run| run.points_mm.iter().chain(run.legs.iter().flatten()))
-                .flatten()
-                .copied(),
-        )
+        let runs = || self.geometry.iter().flat_map(|g| &g.runs);
+        self.size_mm
+            .into_iter()
+            .chain(
+                self.groove
+                    .into_iter()
+                    .flat_map(|g| [g.gap_mm, g.root_face_mm, g.angle_rad, g.radius_mm]),
+            )
+            .chain(
+                runs()
+                    .flat_map(|run| run.points_mm.iter().chain(run.legs.iter().flatten()))
+                    .flatten()
+                    .copied(),
+            )
+            .chain(
+                runs()
+                    .flat_map(|run| &run.grooves)
+                    .flat_map(|g| [g.depth_mm, g.root_face_mm, g.root_start_mm]),
+            )
     }
 
     fn authored(&self) -> Vec<(&'static str, &'static str)> {
@@ -146,8 +189,32 @@ impl Weld {
                 ("steel:weld:type", _) => Some(sdf::Value::token(self.weld_type.as_str())),
                 ("steel:weld:location", _) => Some(sdf::Value::token(self.location.as_str())),
                 ("steel:weld:side", _) => Some(sdf::Value::token(self.side.as_str())),
-                ("steel:weld:sizeMm", _) => Some(sdf::Value::Double(self.size_mm)),
-                ("steel:weld:widthMm", _) => self.width_mm.map(sdf::Value::Double),
+                ("steel:weld:sizeMm", _) => self.size_mm.map(sdf::Value::Double),
+                ("steel:weld:penetration", _) => self.groove.map(|_| {
+                    sdf::Value::token(if self.size_mm.is_some() {
+                        "partial"
+                    } else {
+                        "full"
+                    })
+                }),
+                ("steel:weld:gapMm", _) => self.groove.map(|g| sdf::Value::Double(g.gap_mm)),
+                ("steel:weld:rootFaceMm", _) => {
+                    self.groove.map(|g| sdf::Value::Double(g.root_face_mm))
+                }
+                ("steel:weld:grooveAngleRad", _) => {
+                    self.groove.map(|g| sdf::Value::Double(g.angle_rad))
+                }
+                ("steel:weld:grooveRadiusMm", _) => {
+                    self.groove.map(|g| sdf::Value::Double(g.radius_mm))
+                }
+                ("steel:weld:groovesMm", Some(_)) if self.authors(name) => {
+                    let all: Vec<_> = runs
+                        .iter()
+                        .flat_map(|r| &r.grooves)
+                        .map(|g| [g.depth_mm, g.root_face_mm, g.root_start_mm])
+                        .collect();
+                    Some(points(&all))
+                }
                 ("steel:weld:pathSource", Some(g)) => Some(sdf::Value::token(g.source.as_str())),
                 ("steel:weld:allAround", Some(g)) => Some(sdf::Value::token(if g.all_around {
                     "true"
@@ -283,19 +350,24 @@ impl BoltGroup {
     }
 }
 
-/// The authored attributes of a weld, replaced as a whole; the width and the line are authored
-/// only when they apply.
+/// The authored attributes of a weld, replaced as a whole; the size, the groove and the line
+/// are authored only when they apply.
 pub(super) const WELD: &[(&str, &str)] = &[
     ("steel:connection:type", "token"),
     ("steel:weld:type", "token"),
     ("steel:weld:sizeMm", "double"),
-    ("steel:weld:widthMm", "double"),
+    ("steel:weld:penetration", "token"),
+    ("steel:weld:gapMm", "double"),
+    ("steel:weld:rootFaceMm", "double"),
+    ("steel:weld:grooveAngleRad", "double"),
+    ("steel:weld:grooveRadiusMm", "double"),
     ("steel:weld:location", "token"),
     ("steel:weld:side", "token"),
     ("steel:weld:pathSource", "token"),
     ("steel:weld:pathMm", "double3[]"),
     ("steel:weld:pathCounts", "int[]"),
     ("steel:weld:legsMm", "double3[]"),
+    ("steel:weld:groovesMm", "double3[]"),
     ("steel:weld:allAround", "token"),
     ("steel:weld:contour", "token"),
     ("bim:connects", "rel"),

@@ -127,11 +127,17 @@ the connection exists. It has no body of its own except a weld with a line, whos
 drawn like any other body. Required `steel:connection:type`: `weld` or `bolt_group`, which also
 names its attribute group:
 
-- **Weld:** `steel:weld:type` (`fillet` or `butt`, a square butt weld without edge preparation),
-  `steel:weld:sizeMm` (the leg of a fillet weld, the depth of a butt weld),
+- **Weld:** `steel:weld:type` (`fillet`, or a groove weld by the shape of its edges: `square`, `v`,
+  `bevel`, `u` or `j`),
+  `steel:weld:sizeMm` (the leg of a fillet weld, the penetration depth of a groove weld;
+  absent for full penetration, which only a groove weld can have),
   `steel:weld:location` (`workshop` or `site`), `steel:weld:side` (`arrow`, `other` or `both`).
-  No value has a default. `steel:weld:widthMm`, the width of the weld face, is required for `butt`
-  and refused for `fillet`; it has the bounds of the size.
+  No value has a default. A groove weld and only a groove weld has all of
+  `steel:weld:penetration` (`full` without a size, `partial` with one), `steel:weld:gapMm` (root
+  gap; more than 0 for `square`), `steel:weld:rootFaceMm` (0 unless a prepared weld penetrates
+  fully), `steel:weld:grooveAngleRad` (between the edges of `v` and `u`, of the one prepared edge
+  of `bevel` and `j`; each edge slopes by at most 60 degrees; 0 for `square`) and
+  `steel:weld:grooveRadiusMm` (the root radius of `u` and `j`; 0 for the others).
   A weld may have a **line**:
   - `steel:weld:pathSource`: `contact` (the engine finds the line where the two parts meet) or
     `manual` (the line is the user's). Absent on a weld without a line.
@@ -141,11 +147,13 @@ names its attribute group:
   - `steel:weld:legsMm`: two unit world directions for each segment, in segment order, along
     which the cross-section is built. They are derived from the parts when the line is written, so
     the solid is rebuilt from the weld's record alone.
+  - `steel:weld:groovesMm`, on a groove weld only: for each segment the penetration depth, the part
+    of the root face on this side, and where the root gap starts along the prepared edge.
   - `steel:weld:allAround` (`true` or `false`) and `steel:weld:contour` (`none`, `flush`, `concave`
     or `convex`): symbol data. On a `contact` line `allAround` also makes the weld follow the whole
     outline of the contact.
 
-  The points, counts and legs are authored together or not at all. A `contact` weld without them is
+  The points, counts, legs and grooves are authored together or not at all. A `contact` weld without them is
   valid: its parts do not meet now, it keeps its link and symbol data and has no solid. A `manual`
   weld always has them.
 - **Bolt group:** `steel:bolt:count`, `steel:bolt:pitchMm`, `steel:bolt:diameterMm`,

@@ -54,10 +54,10 @@ use steel::engine::transaction::PriorOp;
 use steel::engine::weld::{AssemblyWork, PartKind, Parts, WeldPlan};
 use steel::engine::weld_joint::{JointLine, PartBody, joint_line, welds_overlap};
 use steel::layer as steel_layer;
-use steel::layer::{Weld, WeldPath};
+use steel::layer::{GrooveRecord, Weld, WeldPath};
 use steel::model::command::{
-    CreateWeld, UpdateWeld, WeldContour, WeldGeometry, WeldLine, WeldLocation, WeldRun, WeldSide,
-    WeldSpec, WeldSymbol, WeldType,
+    CreateWeld, Groove, UpdateWeld, WeldContour, WeldGeometry, WeldLine, WeldLocation, WeldRun,
+    WeldSide, WeldSpec, WeldSymbol, WeldType,
 };
 
 /// Identities of one A06 call beyond the command itself.
@@ -135,12 +135,21 @@ pub(crate) fn weld_of(
     let token = |name| property(prim, name).and_then(text).ok_or_else(damaged);
     let spec = WeldSpec {
         weld_type: WeldType::parse(token("steel:weld:type")?).ok_or_else(damaged)?,
-        size_mm: property(prim, "steel:weld:sizeMm")
-            .and_then(number)
-            .ok_or_else(damaged)?,
-        width_mm: match property(prim, "steel:weld:widthMm") {
+        size_mm: match property(prim, "steel:weld:sizeMm") {
             None => None,
             Some(value) => Some(number(value).ok_or_else(damaged)?),
+        },
+        groove: match property(prim, "steel:weld:penetration") {
+            None => None,
+            Some(_) => {
+                let value = |name| property(prim, name).and_then(number).ok_or_else(damaged);
+                Some(Groove {
+                    gap_mm: value("steel:weld:gapMm")?,
+                    root_face_mm: value("steel:weld:rootFaceMm")?,
+                    angle_rad: value("steel:weld:grooveAngleRad")?,
+                    radius_mm: value("steel:weld:grooveRadiusMm")?,
+                })
+            }
         },
         location: WeldLocation::parse(token("steel:weld:location")?).ok_or_else(damaged)?,
         side: WeldSide::parse(token("steel:weld:side")?).ok_or_else(damaged)?,
@@ -193,6 +202,11 @@ fn line_of(prim: &Prim, source: &str, prims: &[Prim]) -> Option<WeldLineView> {
         &vectors("steel:weld:pathMm")?,
         &counts,
         &vectors("steel:weld:legsMm")?,
+        match property(prim, "steel:weld:groovesMm") {
+            None => None,
+            Some(_) => Some(vectors("steel:weld:groovesMm")?),
+        }
+        .as_deref(),
     )?;
     let line = match (source, runs.as_slice()) {
         ("contact", _) => WeldLine::Contact,
@@ -492,7 +506,12 @@ fn layer_weld(
         connects: connects.map(|id| id.to_string()),
         weld_type: spec.weld_type.as_token().into(),
         size_mm: spec.size_mm,
-        width_mm: spec.width_mm,
+        groove: spec.groove.map(|g| GrooveRecord {
+            gap_mm: g.gap_mm,
+            root_face_mm: g.root_face_mm,
+            angle_rad: g.angle_rad,
+            radius_mm: g.radius_mm,
+        }),
         location: spec.location.as_token().into(),
         side: spec.side.as_token().into(),
         geometry: geometry.map(|g| WeldPath {
@@ -583,6 +602,7 @@ pub(crate) fn follow_edited_parts(
                     .map(|run| WeldRun {
                         points_mm: run.points_mm.iter().copied().map(carry).collect(),
                         legs: run.legs.iter().map(|pair| pair.map(turn)).collect(),
+                        grooves: run.grooves.clone(),
                     })
                     .collect()
             }
@@ -631,7 +651,7 @@ pub(crate) fn attach_weld_scene(decoded: &mut Decoded, views: &[WeldView]) -> Re
     Ok(())
 }
 
-/// Refuses a line that lies on a weld of the same type between the same two parts.
+/// Refuses a line that lies on another fillet, or for a groove weld on another groove weld, between the same two parts.
 ///
 /// `edited` is the weld an edit replaces. A weld it already lies on does not hold the edit back,
 /// so a model that has such a pair can still be put right.
@@ -647,12 +667,12 @@ fn refuse_overlap(
     let overlaps = welds
         .iter()
         .filter(|w| edited.is_none_or(|edited| edited.id != w.id))
-        .filter(|w| w.spec.weld_type == weld_type)
+        .filter(|w| w.spec.weld_type.is_groove() == weld_type.is_groove())
         .filter(|w| [w.main, w.secondary] == parts || [w.main, w.secondary] == [secondary, main])
         .any(|w| {
             let there = runs_of(w);
             let already = edited.is_some_and(|edited| {
-                edited.spec.weld_type == weld_type
+                edited.spec.weld_type.is_groove() == weld_type.is_groove()
                     && welds_overlap(weld_type, &runs_of(edited), &there)
             });
             !already && welds_overlap(weld_type, runs, &there)

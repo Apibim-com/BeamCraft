@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use steel::engine::weld::AssemblyWork;
 use steel::model::command::{
-    CreateWeld, UpdateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLine, WeldLineEdit,
-    WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
+    CreateWeld, GrooveEdit, UpdateWeld, WeldAssemble, WeldContour, WeldGeometry, WeldLine,
+    WeldLineEdit, WeldLocation, WeldSide, WeldSizeEdit, WeldSpec, WeldSymbol, WeldType,
 };
 
 type Run<T> = Result<T, Refusal>;
@@ -72,18 +72,33 @@ fn weld_type(text: &str) -> Run<WeldType> {
     WeldType::parse(text).ok_or(Refusal {
         rule_id: None,
         code: ErrorCode::UnsupportedGeometry,
-        message: "--type is fillet or butt",
+        message: "--type is fillet, square, v, bevel, u or j",
     })
 }
 
-fn size(text: &str) -> Run<f64> {
+fn size(text: &str) -> Run<WeldSizeEdit> {
+    if text == "full" {
+        return Ok(WeldSizeEdit::Full);
+    }
     text.parse()
-        .map_err(|_| invalid("--size is a number of millimetres"))
+        .map(WeldSizeEdit::Mm)
+        .map_err(|_| invalid("--size is a number of millimetres or full"))
 }
 
-fn width(text: &str) -> Run<f64> {
-    text.parse()
-        .map_err(|_| invalid("--width is a number of millimetres"))
+/// The groove dimensions the options state.
+fn groove(options: &BTreeMap<&str, &str>) -> Run<GrooveEdit> {
+    let number = |key: &str, message: &'static str| {
+        options
+            .get(key)
+            .map(|text| text.parse::<f64>().map_err(|_| invalid(message)))
+            .transpose()
+    };
+    Ok(GrooveEdit {
+        gap_mm: number("--gap", "--gap is a number of millimetres")?,
+        root_face_mm: number("--root-face", "--root-face is a number of millimetres")?,
+        angle_rad: number("--angle-rad", "--angle-rad is a number of radians")?,
+        radius_mm: number("--radius", "--radius is a number of millimetres")?,
+    })
 }
 
 fn location(text: &str) -> Run<WeldLocation> {
@@ -114,8 +129,8 @@ fn patch(options: &BTreeMap<&str, &str>) -> Run<UpdateWeld> {
         target_id: ElementId::parse(target).map_err(id_error)?,
         name: given("--name").map(str::to_owned),
         weld_type: given("--type").map(weld_type).transpose()?,
-        size_mm: given("--size").map(size).transpose()?,
-        width_mm: given("--width").map(width).transpose()?,
+        size: given("--size").map(size).transpose()?,
+        groove: groove(options)?,
         location: given("--location").map(location).transpose()?,
         side: given("--side").map(side).transpose()?,
         all_around: given("--all-around").map(all_around).transpose()?,
@@ -149,7 +164,10 @@ fn run(args: &[OsString]) -> Run<Json> {
             "--secondary",
             "--type",
             "--size",
-            "--width",
+            "--gap",
+            "--root-face",
+            "--angle-rad",
+            "--radius",
             "--location",
             "--side",
             "--assemble",
@@ -163,7 +181,10 @@ fn run(args: &[OsString]) -> Run<Json> {
             "--name",
             "--type",
             "--size",
-            "--width",
+            "--gap",
+            "--root-face",
+            "--angle-rad",
+            "--radius",
             "--location",
             "--side",
             "--path",
@@ -173,7 +194,7 @@ fn run(args: &[OsString]) -> Run<Json> {
         "welds" => &["--store", "--offset", "--limit"],
         _ => return Err(invalid("unknown command")),
     };
-    if !tail.len().is_multiple_of(2) || tail.len() > 40 {
+    if !tail.len().is_multiple_of(2) || tail.len() > 48 {
         return Err(invalid("options are KEY VALUE pairs"));
     }
     let mut options = BTreeMap::new();
@@ -259,11 +280,16 @@ fn run(args: &[OsString]) -> Run<Json> {
             ["weld_updated", "weld_updated_replayed"],
         ));
     }
-    // Every weld property is authored explicitly: no option has a default except the type.
+    // Every weld property is authored explicitly: no option has a default except the type and the
+    // groove, which starts from the usual one of its type.
+    let weld_type = given("--type").map_or(Ok(WeldType::Fillet), weld_type)?;
     let weld = WeldSpec {
-        weld_type: given("--type").map_or(Ok(WeldType::Fillet), weld_type)?,
-        size_mm: size(required("--size", "--size is required")?)?,
-        width_mm: given("--width").map(width).transpose()?,
+        weld_type,
+        size_mm: match size(required("--size", "--size is required")?)? {
+            WeldSizeEdit::Mm(size) => Some(size),
+            WeldSizeEdit::Full => None,
+        },
+        groove: groove(&options)?.apply(weld_type.usual_groove())?,
         location: location(required("--location", "--location is required")?)?,
         side: side(required("--side", "--side is required")?)?,
     };
@@ -330,6 +356,10 @@ fn views_json(views: &[WeldView]) -> Json {
     Json::Array(views.iter().map(weld_entry).collect())
 }
 
+fn number_json(value: f64) -> Json {
+    Json::text(value.to_string())
+}
+
 fn weld_entry(v: &WeldView) -> Json {
     let mut fields = vec![
         ("id", Json::text(v.id.to_string())),
@@ -337,12 +367,23 @@ fn weld_entry(v: &WeldView) -> Json {
         ("main", Json::text(v.main.to_string())),
         ("secondary", Json::text(v.secondary.to_string())),
         ("type", Json::text(v.spec.weld_type.as_token())),
-        ("size_mm", Json::text(v.spec.size_mm.to_string())),
+        ("size_mm", v.spec.size_mm.map_or(Json::Null, number_json)),
         (
-            "width_mm",
-            v.spec
-                .width_mm
-                .map_or(Json::Null, |width| Json::text(width.to_string())),
+            "penetration",
+            v.spec.full_penetration().map_or(Json::Null, |full| {
+                Json::text(if full { "full" } else { "partial" })
+            }),
+        ),
+        (
+            "groove",
+            v.spec.groove.map_or(Json::Null, |groove| {
+                Json::object([
+                    ("gap_mm", number_json(groove.gap_mm)),
+                    ("root_face_mm", number_json(groove.root_face_mm)),
+                    ("angle_rad", number_json(groove.angle_rad)),
+                    ("radius_mm", number_json(groove.radius_mm)),
+                ])
+            }),
         ),
         ("location", Json::text(v.spec.location.as_token())),
         ("side", Json::text(v.spec.side.as_token())),
@@ -358,9 +399,23 @@ fn weld_entry(v: &WeldView) -> Json {
                 .iter()
                 .map(|run| Json::Array(run.points_mm.iter().map(point).collect()))
                 .collect();
+            // The penetration of a groove weld on each segment, run by run.
+            let depths = line
+                .runs
+                .iter()
+                .map(|run| {
+                    Json::Array(
+                        run.grooves
+                            .iter()
+                            .map(|groove| number_json(groove.depth_mm))
+                            .collect(),
+                    )
+                })
+                .collect();
             fields.extend([
                 ("path_source", Json::text(line.geometry.line.as_token())),
                 ("runs_mm", Json::Array(runs)),
+                ("depths_mm", Json::Array(depths)),
                 ("all_around", Json::Bool(symbol.all_around)),
                 ("contour", Json::text(symbol.contour.as_token())),
                 ("length_mm", Json::text(line.length_mm.to_string())),

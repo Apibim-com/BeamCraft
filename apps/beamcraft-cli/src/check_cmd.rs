@@ -248,7 +248,8 @@ fn inputs_of(revision: &Revision) -> Run<steel::engine::check::RecordedInputs> {
             element: weld.id,
             main: weld.main,
             secondary: weld.secondary,
-            size_mm: weld.spec.size_mm,
+            // Only a fillet is judged by its size, and it always has one.
+            size_mm: weld.spec.size_mm.unwrap_or(0.0),
             fillet: weld.spec.weld_type == steel::model::command::WeldType::Fillet,
             runs_mm: weld
                 .line

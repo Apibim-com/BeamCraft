@@ -93,7 +93,12 @@ impl Discipline for Steel {
             | "steel:weld:sizeMm"
             | "steel:weld:location"
             | "steel:weld:side"
-            | "steel:weld:widthMm"
+            | "steel:weld:penetration"
+            | "steel:weld:gapMm"
+            | "steel:weld:rootFaceMm"
+            | "steel:weld:grooveAngleRad"
+            | "steel:weld:grooveRadiusMm"
+            | "steel:weld:groovesMm"
             | "steel:weld:pathSource"
             | "steel:weld:pathMm"
             | "steel:weld:pathCounts"
@@ -255,7 +260,12 @@ impl Discipline for Steel {
             ("steel:weld:sizeMm", "double"),
             ("steel:weld:location", "token"),
             ("steel:weld:side", "token"),
-            ("steel:weld:widthMm", "double"),
+            ("steel:weld:penetration", "token"),
+            ("steel:weld:gapMm", "double"),
+            ("steel:weld:rootFaceMm", "double"),
+            ("steel:weld:grooveAngleRad", "double"),
+            ("steel:weld:grooveRadiusMm", "double"),
+            ("steel:weld:groovesMm", "double3[]"),
             ("steel:weld:pathSource", "token"),
             ("steel:weld:pathMm", "double3[]"),
             ("steel:weld:pathCounts", "int[]"),
