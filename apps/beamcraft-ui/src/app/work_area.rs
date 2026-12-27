@@ -1231,6 +1231,10 @@ impl App {
                         .as_ref()
                         .map(|(_, o)| std::sync::Arc::clone(o))
                         .or_else(|| self.colour.as_ref().map(|(_, o)| std::sync::Arc::clone(o)));
+                    let overlay = crate::colour_sets::Overlay::with_faults(
+                        overlay.as_deref(),
+                        self.grid_scene.bolt_faults.keys().copied(),
+                    );
                     let built = crate::scene::Scene::from_snapshot_showing(
                         &l.snapshot,
                         representation,

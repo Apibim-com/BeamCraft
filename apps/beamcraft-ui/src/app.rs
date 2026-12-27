@@ -4178,7 +4178,10 @@ impl App {
         let Some(mut loaded) = self.loaded.take() else {
             return;
         };
-        let overlay = self.colour.as_ref().map(|(_, overlay)| Arc::clone(overlay));
+        let overlay = crate::colour_sets::Overlay::with_faults(
+            self.colour.as_ref().map(|(_, overlay)| &**overlay),
+            self.grid_scene.bolt_faults.keys().copied(),
+        );
         // The active view hides its kinds and chooses its geometry representation (V12 / U12).
         let shown = self.views.active_hidden();
         let representation = self.views.active_representation();

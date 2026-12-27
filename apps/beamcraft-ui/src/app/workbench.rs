@@ -1422,6 +1422,12 @@ impl App {
             Bench::CutPlane => self.cut_note.as_ref(),
             Bench::Colour => None,
         };
+        // An error of the selected bolts stays on until it is mended; only a refusal goes first.
+        if !matches!(bench_note, Some(Err(_)))
+            && let Some(fault) = self.selected_bolt_fault()
+        {
+            return Some(Err(fault));
+        }
         if let Some(note) = bench_note {
             return Some(note.as_ref().map(String::as_str).map_err(String::as_str));
         }
@@ -1454,6 +1460,17 @@ impl App {
             .or(self.views.note.as_ref())
             .or(self.publisher.note.as_ref())
             .map(|note| note.as_ref().map(String::as_str).map_err(String::as_str))
+    }
+
+    /// What is wrong with the selected bolt group, or with the one being edited.
+    fn selected_bolt_fault(&self) -> Option<&str> {
+        let id = match self.bench {
+            Bench::Select => &self.editor.selected()?.id,
+            Bench::Bolt => self.bolt.edit_target.as_ref()?,
+            _ => return None,
+        };
+        let id = beamcraft_model::id::ElementId::parse(id).ok()?;
+        self.grid_scene.bolt_faults.get(&id).map(String::as_str)
     }
 
     /// The status bar: the selection switches, the snap switches, the global Snap switch and

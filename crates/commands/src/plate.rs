@@ -272,6 +272,8 @@ pub(crate) struct Decoded {
     /// pose: the merged fasteners of an A14.3 bolt group (issue 512) and the solid of a weld with
     /// a line (A15). An A05 bolt row and a weld without a line are not drawn.
     pub(crate) connection_scene: Vec<beamcraft_engine::scene::SceneElement>,
+    /// The bolt groups whose bolts are too short for the pack they clamp.
+    pub(crate) short_bolts: Vec<crate::bolt::ShortBolts>,
     other_elements: usize,
     pub(crate) definitions: BTreeMap<ContentDigest, DefinitionRecord>,
     /// The levels of the model and the level of every plate, beam and column (D2).
@@ -1379,6 +1381,7 @@ fn decode_observing(
         members,
         lofted,
         connection_scene: Vec::new(),
+        short_bolts: Vec::new(),
         other_elements: other,
         definitions,
         levels,
@@ -2480,6 +2483,8 @@ pub struct Inspection {
     pub annotations: Vec<beamcraft_model::annotation::Annotation>,
     /// The common facts of every element except levels, by id (E02).
     pub elements: BTreeMap<ElementId, ElementMeta>,
+    /// The bolt groups whose bolts are too short for the pack they clamp, in id order.
+    pub short_bolts: Vec<crate::bolt::ShortBolts>,
     /// Every coordination connection of the revision's descriptor, with whether it is drawn
     /// and how much of it is (issue 855).
     pub connections: Vec<ConnectionView>,
@@ -2691,6 +2696,7 @@ fn inspect_manifest_assets_observing(
         constructions: decoded.constructions,
         annotations: decoded.annotations,
         elements: decoded.elements,
+        short_bolts: decoded.short_bolts,
         connections,
     })
 }

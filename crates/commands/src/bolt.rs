@@ -346,6 +346,20 @@ impl GroupSpec {
     }
 }
 
+/// A committed bolt group whose bolts are too short for the pack they clamp now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShortBolts {
+    /// The bolt group.
+    #[serde(with = "crate::view::identity")]
+    pub id: ElementId,
+    /// Its label.
+    pub name: String,
+    /// The length the bolts have, in millimetres.
+    pub length_mm: f64,
+    /// The length the head, the washers, the pack, the nut and the thread past it need.
+    pub required_mm: f64,
+}
+
 /// One A14.3 bolt group of the head.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoltGroupView {
@@ -526,6 +540,7 @@ pub(crate) fn attach_bolt_scene(
     }
     let geometry = world_geometry_for(decoded, Framed::Skip).ok();
     let mut scene = Vec::new();
+    let mut short = Vec::new();
     for view in views {
         // A hole group cuts group-owned holes in its parts and places no 3D fastener hardware
         // or proxy mesh.
@@ -545,6 +560,28 @@ pub(crate) fn attach_bolt_scene(
             .hole_clearance_mm
             .unwrap_or(spec.hole_clearance_mm);
         let mut placed = view.spec.placed()?;
+        let missing = geometry
+            .as_ref()
+            .and_then(|(bounds, faces, _, _, _, _, members)| {
+                steel::engine::bolt::missing_length_mm(
+                    &placed,
+                    &spec,
+                    clearance,
+                    &view.parts,
+                    bounds,
+                    faces,
+                    members,
+                    view.spec.cut_depth_mm,
+                )
+            });
+        if let Some(required_mm) = missing {
+            short.push(ShortBolts {
+                id: view.id,
+                name: view.name.clone(),
+                length_mm: placed.length_mm,
+                required_mm,
+            });
+        }
         let far = geometry
             .as_ref()
             .map(|(bounds, faces, _, _, _, _, members)| {
@@ -572,6 +609,7 @@ pub(crate) fn attach_bolt_scene(
         scene.push(element);
     }
     decoded.connection_scene.extend(scene);
+    decoded.short_bolts = short;
     Ok(())
 }
 
@@ -1922,11 +1960,12 @@ pub(crate) fn follow_moved_part(
             name: None,
             inputs,
         };
-        let (placed, group_footprint) = model.parts.update_bolt_group_with_members(
+        let (placed, group_footprint) = model.parts.refit_bolt_group(
             &command,
             &model.bounds,
             &model.faces,
             &model.member_inputs,
+            spec.length_mm,
         )?;
         footprint = footprint.union(group_footprint)?;
         admit_drilled(&model, &command.inputs)?;
