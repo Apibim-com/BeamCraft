@@ -706,6 +706,117 @@ mod tests {
     }
 
     #[test]
+    fn a_gusset_is_welded_to_a_round_tube_on_both_sides_at_any_angle() {
+        use beamcraft_kernel::profile::{Cavity, Point2, extrude};
+        let ring = |radius: f64, turn: f64| -> Vec<Point2> {
+            (0..32)
+                .map(|i| {
+                    let (y, x) = (turn * f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+                    Point2 {
+                        x: radius * x,
+                        y: radius * y,
+                    }
+                })
+                .collect()
+        };
+        let body = extrude(
+            &ring(100.0, 1.0),
+            &[Cavity::polygon(ring(96.0, -1.0))],
+            1000.0,
+        )
+        .unwrap();
+        let tube = TriMesh::from_blob(body.mesh().blob()).unwrap();
+        // On an edge of the faceted tube, on the middle of a facet and between; a thin gusset, and
+        // one wider than a facet; tight, and with the clearance it is cut with.
+        for (degrees, thick, gap) in [
+            (0.0_f64, 10.0, 0.0),
+            (60.0, 10.0, 0.0),
+            (5.625, 10.0, 0.0),
+            (5.625, 30.0, 0.0),
+            (3.0, 30.0, 0.0),
+            (0.0, 10.0, 1.5),
+            (60.0, 30.0, 0.5),
+        ] {
+            let case = format!("{degrees} deg, {thick} mm, gap {gap}");
+            let half = thick / 2.0;
+            let (sine, cosine) = (degrees.to_radians() / 2.0).sin_cos();
+            let gusset = turned(
+                &block([100.0 + gap, -half, 100.0], [230.0, half, 300.0]),
+                [0.0, 0.0, sine, cosine],
+            );
+            for (main, secondary) in [(&tube, &gusset), (&gusset, &tube)] {
+                let fillet = |side, around| {
+                    let spec = spec(WeldType::Fillet, side);
+                    let found = runs(line(main, secondary, &spec, &on(WeldLine::Contact, around)));
+                    solid(&spec, &found).unwrap();
+                    found
+                };
+                let both = fillet(WeldSide::Both, false);
+                assert_eq!(both.len(), 2, "{case}");
+                assert!((length(&both) - 400.0).abs() < 1e-3, "{case}");
+                for side in [WeldSide::Arrow, WeldSide::Other] {
+                    assert!(
+                        (length(&fillet(side, false)) - 200.0).abs() < 1e-3,
+                        "{case}"
+                    );
+                }
+                // The outline also passes above and below the gusset, over the curve of the tube.
+                let around = fillet(WeldSide::Both, true);
+                assert_eq!(around.len(), 1, "{case}");
+                let over = length(&around) - 400.0 - 2.0 * thick;
+                assert!((0.0..0.5).contains(&over), "{case}: {over}");
+                for &[x, y, _] in around.iter().flat_map(|run| &run.points_mm) {
+                    // On the facets of the tube, never in the air beside them.
+                    assert!((99.5..100.01).contains(&x.hypot(y)), "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gusset_with_a_cut_corner_keeps_its_welds_to_a_round_tube() {
+        let ring: Vec<[f64; 2]> = (0..32)
+            .map(|i| {
+                let (y, x) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+                [100.0 * x, 100.0 * y]
+            })
+            .collect();
+        let tube = prism(&ring, 0.0, 1000.0);
+        // Drawn flat and stood up: x along the radius, y up, the thickness across; the corner at
+        // the foot is cut so the weld around the tube passes under it.
+        for cut in [5.0, 20.0, 60.0] {
+            let flat = prism(
+                &[
+                    [100.0 + cut, 0.0],
+                    [230.0, 0.0],
+                    [230.0, 30.0],
+                    [130.0, 200.0],
+                    [100.0, 200.0],
+                    [100.0, cut],
+                ],
+                -5.0,
+                5.0,
+            );
+            let half = std::f64::consts::FRAC_1_SQRT_2;
+            let standing = turned(&flat, [half, 0.0, 0.0, half]);
+            for degrees in [0.0_f64, 60.0, 5.625] {
+                let (sine, cosine) = (degrees.to_radians() / 2.0).sin_cos();
+                let gusset = turned(&standing, [0.0, 0.0, sine, cosine]);
+                let spec = spec(WeldType::Fillet, WeldSide::Both);
+                let found = runs(line(&tube, &gusset, &spec, &on(WeldLine::Contact, true)));
+                solid(&spec, &found).unwrap();
+                // Both sides up to the cut, over the top and under the end at the cut.
+                let expected = 2.0 * (200.0 - cut) + 20.0;
+                let found = length(&found);
+                assert!(
+                    (found - expected).abs() < 1.0,
+                    "cut {cut}, {degrees} deg: {found} of {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_stiffener_is_welded_to_the_web_and_both_flanges() {
         // A channel open to +X; the stiffener fills it, clear of the inner corners.
         let channel = prism(

@@ -12,7 +12,9 @@
 //! Surfaces that touch are found with a tolerance that only absorbs coordinate rounding. Two flat
 //! faces that look at each other across a fit-up gap meet as well: one body is moved up to the
 //! other to find the lines, and each line is then put back on the surface that runs on past the
-//! joint. When neither gives a line, the caller's contact tolerance is tried, so parts modelled
+//! joint. A flat end that stands on a curved surface (a rib on a round tube) touches it on one line only
+//! and leaves a wedge at its edges; it is moved on until those edges reach the surface, which gives
+//! the lines there. When none of this gives a line, the caller's contact tolerance is tried, so parts modelled
 //! with a small overlap or not quite parallel still meet. Whether a sector holds a body is decided by the exact
 //! point classification of the kernel.
 
@@ -36,6 +38,15 @@ const SAME_DIRECTION_RAD: f64 = 0.0175;
 const PARALLEL: f64 = 1e-4;
 /// Most different gaps one pair of bodies may have.
 const MAX_GAPS: usize = 64;
+/// The cosine under which two face normals look at each other: up to 60 degrees from opposite.
+const FACING: f64 = -0.5;
+/// A flat end is bounded by edges sharper than this (the cosine of 30 degrees between the normals);
+/// a facet of a curved surface meets its neighbours at less.
+const SHARP: f64 = 0.866;
+/// How far past the surface a flat end is moved, so that its edges are clearly inside.
+const SINK_MM: f64 = 0.5;
+/// How many places along one edge of a flat end the distance to the surface is measured at.
+const EDGE_SAMPLES: usize = 9;
 
 /// One straight line where two bodies meet, with one open sector beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,7 +130,8 @@ fn triangles(mesh: &TriMesh) -> Result<Vec<Tri>, ContactError> {
 }
 
 /// The lines where two closed bodies in one frame meet, each with an open sector that has one
-/// body on each side. Flat faces up to `gap_mm` apart that look at each other meet across the gap.
+/// body on each side. Flat faces up to `gap_mm` apart that look at each other meet across the gap,
+/// and so does a flat end whose edges are up to `gap_mm` off a curved surface.
 /// Empty when the bodies do not meet that way nor within `tolerance_mm`.
 ///
 /// The result is ordered by the lines' first appearance and is the same for the same meshes.
@@ -134,6 +146,23 @@ pub fn joint_edges(
     let mut edges = edges_within(&a, &b, ROUNDING_MM, limits)?;
     for gap in gaps(&a, &b, gap_mm, limits)? {
         edges.extend(edges_across(&a, &b, &gap, limits)?);
+    }
+    for (carrier, standing, swapped) in [(&a, &b, false), (&b, &a, true)] {
+        for end in ends_off_surface(carrier, standing, gap_mm, limits)? {
+            let found = edges_around(carrier, standing, &end, limits)?;
+            if found.is_empty() {
+                continue;
+            }
+            // These lines are the whole outline of the end; a piece found where the end happens to
+            // touch the surface would repeat it or run under it.
+            edges.retain(|edge| !edge.points.iter().all(|point| end.covers(*point)));
+            edges.extend(found.into_iter().map(|mut edge| {
+                if swapped {
+                    edge.legs.reverse();
+                }
+                edge
+            }));
+        }
     }
     if edges.is_empty() && tolerance_mm.is_finite() && tolerance_mm > ROUNDING_MM {
         return edges_within(&a, &b, tolerance_mm, limits);
@@ -226,6 +255,254 @@ fn edges_across(
             .points
             .map(|point| combine(point, 1.0, gap.normal, back));
     }
+    Ok(edges)
+}
+
+/// A flat end of the standing body, facing a surface it is not parallel to.
+struct FlatEnd {
+    /// The outward normal of the end, towards the surface.
+    normal: [f64; 3],
+    plane: f64,
+    /// How far the end is moved along its normal so that its edges are inside the other body.
+    sink_mm: f64,
+    /// The box of the end where it is and where it is moved to.
+    reach: Aabb,
+    outline: Vec<[[f64; 3]; 2]>,
+}
+
+impl FlatEnd {
+    /// Whether a point lies between the end and the place it is moved to.
+    fn covers(&self, point: [f64; 3]) -> bool {
+        let ahead = segment_dot(point, self.normal) - self.plane;
+        (-2.0 * ROUNDING_MM..=self.sink_mm + 2.0 * ROUNDING_MM).contains(&ahead)
+            && Aabb::from_points([point]).is_some_and(|at| self.reach.overlaps(&at))
+    }
+
+    /// Puts a line found around the moved end on the outline of the end where it is: a face that
+    /// is not square to the end, such as a cut corner, has shifted its line and lengthened the
+    /// lines it bounds. `None` for a line that belongs to no side of the outline.
+    fn seated(&self, points: [[f64; 3]; 2]) -> Option<[[f64; 3]; 2]> {
+        // The step within the plane of the end from a point to a side, with its length.
+        let step = |point: [f64; 3], [from, to]: [[f64; 3]; 2]| {
+            let ahead = segment_dot(point, self.normal) - self.plane;
+            let foot = combine(point, 1.0, self.normal, -ahead);
+            let side = segment_sub(to, from);
+            let length = segment_dot(side, side);
+            let share = if length > 0.0 {
+                (segment_dot(segment_sub(foot, from), side) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let step = segment_sub(segment_lerp(from, to, share), foot);
+            (step, segment_dot(step, step).sqrt())
+        };
+        let (off, steps) = self
+            .outline
+            .iter()
+            .map(|side| {
+                let [(first, a), (second, b)] = points.map(|point| step(point, *side));
+                (a.max(b), [first, second])
+            })
+            .min_by(|p, q| p.0.total_cmp(&q.0))?;
+        let [from, to] = points;
+        let [first, second] = steps;
+        (off <= 2.0 * self.sink_mm).then(|| {
+            [
+                combine(from, 1.0, first, 1.0),
+                combine(to, 1.0, second, 1.0),
+            ]
+        })
+    }
+}
+
+fn normal_of([p, q, r]: Tri) -> Option<[f64; 3]> {
+    segment_unit(segment_cross(segment_sub(q, p), segment_sub(r, p)))
+}
+
+/// The flat ends of `standing` whose edges are up to `gap_mm` off a surface of `carrier` that is
+/// curved or inclined under them.
+fn ends_off_surface(
+    carrier: &[Tri],
+    standing: &[Tri],
+    gap_mm: f64,
+    limits: Limits,
+) -> Result<Vec<FlatEnd>, ContactError> {
+    let mut ends: Vec<FlatEnd> = Vec::new();
+    if !gap_mm.is_finite() || gap_mm <= ROUNDING_MM {
+        return Ok(ends);
+    }
+    // The planes of the standing body that look at an inclined face, with the faces they look at.
+    let mut planes: Vec<([f64; 3], f64, Vec<Tri>)> = Vec::new();
+    for (under, over) in near_pairs(carrier, standing, gap_mm, limits)? {
+        let (Some(m), Some(n)) = (normal_of(under), normal_of(over)) else {
+            continue;
+        };
+        if segment_dot(m, n) >= FACING {
+            continue;
+        }
+        let plane = segment_dot(over[0], n);
+        match planes.iter_mut().find(|(normal, offset, _)| {
+            segment_dot(*normal, n) > 1.0 - PARALLEL * PARALLEL
+                && (offset - plane).abs() <= ROUNDING_MM
+        }) {
+            Some((_, _, faces)) => {
+                if !faces.contains(&under) {
+                    faces.push(under);
+                }
+            }
+            None => planes.push((n, plane, vec![under])),
+        }
+    }
+    for (normal, plane, faces) in planes {
+        let parallel = |face: Tri| {
+            normal_of(face).is_none_or(|m| {
+                let skew = segment_cross(m, normal);
+                segment_dot(skew, skew) <= PARALLEL * PARALLEL
+            })
+        };
+        if faces.iter().all(|face| parallel(*face)) {
+            continue;
+        }
+        let Some(outline) = sharp_outline(standing, normal, plane) else {
+            continue;
+        };
+        // The largest distance decides; where a parallel face is the furthest, the end stands on
+        // that face and the inclined ones only rise beside it.
+        let mut furthest: Option<(f64, bool)> = None;
+        // A skew face beside the end, such as a cut corner, comes near the surface with one edge
+        // only; the end itself has most of its outline there.
+        let (mut near_mm, mut whole_mm) = (0.0, 0.0);
+        for [from, to] in &outline {
+            let side = segment_sub(*to, *from);
+            let piece_mm = segment_dot(side, side).sqrt() / EDGE_SAMPLES as f64;
+            for step in 0..EDGE_SAMPLES {
+                let share = (step as f64 + 0.5) / EDGE_SAMPLES as f64;
+                let at = segment_lerp(*from, *to, share);
+                let hit = faces
+                    .iter()
+                    .filter_map(|face| {
+                        let away = distance_along(at, normal, *face)?;
+                        (away <= gap_mm).then(|| (away, !parallel(*face)))
+                    })
+                    .min_by(|p, q| p.0.total_cmp(&q.0));
+                whole_mm += piece_mm;
+                if hit.is_some() {
+                    near_mm += piece_mm;
+                }
+                if let Some(hit) = hit
+                    && furthest.is_none_or(|known| hit.0 > known.0)
+                {
+                    furthest = Some(hit);
+                }
+            }
+        }
+        let Some((away, true)) = furthest else {
+            continue;
+        };
+        if away <= ROUNDING_MM || near_mm < whole_mm / 2.0 {
+            continue;
+        }
+        let sink_mm = away + SINK_MM;
+        let reach = Aabb::from_points(
+            outline
+                .iter()
+                .flatten()
+                .flat_map(|point| [*point, combine(*point, 1.0, normal, sink_mm)]),
+        )
+        .and_then(|reach| reach.inflated(2.0 * ROUNDING_MM))
+        .ok_or(ContactError::Range)?;
+        if ends.len() == MAX_GAPS {
+            return Err(ContactError::Index(IndexError::PairCap));
+        }
+        ends.push(FlatEnd {
+            normal,
+            plane,
+            sink_mm,
+            reach,
+            outline,
+        });
+    }
+    Ok(ends)
+}
+
+/// The outline of the flat face of a body on one plane; `None` when a neighbouring face continues
+/// it smoothly, so it is a facet of a curved surface and not an end.
+fn sharp_outline(body: &[Tri], normal: [f64; 3], plane: f64) -> Option<Vec<[[f64; 3]; 2]>> {
+    let on_plane = |tri: &Tri| {
+        tri.iter()
+            .all(|point| (segment_dot(*point, normal) - plane).abs() <= ROUNDING_MM)
+            && normal_of(*tri).is_some_and(|n| segment_dot(n, normal) > SHARP)
+    };
+    let (face, rest): (Vec<Tri>, Vec<Tri>) = body.iter().copied().partition(on_plane);
+    let sides = |[p, q, r]: Tri| [[p, q], [q, r], [r, p]];
+    let inner: Vec<_> = face.iter().flat_map(|tri| sides(*tri)).collect();
+    let outline: Vec<_> = inner
+        .iter()
+        .filter(|[from, to]| !inner.contains(&[*to, *from]))
+        .copied()
+        .collect();
+    let smooth = rest.iter().any(|tri| {
+        normal_of(*tri).is_some_and(|n| segment_dot(n, normal) > SHARP)
+            && sides(*tri)
+                .iter()
+                .any(|[from, to]| outline.contains(&[*to, *from]))
+    });
+    (!outline.is_empty() && !smooth).then_some(outline)
+}
+
+/// How far a point is from a triangle along a direction; `None` when it does not look at it.
+fn distance_along(from: [f64; 3], toward: [f64; 3], [p, q, r]: Tri) -> Option<f64> {
+    let (one, two) = (segment_sub(q, p), segment_sub(r, p));
+    let side = segment_cross(toward, two);
+    let scale = segment_dot(one, side);
+    if scale.abs() < f64::EPSILON {
+        return None;
+    }
+    let offset = segment_sub(from, p);
+    let u = segment_dot(offset, side) / scale;
+    let turned = segment_cross(offset, one);
+    let v = segment_dot(toward, turned) / scale;
+    let away = segment_dot(two, turned) / scale;
+    // A little over the edge still counts: neighbouring triangles share it.
+    (u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 && away >= -ROUNDING_MM).then_some(away)
+}
+
+/// The lines around a flat end on the surface it stands off, with the leg along the carrier first.
+fn edges_around(
+    carrier: &[Tri],
+    standing: &[Tri],
+    end: &FlatEnd,
+    limits: Limits,
+) -> Result<Vec<JointEdge>, ContactError> {
+    let moved: Vec<Tri> = standing
+        .iter()
+        .map(|tri| tri.map(|point| combine(point, 1.0, end.normal, end.sink_mm)))
+        .collect();
+    let mut edges = edges_within(carrier, &moved, ROUNDING_MM, limits)?;
+    edges.retain_mut(|edge| {
+        // Not where the moved end itself cuts the surface, nor on the far side of a thin wall.
+        let ahead = edge
+            .points
+            .map(|point| segment_dot(point, end.normal) - end.plane);
+        let inside = ahead
+            .iter()
+            .all(|d| (-2.0 * ROUNDING_MM..=end.sink_mm + 2.0 * ROUNDING_MM).contains(d));
+        let cut = ahead.iter().all(|d| *d >= end.sink_mm - 2.0 * ROUNDING_MM);
+        let outside = edge
+            .outward()
+            .is_some_and(|out| segment_dot(out, end.normal) < 0.0);
+        if !inside || cut || !outside {
+            return false;
+        }
+        let Some(points) = end.seated(edge.points) else {
+            return false;
+        };
+        edge.points = points;
+        // Under the end, the joint runs along the surface it stands on.
+        let [along, _] = edge.legs;
+        edge.inward = along.map(|x| -x);
+        edge.length_mm() > ROUNDING_MM
+    });
     Ok(edges)
 }
 

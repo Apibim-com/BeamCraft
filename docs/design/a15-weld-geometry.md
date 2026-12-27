@@ -34,8 +34,14 @@ beamcraft welds --store ROOT
 absorbs only the rounding of stored meshes (0.01 mm). Parallel flat faces that look at each other
 across a fit-up gap of up to 3 mm meet as well, so a stiffener cut with clearance is welded to the
 flanges it stands between. The line then lies on the surface that runs on past the joint, and the
-weld covers the gap. If neither gives a line, the search tries once more with the contact tolerance
-of the model checks (0.5 mm), for parts modelled with a small overlap. Which sector around a line is open is decided by the exact point classification.
+weld covers the gap. A flat end that stands on a curved or inclined surface, such as a gusset on a
+round tube, touches it on one line at most and leaves a wedge at its edges. While that wedge is at
+most 3 mm, the end is moved on along its normal until its edges reach the surface, and the lines
+there are the outline of the joint: they lie on the surface, on both sides of the plate, up to the
+corners the end really has (a corner cut at the foot shortens them). If none of this gives a line,
+the search tries once more with the contact tolerance of the model checks (0.5 mm), for parts
+modelled with a small overlap. Which sector around a line is open is decided by
+the exact point classification.
 
 **Fillet or butt.** A fillet weld needs a corner: an open sector of 20 to 160 degrees. Parts that
 meet flush have none, and the refusal says to use a butt weld. A butt weld takes any line.
