@@ -45,6 +45,9 @@ const FACING: f64 = -0.5;
 const SHARP: f64 = 0.866;
 /// How far past the surface a flat end is moved, so that its edges are clearly inside.
 const SINK_MM: f64 = 0.5;
+/// How many gaps deep the space under a flat end still belongs to its wedge; a surface further off
+/// is another part of the body, which the end only happens to look at.
+const WEDGE_GAPS: f64 = 4.0;
 /// How many places along one edge of a flat end the distance to the surface is measured at.
 const EDGE_SAMPLES: usize = 9;
 
@@ -372,6 +375,9 @@ fn ends_off_surface(
         // A skew face beside the end, such as a cut corner, comes near the surface with one edge
         // only; the end itself has most of its outline there.
         let (mut near_mm, mut whole_mm) = (0.0, 0.0);
+        // Where the wedge opens wider than the gap no weld bridges it, and the pieces beside
+        // that place would be stubs.
+        let mut too_wide = false;
         for [from, to] in &outline {
             let side = segment_sub(*to, *from);
             let piece_mm = segment_dot(side, side).sqrt() / EDGE_SAMPLES as f64;
@@ -388,6 +394,12 @@ fn ends_off_surface(
                 whole_mm += piece_mm;
                 if hit.is_some() {
                     near_mm += piece_mm;
+                } else {
+                    too_wide |= carrier.iter().any(|face| {
+                        normal_of(*face).is_some_and(|m| segment_dot(m, normal) < FACING)
+                            && distance_along(at, normal, *face)
+                                .is_some_and(|away| away <= WEDGE_GAPS * gap_mm)
+                    });
                 }
                 if let Some(hit) = hit
                     && furthest.is_none_or(|known| hit.0 > known.0)
@@ -399,7 +411,7 @@ fn ends_off_surface(
         let Some((away, true)) = furthest else {
             continue;
         };
-        if away <= ROUNDING_MM || near_mm < whole_mm / 2.0 {
+        if away <= ROUNDING_MM || too_wide || near_mm < whole_mm / 2.0 {
             continue;
         }
         let sink_mm = away + SINK_MM;
