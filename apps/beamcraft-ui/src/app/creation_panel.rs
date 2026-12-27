@@ -6,7 +6,7 @@
 use super::{App, View, choice_combo, field, ground_point, workbench::Bench};
 use crate::tools::{ToolError, ToolKind};
 use beamcraft_engine::query::pick::{
-    SnapContext, SnapCursor, SnapKind, SnapQuery, snap_intersection, snap_with_context,
+    SnapContext, SnapCursor, SnapKind, SnapQuery, SnapSources, snap_intersection, snap_with_context,
 };
 use beamcraft_engine::work_plane::WorkPlane;
 
@@ -179,6 +179,10 @@ impl App {
         {
             return true;
         }
+        // Enter ends a weld line with the other typed keys, which may give it a distance first.
+        if finish_click && self.finish_weld_line() {
+            return true;
+        }
         if self.beam_mode && finish_click {
             self.set_bench(Bench::Select);
             return true;
@@ -226,13 +230,13 @@ impl App {
             return self.bolt.point1;
         }
         if self.weld_picking_point() {
-            return self.weld.point1;
+            return self.weld.points.last().copied();
         }
         self.grid_line_start_point()
     }
 
     /// Whether the pointer is picking a point outside plate and member placement: a copy or
-    /// move by two points, the two points of a bolt group or a weld line, a hole location, the points of a
+    /// move by two points, the two points of a bolt group, the points of a weld line, a hole location, the points of a
     /// line or plane tool, or a leader endpoint.
     pub(super) fn picking_point(&self) -> bool {
         self.two_point.is_some()
@@ -484,6 +488,18 @@ impl App {
         [x + dx * along, y + dy * along, z + dz * along]
     }
 
+    /// The kinds of point a click takes, and whether it takes the nearest one on a line. A chamfer
+    /// and a weld line run along edges, so their tools find edges whatever the switches say.
+    pub(super) fn placement_snaps(&self) -> (Vec<SnapKind>, bool) {
+        let mut kinds = self.selection.snap_kinds();
+        let edges =
+            self.line_tool() == Some(super::fit_panel::LineTool::Edge) || self.weld_picking_point();
+        if edges && !kinds.contains(&SnapKind::Edge) {
+            kinds.push(SnapKind::Edge);
+        }
+        (kinds, edges || self.selection.snap_nearest)
+    }
+
     /// Finds the nearby target using the snap switches and the supplied construction plane.
     pub(super) fn snap_target(
         &self,
@@ -580,7 +596,7 @@ impl App {
         {
             return Ok((*first, Some(SnapKind::Vertex)));
         }
-        let kinds = self.selection.snap_kinds();
+        let (kinds, nearest) = self.placement_snaps();
         if !kinds.is_empty()
             && let Some(loaded) = &self.loaded
         {
@@ -736,8 +752,11 @@ impl App {
                 guide_plane,
                 line_projection,
                 cursor: Some(cursor),
-                sources: self.selection.snap_sources(),
-                nearest: self.selection.snap_nearest,
+                sources: SnapSources {
+                    geometry: kinds.contains(&SnapKind::Edge) || self.selection.snap_geometry,
+                    ..self.selection.snap_sources()
+                },
+                nearest,
                 from,
             };
             // The candidates under the cursor in priority order: exact points first (a vertex,
@@ -1054,6 +1073,8 @@ impl App {
                         if self.plate_mode {
                             self.plate_draft.back();
                             self.plate_hover = None;
+                        } else if self.weld_picking_point() {
+                            self.weld.points.pop();
                         }
                     } else {
                         self.distance_input.pop();
@@ -1073,6 +1094,8 @@ impl App {
                     if self.distance_input.is_empty() {
                         if self.plate_mode && !chain {
                             self.finish_plate();
+                        } else if !chain {
+                            self.finish_weld_line();
                         }
                     } else {
                         self.accept_distance(chain);

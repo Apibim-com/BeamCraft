@@ -10,11 +10,11 @@ A weld may have a **line**. The line gives it a solid, a length and a volume, an
 ```text
 beamcraft create-weld ... --size MM|full [--type fillet|square|v|bevel|u|j]
                           [--gap MM] [--root-face MM] [--angle-rad RAD] [--radius MM]
-                          [--path contact|X,Y,Z;X,Y,Z;...]
+                          [--prepare auto|none] [--path contact|X,Y,Z;X,Y,Z;...]
                           [--all-around true|false] [--contour none|flush|concave|convex]
 beamcraft update-weld --store ROOT --target WELD_UUID [--name TEXT] [--type fillet|square|v|bevel|u|j]
                       [--size MM|full] [--gap MM] [--root-face MM] [--angle-rad RAD]
-                      [--radius MM] [--location workshop|site]
+                      [--radius MM] [--prepare auto|none] [--location workshop|site]
                       [--side arrow|other|both] [--path contact|none|X,Y,Z;X,Y,Z;...]
                       [--all-around true|false] [--contour none|flush|concave|convex]
 beamcraft welds --store ROOT
@@ -27,10 +27,11 @@ beamcraft welds --store ROOT
 | `beamcraft_kernel::joint` | `joint_edges`: the straight lines where two closed bodies meet, and beside each the open sector with one body on each side: the two directions along the surfaces, the direction into the joint and the angle |
 | `steel::engine::weld_joint` | `joint_line`: which of those lines the weld takes, joined into runs, with the directions of the cross-section; the user's points as one run |
 | `steel::engine::weld_groove` | how a groove lies on a line, the thickness behind it, the depth on each segment and the cross-section |
+| `steel::engine::edge_cut` | `groove_cuts`: what a groove weld cuts out of each of its parts |
 | `steel::engine::weld` | `solid`: the certified solid along the runs; `scene_element`: the same as a view draws it |
 | `steel::model::command` | `CreateWeld`, `UpdateWeld` (`apply` gives the whole patched weld), `WeldLine`, `WeldRun` |
 | `steel::layer` | `Weld`, `WeldPath`; `replace_weld` replaces the properties and the line as a whole and removes the old solid |
-| `beamcraft_commands::weld` | `create_weld`, `update_weld`, `welds`, `follow_edited_parts`, `attach_weld_scene` |
+| `beamcraft_commands::weld` | `create_weld`, `update_weld`, `welds`, `follow_edited_parts`, `regroove` (the cuts of welds made again), `attach_weld_scene` |
 
 ## Rules
 
@@ -82,6 +83,27 @@ radii are those AWS D1.1:2000 details for such grooves; they are starting values
 The short end of a strip of contact carries no groove weld: its "thickness" would be the length of
 the strip, which the welds along the sides already fill.
 
+**Cut edges.** A groove weld cuts the edges of its parts to its groove (`--prepare auto`, the
+default; `none` leaves the parts whole). Each part loses what the weld fills on its side: one cut
+record for each segment of the line and each prepared edge, of the shape `groove`, with the weld as
+its owner ([A13](a13-fabrications.md), edge cuts). A root gap opens in the part whose edge is
+prepared, half in each for `v` and `u`. Parts modelled apart already have a gap, so each is cut only
+as far as its own edge stands short of the groove.
+
+- The records belong to the weld. They are written in the revision that makes, edits, follows or
+  deletes it, so one undo step takes both back. `update-cut`, `update-chamfer` and `remove-cut`
+  refuse them, and a copy or the split-off half of a part does not take them along.
+- The line, the thickness and the depth are always found on the parts without the grooves of
+  welds. So an edit of a weld does not measure the groove it cut itself.
+- A groove that stays where it was keeps its records and their ordinals.
+- Two grooves that would meet in one line, as the root of an X, would leave an edge without
+  thickness. Where the kernel refuses that, the groove ends 0.02 mm before it.
+- Some parts are not cut: the part under a line of more than 40 segments (a round tube), a lofted
+  plate, a part that shares its definition with other instances, and an edge the kernel refuses. The
+  weld is made all the same. `welds` lists the cut parts (`cut_parts`), and `uncut` is true when a
+  weld that should bevel or round an edge has cut neither part (a square groove is not reported); the window says so when the weld is made and in its
+  properties. An instance copy of a part with a groove is refused.
+
 **Side.** Each line opens in one direction, away from the inside of the joint. The longest line
 gives the `arrow` side; equal lines are told apart by their direction in the main part, so the
 choice turns with that part. `other` is the lines that open the opposite way, `both` is the two
@@ -103,7 +125,7 @@ a line has no place to compare.
 
 - fillet: the triangle between two legs of the weld size, `size² / 2 · sin(angle) · length`;
 - groove: the filled groove, its area times the length, going in from the face of the joint. A
-  round root is eight straight pieces. The solid overlaps the metal of the parts, which are not cut.
+  round root is eight straight pieces.
 
 Segments meet as plain butt joins, so the length is exactly the length of the runs. The corners are
 rounded to float32, as the mesh stores them, so neighbouring segments share one point. A weld has no
@@ -112,8 +134,8 @@ material, so its mass is unknown. The view raises the face and the free ends of 
 
 **Edit.** `update-weld` writes one revision and is one undo unit. Unless only the name changes, the
 line and the solid are derived again from the parts, so `--path contact` also refreshes a line.
-Parts that give no line for the edited weld refuse the edit. The parts of the weld and its
-assembly never change.
+Parts that give no line for the edited weld refuse the edit. The grooves in the parts are cut
+again; the assembly never changes.
 
 **Following the parts.** `update-element` on a welded part derives its welds again in the same
 revision:
@@ -130,13 +152,17 @@ move of either conflicts.
 ## In the window
 
 - **Create.** Weld tool: click the main part, then the secondary part; the weld is made at once.
-  With the line set to By points, two more clicks give its ends, with the same snaps and typed
-  distances as other tools. The tool starts with All contacts (`--all-around true`): the weld runs
+  The tool starts with All contacts (`--all-around true`): the weld runs
   along every line where the parts meet. Switched off, the Side field chooses the lines. A refusal
   keeps the main part and is told in the status bar.
+- **Weld line.** A tool of its own for a joint that is not welded all around: click the two parts,
+  then the points of the line one after another, with the same snaps and typed distances as other
+  tools; edges are always found. Enter, a right click or the last point again makes the weld, the
+  first point closes the line, Backspace takes the last point back. A refusal keeps the points.
 - **Type.** The Type field offers the six types; a groove weld then shows Penetration, Full (CJP) or
   Partial (PJP), and only the dimensions its type has. Choosing a groove type fills its usual
-  dimensions and turns to one side, since both sides make a double weld.
+  dimensions and turns to one side, since both sides make a double weld. Cut edges is the switch of
+  `--prepare`.
 - **Edit.** A selected weld shows the same form with its values. Apply sends only the changed
   fields as one `update-weld`. Update line derives an automatic line again.
 - **Find.** The properties of a part list its welds.
@@ -154,8 +180,7 @@ when the revision changes.
 
 ## Limits
 
-- The groove is not cut into the parts: their volume, mass and numbering do not change. No
-  flare, plug, spot or seam welds, no backing, no intermittent welds, no mitred corners, no drawing symbols.
+- No flare, plug, spot or seam welds, no backing, no intermittent welds, no mitred corners, no drawing symbols.
 - Plane cuts, hole edits and grid moves do not derive the welds again; `update-weld --path contact`
   does.
 - A weld is not copied with its parts, and one command edits one weld.
@@ -165,8 +190,8 @@ when the revision changes.
 
 `crates/kernel/src/joint.rs`, `crates/steel/src/engine/weld_joint.rs`, `weld_groove.rs` and `weld.rs` (geometry against
 analytic values), `crates/steel/tests/layer_authored.rs` (stored records), and
-`apps/beamcraft-cli/tests/welds.rs` and `bolt_groups_view.rs` (commands, undo, replay, moves, the
-view snapshot).
+`apps/beamcraft-cli/tests/welds.rs`, `weld_grooves.rs` and `bolt_groups_view.rs` (commands, undo,
+replay, moves, the volume the parts lose against the volume of the weld, the view snapshot).
 
 Provenance: the geometry rules are our own, from the public definitions of a fillet and of
 the groove shapes; the starting angles and radii are single values read from the public copy of AWS

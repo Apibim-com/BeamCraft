@@ -6,6 +6,7 @@
 //! regardless of geometry lives here; contour and thickness geometry is evaluated by the engine
 //! with the kernel.
 
+use super::edge_cut::EdgeCut;
 pub use crate::model::fastener::FastenerSpec;
 use beamcraft_geom::canonical_f64_bytes;
 use beamcraft_geom::tolerance::ABSOLUTE_FLOOR_MM;
@@ -55,7 +56,10 @@ impl KeepSide {
 /// scaled normal describes the same plane. Whether the plane actually crosses the element (some
 /// vertex strictly on each side, no face in the plane) is the kernel's decision at replay; a
 /// tangent or missing plane refuses the command that authors or replays it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// A record with [`CutRecord::edge`] is a cut along one edge instead: the point and the normal are
+/// then the start of the cut and its first direction.
+#[derive(Debug, Clone, PartialEq)]
 pub struct CutRecord {
     /// Full UUIDv7 of the record, unused in the project (`DUPLICATE_ID`).
     pub operation_id: OpId,
@@ -68,9 +72,20 @@ pub struct CutRecord {
     pub normal: [f64; 3],
     /// The kept half-space.
     pub keep: KeepSide,
+    /// The rest of a cut along an edge; `None` for a plane cut.
+    pub edge: Option<EdgeCut>,
 }
 
 impl CutRecord {
+    /// Every number the record stores.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = f64> {
+        let edge = self.edge.as_ref().map(EdgeCut::shape_inputs);
+        self.point_mm
+            .into_iter()
+            .chain(self.normal)
+            .chain(edge.into_iter().flatten())
+    }
+
     /// Admits what does not depend on geometry: finiteness, the coordinate cap for the point and
     /// every normal component, and a non-zero normal. A non-finite number is
     /// `NON_FINITE_NUMBER`; a coordinate above 1,000,000,000 mm is `LIMIT_EXCEEDED`; a zero
@@ -109,7 +124,17 @@ impl CutRecord {
                 "the cutting plane needs a non-zero normal",
             ));
         }
-        Ok(())
+        match &self.edge {
+            None => Ok(()),
+            Some(edge) if self.keep == KeepSide::Negative => {
+                edge.validate(self.point_mm, self.normal)
+            }
+            Some(_) => Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "cut",
+                "an edge cut keeps the negative side",
+            )),
+        }
     }
 }
 
@@ -140,6 +165,7 @@ impl CutByPlane {
             point_mm: self.point_mm,
             normal: self.normal,
             keep: self.keep,
+            edge: None,
         }
         .validate()
     }
@@ -2975,6 +3001,7 @@ impl SplitPart {
             point_mm: self.point_mm,
             normal: self.normal,
             keep: self.keep,
+            edge: None,
         }
         .validate()
     }
@@ -3056,7 +3083,7 @@ impl CombineParts {
 /// The shared fingerprint form of the A13 commands: a version tag, the primary element, the
 /// record identity and a caller-provided tail, digested as [`CutByPlane`] does. A failed
 /// admission or an inexpressible value has no fingerprint.
-fn fingerprint_cut(
+pub(super) fn fingerprint_cut(
     tag: &[u8],
     element: ElementId,
     operation: OpId,
@@ -3081,7 +3108,7 @@ fn fingerprint_cut(
 }
 
 /// Appends the canonical bytes of one f64 to a fingerprint buffer.
-fn push_f64(bytes: &mut Vec<u8>, value: f64) -> Result<(), CommandError> {
+pub(super) fn push_f64(bytes: &mut Vec<u8>, value: f64) -> Result<(), CommandError> {
     let bad = CommandError::new(ErrorCode::NonFiniteNumber, "cut", "value cannot be encoded")
         .with_rule("DV-ATTR-003");
     bytes.extend_from_slice(&canonical_f64_bytes(value).map_err(|_| bad)?);
@@ -3186,6 +3213,7 @@ impl WeldType {
             root_face_mm: 0.0,
             angle_rad: degrees * std::f64::consts::PI / 180.0,
             radius_mm,
+            prepare: true,
         })
     }
 }
@@ -3243,6 +3271,9 @@ pub struct Groove {
     pub angle_rad: f64,
     /// The root radius of a U or J groove; 0 for the others.
     pub radius_mm: f64,
+    /// Whether the weld cuts the edges of its parts to this groove. The cuts belong to the weld
+    /// and change and go with it.
+    pub prepare: bool,
 }
 
 /// The widest slope of one prepared edge, in radians.
@@ -3386,7 +3417,9 @@ impl WeldSpec {
             encode_weld_number(bytes, "gap_mm", groove.gap_mm)?;
             encode_weld_number(bytes, "root_face_mm", groove.root_face_mm)?;
             encode_weld_number(bytes, "angle_rad", groove.angle_rad)?;
-            encode_weld_number(bytes, "radius_mm", groove.radius_mm)
+            encode_weld_number(bytes, "radius_mm", groove.radius_mm)?;
+            bytes.push(u8::from(groove.prepare));
+            Ok(())
         })
     }
 }
@@ -3411,6 +3444,8 @@ pub struct GrooveEdit {
     pub angle_rad: Option<f64>,
     /// The new root radius.
     pub radius_mm: Option<f64>,
+    /// Whether the weld cuts the edges of its parts.
+    pub prepare: Option<bool>,
 }
 
 impl GrooveEdit {
@@ -3432,6 +3467,7 @@ impl GrooveEdit {
             root_face_mm: self.root_face_mm.unwrap_or(groove.root_face_mm),
             angle_rad: self.angle_rad.unwrap_or(groove.angle_rad),
             radius_mm: self.radius_mm.unwrap_or(groove.radius_mm),
+            prepare: self.prepare.unwrap_or(groove.prepare),
         }))
     }
 
@@ -3827,6 +3863,7 @@ impl UpdateWeld {
                 root_face_mm: None,
                 angle_rad: None,
                 radius_mm: None,
+                prepare: None,
             },
             location: None,
             side: None,

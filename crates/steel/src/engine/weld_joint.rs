@@ -52,6 +52,10 @@ pub struct PartBody {
 }
 
 impl PartBody {
+    pub(super) const fn mesh(&self) -> &TriMesh {
+        &self.mesh
+    }
+
     /// Places the stored element-local mesh of a part; `None` for a mesh the kernel refuses.
     pub fn placed(
         points: &[[f32; 3]],

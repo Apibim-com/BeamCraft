@@ -1002,11 +1002,13 @@ fn an_edit_changes_every_field_as_one_revision_and_one_undo_unit() {
         "true",
     ]);
     assert_eq!(text(&updated, "outcome"), "weld_updated");
-    // Only the weld is written.
+    // Only the weld is written, and the parts whose edges it cuts to the new groove.
+    let cut: Vec<String> = strings(&joint.read(), "cut_parts");
+    assert!(!cut.is_empty());
     assert!(
         groups(&updated, "writes")
             .iter()
-            .all(|(target, _)| target == WELD)
+            .all(|(target, _)| target == WELD || cut.contains(target))
     );
     let after = joint.read();
     for (key, value) in [
@@ -1139,4 +1141,41 @@ fn a_weld_by_points_travels_with_its_main_part_only() {
         joint.f.rejected("update-element", &mirror),
         "DEPENDENCY_CONFLICT"
     );
+}
+
+#[test]
+fn a_line_through_points_welds_three_sides_of_four() {
+    let f = Fixture::new();
+    let block = |contour: &str, thickness: &str, at_mm: &str| {
+        let args = [
+            "--contour",
+            contour,
+            "--thickness",
+            thickness,
+            "--translation",
+            at_mm,
+        ];
+        text(at(&f.ok("create-plate", &args), &["plate"]), "element_id")
+    };
+    let base = block("0,0;300,0;300,300;0,300", "10", "0,0,0");
+    let post = block("0,0;100,0;100,60;0,60", "200", "100,120,10");
+    let weld = |side: &str, path: &str| {
+        let mut args = vec!["--name", "W", "--main", &base, "--secondary", &post];
+        args.extend(["--size", "6", "--location", "site", "--side", side]);
+        args.extend(["--path", path]);
+        f.run("create-weld", &args)
+    };
+    // Around the foot of the post from its first corner; the side at x = 100 stays unwelded.
+    let path = "100,120,10;200,120,10;200,180,10;100,180,10";
+    assert_eq!(weld("arrow", path).0, 0);
+    let made = f.welds().remove(0);
+    let number = |key: &str| text(&made, key).parse::<f64>().unwrap();
+    assert!((number("length_mm") - 260.0).abs() < 1e-6, "{made:?}");
+    assert!((number("volume_mm3") - 18.0 * 260.0).abs() < 1.0);
+    // The line opens as the contact does: a weld all around would lie on it, and one along the
+    // fourth side does not.
+    let (code, body) = weld("both", "contact");
+    assert_eq!(code, 2);
+    assert_eq!(text(&body, "code"), "DEPENDENCY_CONFLICT");
+    assert_eq!(weld("arrow", "100,180,10;100,120,10").0, 0);
 }

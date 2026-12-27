@@ -12,6 +12,7 @@
 pub mod build;
 pub mod contact;
 pub mod diagnostic;
+pub mod edge;
 pub mod feature_id;
 pub mod input;
 pub mod joint;

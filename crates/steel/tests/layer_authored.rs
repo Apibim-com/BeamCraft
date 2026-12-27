@@ -1906,6 +1906,7 @@ fn the_plane_cut_records_are_authored_as_five_parallel_arrays_and_validated() {
         point_mm: point,
         normal,
         keep,
+        edge: None,
     };
     let cuts = |records: Vec<CutRecord>| {
         steel_layer::plate(PlateShape {
@@ -3092,6 +3093,7 @@ fn wrong_weld_inputs_targets_and_loaded_records_are_refused() {
                     root_face_mm: 0.0,
                     angle_rad: 0.0,
                     radius_mm: 0.0,
+                    prepare: true,
                 })
             }),
             ErrorCode::InvalidArgument,
@@ -3315,6 +3317,7 @@ fn a_weld_edit_replaces_the_line_and_drops_a_solid_that_is_not_written_again() {
             root_face_mm: 0.0,
             angle_rad: 0.0,
             radius_mm: 0.0,
+            prepare: true,
         }),
         geometry: Some(WeldPath {
             source: "contact".into(),
@@ -4443,6 +4446,7 @@ fn removed_cuts_keep_a_monotone_counter_and_cannot_reactivate_their_id() {
         point_mm: [250.0, 0.0, 0.0],
         normal: [1.0, 0.0, 0.0],
         keep: KeepSide::Negative,
+        edge: None,
     };
     let (mut a, o) = open(initial());
     let mut changes = elements();
@@ -4453,7 +4457,7 @@ fn removed_cuts_keep_a_monotone_counter_and_cannot_reactivate_their_id() {
         panic!("plate");
     };
     let mut plate = plate.clone();
-    plate.cuts.push(record);
+    plate.cuts.push(record.clone());
     e.shape = steel_layer::plate(plate);
     let mut create = batch(&o.context, changes);
     create.resources = resources();

@@ -62,6 +62,8 @@ pub struct GrooveRecord {
     pub angle_rad: f64,
     /// Root radius in millimetres, in `[0, 1000]`.
     pub radius_mm: f64,
+    /// Whether the weld cuts its parts to the groove.
+    pub prepare: bool,
 }
 
 /// The authored geometry of one weld (A15). The tokens are the exact stored values.
@@ -133,7 +135,8 @@ impl Weld {
             | "steel:weld:gapMm"
             | "steel:weld:rootFaceMm"
             | "steel:weld:grooveAngleRad"
-            | "steel:weld:grooveRadiusMm" => self.groove.is_some(),
+            | "steel:weld:grooveRadiusMm"
+            | "steel:weld:preparation" => self.groove.is_some(),
             "steel:weld:groovesMm" => {
                 self.groove.is_some() && self.geometry.as_ref().is_some_and(|g| !g.runs.is_empty())
             }
@@ -207,6 +210,9 @@ impl Weld {
                 ("steel:weld:grooveRadiusMm", _) => {
                     self.groove.map(|g| sdf::Value::Double(g.radius_mm))
                 }
+                ("steel:weld:preparation", _) => self
+                    .groove
+                    .map(|g| sdf::Value::token(if g.prepare { "auto" } else { "none" })),
                 ("steel:weld:groovesMm", Some(_)) if self.authors(name) => {
                     let all: Vec<_> = runs
                         .iter()
@@ -361,6 +367,7 @@ pub(super) const WELD: &[(&str, &str)] = &[
     ("steel:weld:rootFaceMm", "double"),
     ("steel:weld:grooveAngleRad", "double"),
     ("steel:weld:grooveRadiusMm", "double"),
+    ("steel:weld:preparation", "token"),
     ("steel:weld:location", "token"),
     ("steel:weld:side", "token"),
     ("steel:weld:pathSource", "token"),

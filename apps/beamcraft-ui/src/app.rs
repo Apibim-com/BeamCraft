@@ -8179,28 +8179,40 @@ pub(crate) mod tests {
         same(&welds(&store)[0], &made[0]);
         run(&store, &["redo-revision"]);
 
-        // By points: the two parts, then the two ends of the line.
+        // By points: the two parts, then the points of the line until it is ended.
         app.reload();
         app.weld_load();
         settle(&mut app);
+        app.weld.use_line(true);
         app.set_bench(super::workbench::Bench::Weld);
         app.weld.form.size = "6".into();
-        app.weld.form.side = steel::model::command::WeldSide::Arrow;
-        app.weld.form.line = super::weld_panel::Line::Points;
-        app.weld.form.all_around = false;
+        assert_eq!(app.weld.form.side, steel::model::command::WeldSide::Arrow);
+        assert!(!app.weld.form.all_around);
         app.weld_click(ray(100.0));
         app.weld_click(ray(500.0));
         assert!(!app.weld.busy() && app.weld_picking_point());
         app.accept_weld_point([505.0, 100.0, 10.0]).unwrap();
         assert!(app.accept_weld_point([505.0, 100.0, 10.0]).is_err());
+        // One point is no line yet: the refusal keeps it.
+        assert!(app.finish_weld_line() && !app.weld.busy());
+        assert!(matches!(app.weld.note, Some(Err(_))));
         app.accept_weld_point([505.0, 300.0, 10.0]).unwrap();
+        app.accept_weld_point([705.0, 300.0, 10.0]).unwrap();
+        assert!(!app.weld.busy() && app.weld.points.len() == 3);
+        assert!(app.finish_weld_line());
         settle(&mut app);
+        assert!(app.weld.points.is_empty() && app.weld.main.is_none());
         assert!(matches!(app.weld.note, Some(Ok(_))), "{:?}", app.weld.note);
         run(
             &hand,
             &[
                 &common[..],
-                &["--side", "arrow", "--path", "505,100,10;505,300,10"],
+                &[
+                    "--side",
+                    "arrow",
+                    "--path",
+                    "505,100,10;505,300,10;705,300,10",
+                ],
             ]
             .concat(),
         );

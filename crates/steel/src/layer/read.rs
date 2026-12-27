@@ -12,6 +12,7 @@ use super::definition::{
 };
 use super::{BoltGroup, GrooveRecord, WeldPath};
 use crate::model::command::{CutRecord, Groove, WeldLocation, WeldSide, WeldSpec, WeldType};
+use crate::model::edge_cut::{EdgeCut, EdgeEnd, EdgeShape};
 use crate::model::{command::KeepSide, fastener::FastenerKind, fastener::FastenerSpec};
 use beamcraft_layer_engine::authored::seam::read::{
     cap, definition, finite, link, number, optional, optional_number, points, relationship,
@@ -21,7 +22,7 @@ use beamcraft_layer_engine::authored::{Definition, cut_history, invalid, is_part
 use beamcraft_layer_engine::{Diagnostic, Prim, Value, corrupt, fail, limit, unsupported, uuid7};
 use beamcraft_model::digest::ContentDigest;
 use beamcraft_model::error::ErrorCode;
-use beamcraft_model::id::OpId;
+use beamcraft_model::id::{ElementId, OpId};
 use beamcraft_model::limits::{
     MAX_MEMBER_PATH_POINTS, MAX_RELATIONSHIP_TARGETS, MAX_WELD_PATH_POINTS, MIN_WELD_SEGMENT_MM,
 };
@@ -467,7 +468,7 @@ pub(super) fn member_hole_records(prim: &Prim) -> Result<(), Diagnostic> {
 /// 999; each point is finite and within the coordinate cap and each normal is not the zero
 /// vector. Whether a plane crosses its element is the engine's decision on replay, never
 /// re-derived here. A damaged or half-authored list is invalid, never a default.
-pub(super) fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
+pub fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
     const FIELDS: [&str; 5] = [
         "steel:cut:operationId",
         "steel:cut:ordinal",
@@ -533,6 +534,7 @@ pub(super) fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
     {
         return Err(invalid());
     }
+    let edges = cut_edges(prim, ids.len())?;
     let records = ids
         .iter()
         .zip(
@@ -540,18 +542,126 @@ pub(super) fn element_cut(prim: &Prim) -> Result<Vec<CutRecord>, Diagnostic> {
                 .iter()
                 .zip(cut_points.iter().zip(normals.iter().zip(keeps.iter()))),
         )
-        .map(|(id, (ordinal, (point, (normal, keep))))| {
+        .zip(edges)
+        .map(|((id, (ordinal, (point, (normal, keep)))), edge)| {
             let record = CutRecord {
                 operation_id: OpId::parse(id).map_err(|_| invalid())?,
                 ordinal: *ordinal,
                 point_mm: *point,
                 normal: *normal,
                 keep: *keep,
+                edge,
             };
             record.validate().map_err(|_| invalid())?;
             Ok(record)
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
+    Ok(records)
+}
+
+/// The columns of the cuts along an edge of a part with `count` cut records: all eight or none,
+/// and all empty when no record is one.
+fn cut_edges(prim: &Prim, count: usize) -> Result<Vec<Option<EdgeCut>>, Diagnostic> {
+    let present = |name: &str| prim.properties.iter().any(|p| p.name == name);
+    let columns = super::write::CUT_EDGE_FIELDS;
+    if !columns.iter().any(|(name, _)| present(name)) {
+        return Ok(vec![None; count]);
+    }
+    let mut arrays = Vec::with_capacity(columns.len());
+    for (name, ty) in columns {
+        let Value::Array(values) = required(prim, name, ty)? else {
+            return Err(invalid());
+        };
+        arrays.push(values);
+    }
+    let [
+        shapes,
+        end_points,
+        across,
+        end_kinds,
+        run_outs,
+        counts,
+        _,
+        owners,
+    ] = arrays.as_slice()
+    else {
+        return Err(invalid());
+    };
+    if arrays.iter().all(|values| values.is_empty()) {
+        return Ok(vec![None; count]);
+    }
+    let per_record = [shapes, end_points, across, counts, owners];
+    if per_record.iter().any(|values| values.len() != count)
+        || [end_kinds, run_outs]
+            .iter()
+            .any(|values| Some(values.len()) != count.checked_mul(2))
+    {
+        return Err(invalid());
+    }
+    let word = |value: &Value| match value {
+        Value::Text(s) => Ok(s.clone()),
+        _ => Err(invalid()),
+    };
+    let end_points = points(prim, "steel:cut:edgeEndMm")?;
+    let across = points(prim, "steel:cut:edgeAcross")?;
+    let profile = points(prim, "steel:cut:profileMm")?;
+    let mut profile = profile.as_slice();
+    let mut records = Vec::with_capacity(count);
+    let ends = end_kinds.chunks(2).zip(run_outs.chunks(2));
+    let rows = shapes
+        .iter()
+        .zip(end_points.iter().zip(&across))
+        .zip(ends.zip(counts.iter().zip(owners.iter())));
+    for ((shape, (end_mm, across)), ((kinds, lengths), (points, owner))) in rows {
+        let Value::Int(points) = points else {
+            return Err(invalid());
+        };
+        let points = usize::try_from(*points).map_err(|_| invalid())?;
+        let (own, rest) = profile.split_at_checked(points).ok_or_else(invalid)?;
+        profile = rest;
+        let (shape, owner) = (word(shape)?, word(owner)?);
+        if shape == "plane" {
+            if points != 0 || !owner.is_empty() {
+                return Err(invalid());
+            }
+            records.push(None);
+            continue;
+        }
+        let ends = kinds
+            .iter()
+            .zip(lengths)
+            .map(|(kind, length)| {
+                let Value::Number(length) = length else {
+                    return Err(invalid());
+                };
+                EdgeEnd::parse(&word(kind)?, *length).ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        records.push(Some(EdgeCut {
+            shape: EdgeShape::parse(&shape).ok_or_else(invalid)?,
+            end_mm: *end_mm,
+            across: *across,
+            profile_mm: own
+                .iter()
+                .map(|[x, y, z]| {
+                    if *z == 0.0 {
+                        Ok([*x, *y])
+                    } else {
+                        Err(invalid())
+                    }
+                })
+                .collect::<Result<_, _>>()?,
+            ends: ends.try_into().map_err(|_| invalid())?,
+            owner: if owner.is_empty() {
+                None
+            } else {
+                Some(ElementId::parse(&owner).map_err(|_| invalid())?)
+            },
+        }));
+    }
+    if !profile.is_empty() {
+        return Err(invalid());
+    }
     Ok(records)
 }
 
@@ -631,10 +741,11 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
         "steel:weld:rootFaceMm",
         "steel:weld:grooveAngleRad",
         "steel:weld:grooveRadiusMm",
+        "steel:weld:preparation",
     ];
     let groove = match parts.iter().filter(|name| has(name)).count() {
         0 => None,
-        5 => {
+        6 => {
             let penetration = text(p, "steel:weld:penetration", "token")?;
             if penetration != if size_mm.is_some() { "partial" } else { "full" } {
                 return Err(invalid());
@@ -644,6 +755,11 @@ pub(super) fn weld_properties(p: &Prim) -> Result<(), Diagnostic> {
                 root_face_mm: number(p, "steel:weld:rootFaceMm")?,
                 angle_rad: number(p, "steel:weld:grooveAngleRad")?,
                 radius_mm: number(p, "steel:weld:grooveRadiusMm")?,
+                prepare: match text(p, "steel:weld:preparation", "token")? {
+                    "auto" => true,
+                    "none" => false,
+                    _ => return Err(invalid()),
+                },
             })
         }
         _ => return Err(invalid()),
@@ -724,6 +840,7 @@ pub(super) fn weld_groove(
             root_face_mm: g.root_face_mm,
             angle_rad: g.angle_rad,
             radius_mm: g.radius_mm,
+            prepare: g.prepare,
         }),
         // Neither takes part in the rules.
         location: WeldLocation::Workshop,

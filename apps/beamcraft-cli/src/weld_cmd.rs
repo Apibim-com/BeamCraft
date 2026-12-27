@@ -98,6 +98,12 @@ fn groove(options: &BTreeMap<&str, &str>) -> Run<GrooveEdit> {
         root_face_mm: number("--root-face", "--root-face is a number of millimetres")?,
         angle_rad: number("--angle-rad", "--angle-rad is a number of radians")?,
         radius_mm: number("--radius", "--radius is a number of millimetres")?,
+        prepare: match options.get("--prepare").copied() {
+            None => None,
+            Some("auto") => Some(true),
+            Some("none") => Some(false),
+            Some(_) => return Err(invalid("--prepare is auto or none")),
+        },
     })
 }
 
@@ -168,6 +174,7 @@ fn run(args: &[OsString]) -> Run<Json> {
             "--root-face",
             "--angle-rad",
             "--radius",
+            "--prepare",
             "--location",
             "--side",
             "--assemble",
@@ -185,6 +192,7 @@ fn run(args: &[OsString]) -> Run<Json> {
             "--root-face",
             "--angle-rad",
             "--radius",
+            "--prepare",
             "--location",
             "--side",
             "--path",
@@ -194,7 +202,7 @@ fn run(args: &[OsString]) -> Run<Json> {
         "welds" => &["--store", "--offset", "--limit"],
         _ => return Err(invalid("unknown command")),
     };
-    if !tail.len().is_multiple_of(2) || tail.len() > 48 {
+    if !tail.len().is_multiple_of(2) || tail.len() > 50 {
         return Err(invalid("options are KEY VALUE pairs"));
     }
     let mut options = BTreeMap::new();
@@ -382,9 +390,23 @@ fn weld_entry(v: &WeldView) -> Json {
                     ("root_face_mm", number_json(groove.root_face_mm)),
                     ("angle_rad", number_json(groove.angle_rad)),
                     ("radius_mm", number_json(groove.radius_mm)),
+                    (
+                        "preparation",
+                        Json::text(if groove.prepare { "auto" } else { "none" }),
+                    ),
                 ])
             }),
         ),
+        (
+            "cut_parts",
+            Json::Array(
+                v.cut_parts
+                    .iter()
+                    .map(|id| Json::text(id.to_string()))
+                    .collect(),
+            ),
+        ),
+        ("uncut", Json::Bool(v.uncut())),
         ("location", Json::text(v.spec.location.as_token())),
         ("side", Json::text(v.spec.side.as_token())),
     ];

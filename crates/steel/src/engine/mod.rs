@@ -20,6 +20,7 @@ pub mod contour_edit;
 pub mod copy;
 pub mod corners;
 pub mod cut;
+pub mod edge_cut;
 pub mod fabricate;
 pub mod fastener;
 pub mod instance;

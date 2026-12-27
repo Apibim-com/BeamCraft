@@ -11,6 +11,11 @@ Open questions are at the end.
   with full or partial penetration, and the window lets the user choose them. They are named by the
   shape of the edges, which ISO 2553 and AWS A2.4 share, so one model serves Europe and the USA. The
   rules are in the [weld note](../design/a15-weld-geometry.md).
+- **Groove welds cut the edges of their parts, and edges have a chamfer tool (A13, A15).** A groove
+  weld cuts its groove into the parts, and the cuts change and go with the weld. A chamfer along any
+  straight edge is a tool of its own. The rules are in the
+  [weld note](../design/a15-weld-geometry.md) and the
+  [fabrication note](../design/a13-fabrications.md#edge-cuts).
 
 ## 2026-12-24
 

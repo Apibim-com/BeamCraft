@@ -77,8 +77,8 @@ use steel::engine::transaction::{Admission, PriorOp, admit_create_plate};
 use steel::layer as steel_layer;
 use steel::layer::PlateShape;
 use steel::model::command::{
-    BendRecord, BendSpec, CreatePlate, CutRecord, HoleExtent, HoleKind, HoleRecord, KeepSide,
-    MAX_BENDS, MemberHoleRecord, MemberKind, PlateSide, SectionDepthPosition, SectionPlacement,
+    BendRecord, BendSpec, CreatePlate, CutRecord, HoleExtent, HoleKind, HoleRecord, MAX_BENDS,
+    MemberHoleRecord, MemberKind, PlateSide, SectionDepthPosition, SectionPlacement,
     SectionPlanePosition,
 };
 
@@ -629,91 +629,11 @@ pub(crate) fn decode_class(prim: &Prim) -> Result<i32, Refusal> {
     }
 }
 
-/// The owned plane-cut records of a committed element (A03, amendment A-2): five parallel
-/// attributes, all five or none, of one common length. A damaged or half-authored list is an
+/// The owned cut records of a committed element (A03, A13). A damaged or half-authored list is an
 /// integrity error, never a default; the engine re-admits every record on replay.
 fn decode_cut(prim: &Prim) -> Result<Vec<CutRecord>, Refusal> {
-    const FIELDS: [&str; 5] = [
-        "steel:cut:operationId",
-        "steel:cut:ordinal",
-        "steel:cut:pointMm",
-        "steel:cut:normal",
-        "steel:cut:keep",
-    ];
-    let bad = || integrity("committed element has inconsistent cut attributes");
-    let declared = |name: &str| prim.properties.iter().any(|p| p.name == name);
-    let count = FIELDS.iter().filter(|name| declared(name)).count();
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    if count != FIELDS.len() {
-        return Err(bad());
-    }
-    let strings = |name: &str| -> Result<Vec<String>, Refusal> {
-        match property(prim, name) {
-            Some(Value::Array(values)) => values
-                .iter()
-                .map(|v| text(v).map(|s| s.to_owned()).ok_or_else(bad))
-                .collect(),
-            _ => Err(bad()),
-        }
-    };
-    let ids = strings(FIELDS[0])?;
-    let ordinals: Vec<u16> = match property(prim, FIELDS[1]) {
-        Some(Value::Array(values)) => values
-            .iter()
-            .map(|v| u16::try_from(integer(v).ok_or_else(bad)?).map_err(|_| bad()))
-            .collect::<Result<_, _>>()?,
-        _ => return Err(bad()),
-    };
-    let mut points = Vec::new();
-    let mut normals = Vec::new();
-    match property(prim, FIELDS[2]) {
-        Some(Value::Array(values)) => {
-            for v in values {
-                points.push(numbers::<3>(v).ok_or_else(bad)?);
-            }
-        }
-        _ => return Err(bad()),
-    }
-    match property(prim, FIELDS[3]) {
-        Some(Value::Array(values)) => {
-            for v in values {
-                normals.push(numbers::<3>(v).ok_or_else(bad)?);
-            }
-        }
-        _ => return Err(bad()),
-    }
-    let keeps: Vec<KeepSide> = match property(prim, FIELDS[4]) {
-        Some(Value::Array(values)) => values
-            .iter()
-            .map(|v| KeepSide::parse(text(v).ok_or_else(bad)?).ok_or_else(bad))
-            .collect::<Result<_, _>>()?,
-        _ => return Err(bad()),
-    };
-    if ids.len() != ordinals.len()
-        || points.len() != ordinals.len()
-        || normals.len() != ordinals.len()
-        || keeps.len() != ordinals.len()
-    {
-        return Err(bad());
-    }
-    ids.iter()
-        .zip(
-            ordinals
-                .iter()
-                .zip(points.iter().zip(normals.iter().zip(keeps.iter()))),
-        )
-        .map(|(id, (ordinal, (point, (normal, keep))))| {
-            Ok(CutRecord {
-                operation_id: OpId::parse(id).map_err(|_| bad())?,
-                ordinal: *ordinal,
-                point_mm: *point,
-                normal: *normal,
-                keep: *keep,
-            })
-        })
-        .collect()
+    steel::layer::element_cut(prim)
+        .map_err(|_| integrity("committed element has inconsistent cut attributes"))
 }
 
 /// The member-hole operation records of a committed member (A04.2): all eleven attributes or

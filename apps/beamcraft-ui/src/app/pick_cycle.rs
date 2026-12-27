@@ -78,6 +78,8 @@ pub(crate) struct RecordForm {
     point: [String; 3],
     normal: [String; 3],
     keep_positive: bool,
+    /// The fields of a chamfer along an edge.
+    edge: super::fit_panel::EdgeForm,
 }
 
 impl Default for RecordForm {
@@ -87,6 +89,7 @@ impl Default for RecordForm {
             point: Default::default(),
             normal: Default::default(),
             keep_positive: true,
+            edge: Default::default(),
         }
     }
 }
@@ -98,6 +101,8 @@ fn record_label(kind: &str) -> &'static str {
         "hole" => "Hole",
         "polygon_cut" => "Polygon cut",
         "part_cut" => "Part cut",
+        "chamfer" => "Chamfer",
+        "groove" => "Weld groove",
         _ => "Cut",
     }
 }
@@ -674,7 +679,7 @@ impl App {
             .fabrication
             .iter()
             .find(|record| {
-                record.ordinal == ordinal && record.is_plane() == (kind == RecordKind::Plane)
+                record.ordinal == ordinal && record.is_cut() == (kind == RecordKind::Plane)
             })
             .cloned()
     }
@@ -698,9 +703,13 @@ impl App {
                 self.record_form.normal = normal.map(|v| format!("{v:.4}"));
                 self.record_form.keep_positive = keep_positive;
             }
+            if let Some(chamfer) = &record.chamfer {
+                self.record_form.edge = chamfer.into();
+            }
         }
         let busy = self.fit.busy() || self.other_command_running();
         let title = record_label(&record.kind);
+        let mut weld = None;
         kit::section(ui, "record", title, true, |ui| {
             kit::prop_info(ui, "Record", Some(&record.operation_id), "");
             if record.plane.is_some() {
@@ -726,8 +735,22 @@ impl App {
                     ui.radio_value(&mut self.record_form.keep_positive, false, "Negative");
                 });
             }
+            if record.chamfer.is_some() {
+                self.record_form.edge.rows(ui);
+            }
+            // A groove answers to its weld alone.
+            if let Some(owner) = &record.weld {
+                let name = ElementId::parse(owner)
+                    .ok()
+                    .and_then(|id| self.weld.weld(id))
+                    .map_or_else(|| "Weld".to_owned(), |weld| weld.name.clone());
+                if kit::prop_button(ui, "Made by", &name) {
+                    weld = Some((owner.clone(), name));
+                }
+                return;
+            }
             kit::prop_row(ui, "", |ui| {
-                if record.plane.is_some()
+                if (record.plane.is_some() || record.chamfer.is_some())
                     && crate::theme::button(ui, crate::theme::Kind::Primary, "Apply", !busy)
                         .clicked()
                 {
@@ -740,11 +763,29 @@ impl App {
                 }
             });
         });
+        if let Some((id, name)) = weld {
+            self.picked_record = None;
+            self.select_weld(&id, &name);
+        }
         true
     }
 
     fn update_picked_record(&mut self, record: &Fabrication) {
         let form = &self.record_form;
+        if let Some(chamfer) = &record.chamfer {
+            let edit = form
+                .edge
+                .read(chamfer.points_mm, chamfer.first_face)
+                .and_then(|chamfer| {
+                    Ok(FabricationEdit::UpdateChamfer {
+                        operation_id: OpId::parse(&record.operation_id)
+                            .map_err(|error| error.to_string())?,
+                        chamfer,
+                    })
+                });
+            self.run_record_edit(edit, "Chamfer changed.");
+            return;
+        }
         let read = |values: &[String; 3], label: &str| -> Result<[f64; 3], String> {
             let mut out = [0.0; 3];
             for (slot, text) in out.iter_mut().zip(values) {
@@ -774,7 +815,7 @@ impl App {
         let edit = OpId::parse(&record.operation_id)
             .map_err(|error| error.to_string())
             .map(|id| {
-                if record.is_plane() {
+                if record.is_cut() {
                     FabricationEdit::RemoveCut(id)
                 } else {
                     FabricationEdit::RemoveHole(id)

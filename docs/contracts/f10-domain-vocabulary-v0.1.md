@@ -105,14 +105,14 @@ angles are radians (F04 section 3). Prim paths follow F04 section 2.
 - Required: `steel:plate:contourPointsMm` (3 to 1024 element-local points of a simple
   counter-clockwise polygon) and `steel:plate:thicknessMm` (finite, greater than 0, at most
   1,000,000; `DV-LIM-001`, `DV-LIM-002`).
-- Optional: `bim:material`; operation records (holes, plane cuts, F04 section 4).
+- Optional: `bim:material`; operation records (holes, plane and edge cuts, F04 section 4).
 
 **`beam`** and **`column`** (owner steel, path `/World/Steel/Parts/PRT_<uuid>`).
 
 - Required: `bim:axisPointsMm` (two points of three finite numbers, element local, nonzero distance
   at most 1,000,000) and `bim:profile`, a pinned profile definition (rectangle, one of the section
   families or a custom outline).
-- Optional: `steel:member:rollRad`, `bim:material`, operation records (plane cuts).
+- Optional: `steel:member:rollRad`, `bim:material`, operation records (plane and edge cuts).
 - Undefined here: camber, position presets, catalogue lookup by name.
 
 **`assembly`** (owner `any`, path `/World/Steel/Assemblies/ASM_<uuid>`). A grouping with its own
@@ -137,7 +137,8 @@ names its attribute group:
   gap; more than 0 for `square`), `steel:weld:rootFaceMm` (0 unless a prepared weld penetrates
   fully), `steel:weld:grooveAngleRad` (between the edges of `v` and `u`, of the one prepared edge
   of `bevel` and `j`; each edge slopes by at most 60 degrees; 0 for `square`) and
-  `steel:weld:grooveRadiusMm` (the root radius of `u` and `j`; 0 for the others).
+  `steel:weld:grooveRadiusMm` (the root radius of `u` and `j`; 0 for the others) and
+  `steel:weld:preparation` (`auto`: the weld cuts the edges of its parts to the groove; `none`).
   A weld may have a **line**:
   - `steel:weld:pathSource`: `contact` (the engine finds the line where the two parts meet) or
     `manual` (the line is the user's). Absent on a weld without a line.

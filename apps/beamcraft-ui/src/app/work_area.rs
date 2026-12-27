@@ -1897,7 +1897,7 @@ impl App {
                 })
                 .or_else(|| {
                     self.weld_picking_point()
-                        .then_some(self.weld.point1)
+                        .then(|| self.weld.points.last().copied())
                         .flatten()
                 })
                 .or_else(|| {
@@ -1973,6 +1973,19 @@ impl App {
                         red.color,
                     );
                 }
+            }
+            if self.weld_picking_point() {
+                let painter = ui.painter_at(response.rect);
+                let picked: Vec<_> = self
+                    .weld
+                    .points
+                    .iter()
+                    .filter_map(|p| crate::grid::project(*p, response.rect, view, origin_mm))
+                    .collect();
+                for p in &picked {
+                    painter.circle_filled(*p, 4.0, theme::BRAND);
+                }
+                painter.add(egui::Shape::line(picked, Stroke::new(3.0, theme::BRAND)));
             }
             if let Some(from) = band_from
                 && let Some(start) = crate::grid::project(from, response.rect, view, origin_mm)

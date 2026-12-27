@@ -67,6 +67,14 @@ impl Discipline for Steel {
             | "steel:cut:pointMm"
             | "steel:cut:normal"
             | "steel:cut:keep"
+            | "steel:cut:edgeShape"
+            | "steel:cut:edgeEndMm"
+            | "steel:cut:edgeAcross"
+            | "steel:cut:edgeEnds"
+            | "steel:cut:edgeRunOutMm"
+            | "steel:cut:profileCounts"
+            | "steel:cut:profileMm"
+            | "steel:cut:generatedBy"
             | "steel:cut:nextOrdinal"
             | "steel:cut:retiredOperationIds"
             | "steel:hole:nextOrdinal"
@@ -98,6 +106,7 @@ impl Discipline for Steel {
             | "steel:weld:rootFaceMm"
             | "steel:weld:grooveAngleRad"
             | "steel:weld:grooveRadiusMm"
+            | "steel:weld:preparation"
             | "steel:weld:groovesMm"
             | "steel:weld:pathSource"
             | "steel:weld:pathMm"
@@ -173,6 +182,14 @@ impl Discipline for Steel {
                 | "steel:cut:pointMm"
                 | "steel:cut:normal"
                 | "steel:cut:keep"
+                | "steel:cut:edgeShape"
+                | "steel:cut:edgeEndMm"
+                | "steel:cut:edgeAcross"
+                | "steel:cut:edgeEnds"
+                | "steel:cut:edgeRunOutMm"
+                | "steel:cut:profileCounts"
+                | "steel:cut:profileMm"
+                | "steel:cut:generatedBy"
                 | "steel:cut:nextOrdinal"
                 | "steel:cut:retiredOperationIds"
                 | "steel:hole:nextOrdinal"
@@ -237,6 +254,14 @@ impl Discipline for Steel {
             ("steel:cut:pointMm", "double3[]"),
             ("steel:cut:normal", "double3[]"),
             ("steel:cut:keep", "token[]"),
+            ("steel:cut:edgeShape", "token[]"),
+            ("steel:cut:edgeEndMm", "double3[]"),
+            ("steel:cut:edgeAcross", "double3[]"),
+            ("steel:cut:edgeEnds", "token[]"),
+            ("steel:cut:edgeRunOutMm", "double[]"),
+            ("steel:cut:profileCounts", "int[]"),
+            ("steel:cut:profileMm", "double3[]"),
+            ("steel:cut:generatedBy", "string[]"),
             (cut_history::NEXT, "int"),
             (cut_history::RETIRED, "string[]"),
             ("steel:hole:pointsMm", "double3[]"),
@@ -265,6 +290,7 @@ impl Discipline for Steel {
             ("steel:weld:rootFaceMm", "double"),
             ("steel:weld:grooveAngleRad", "double"),
             ("steel:weld:grooveRadiusMm", "double"),
+            ("steel:weld:preparation", "token"),
             ("steel:weld:groovesMm", "double3[]"),
             ("steel:weld:pathSource", "token"),
             ("steel:weld:pathMm", "double3[]"),

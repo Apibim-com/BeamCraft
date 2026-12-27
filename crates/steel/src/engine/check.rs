@@ -3907,6 +3907,7 @@ mod tests {
             point_mm: point,
             normal,
             keep: KeepSide::Negative,
+            edge: None,
         }
     }
 
@@ -5274,6 +5275,7 @@ mod tests {
                     point_mm: [keep_x, 0.0, 0.0],
                     normal: [1.0, 0.0, 0.0],
                     keep: KeepSide::Negative,
+                    edge: None,
                 }],
                 bends: Vec::new(),
             })
@@ -5324,6 +5326,7 @@ mod tests {
                     point_mm: [0.0, 0.0, 5.0],
                     normal: [0.0, 0.0, 1.0],
                     keep: KeepSide::Positive,
+                    edge: None,
                 }],
                 bends: Vec::new(),
             })

@@ -273,6 +273,54 @@ pub(super) fn section(weld_type: WeldType, groove: &Groove, placed: &WeldGroove)
     points
 }
 
+/// The surfaces the groove needs on the two edges, each as distances from the joint line away from
+/// the other edge and into the joint: the edge along the opening, then the one across from it.
+/// `None` for an edge that stays as it is. `stand` is how far the edge of the part already stands off the line; the distances are taken from
+/// there. `through` says that the groove leaves no metal below it.
+pub(super) fn surfaces(
+    weld_type: WeldType,
+    groove: &Groove,
+    placed: &WeldGroove,
+    stand: f64,
+    through: bool,
+) -> [Option<Vec<[f64; 2]>>; 2] {
+    let depth = placed.depth_mm;
+    let side = |prepared: bool, offset: f64| {
+        // An edge that already stands at the root gap needs no cut there.
+        let offset = offset - stand;
+        let offset = if offset.abs() < 0.01 { 0.0 } else { offset };
+        let mut points = if prepared && weld_type != WeldType::Square {
+            let mut points = edge_profile(weld_type, groove, depth - placed.root_face_mm);
+            if offset > 0.0 && placed.root_face_mm > 0.0 {
+                points.push([0.0, depth]);
+            }
+            points
+        } else if offset > 0.0 {
+            vec![[0.0, 0.0], [0.0, depth]]
+        } else {
+            return None;
+        };
+        for [aside, _] in &mut points {
+            *aside += offset;
+        }
+        if offset > 0.0 && !through {
+            points.push([0.0, depth]);
+        }
+        if offset < 0.0 {
+            // The edge stands further off than the root gap: only what reaches it is cut.
+            let past = points.iter().position(|[aside, _]| *aside <= 0.0)?;
+            let ([ax, ay], [bx, by]) = (*points.get(past.checked_sub(1)?)?, *points.get(past)?);
+            points.truncate(past);
+            points.push([0.0, ay + (by - ay) * ax / (ax - bx)]);
+        }
+        Some(points)
+    };
+    [
+        side(true, placed.root_start_mm + groove.gap_mm),
+        side(weld_type.prepares_both(), -placed.root_start_mm),
+    ]
+}
+
 /// Whether the runs carry what their weld type needs: a groove for each segment of a groove weld
 /// and none for a fillet.
 pub(super) fn complete(weld_type: WeldType, runs: &[WeldRun]) -> bool {
@@ -316,6 +364,7 @@ mod tests {
             root_face_mm,
             angle_rad: degrees.to_radians(),
             radius_mm,
+            prepare: true,
         };
         let of = |weld_type, groove: &Groove, placed: &WeldGroove| {
             area(&section(weld_type, groove, placed))

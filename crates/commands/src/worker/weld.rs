@@ -105,6 +105,8 @@ pub struct WeldGrooveValues {
     pub angle_rad: f64,
     /// Root radius in millimetres.
     pub radius_mm: f64,
+    /// Whether the weld cuts the edges of its parts.
+    pub prepare: bool,
 }
 
 impl From<Groove> for WeldGrooveValues {
@@ -114,6 +116,7 @@ impl From<Groove> for WeldGrooveValues {
             root_face_mm: groove.root_face_mm,
             angle_rad: groove.angle_rad,
             radius_mm: groove.radius_mm,
+            prepare: groove.prepare,
         }
     }
 }
@@ -125,6 +128,7 @@ impl From<WeldGrooveValues> for Groove {
             root_face_mm: values.root_face_mm,
             angle_rad: values.angle_rad,
             radius_mm: values.radius_mm,
+            prepare: values.prepare,
         }
     }
 }
@@ -238,10 +242,13 @@ pub struct WeldRow {
     pub contour: WeldContour,
     /// Length of the placed line; zero when the weld has no solid now.
     pub length_mm: f64,
+    /// Whether the weld should cut the edges of its parts and has cut none of them.
+    pub uncut: bool,
 }
 
 impl From<WeldView> for WeldRow {
     fn from(weld: WeldView) -> Self {
+        let uncut = weld.uncut();
         let length_mm = weld.line.as_ref().map_or(0.0, |line| line.length_mm);
         let (path, all_around, contour) = match weld.line {
             None => (WeldPath::None, false, WeldContour::None),
@@ -268,6 +275,7 @@ impl From<WeldView> for WeldRow {
             all_around,
             contour,
             length_mm,
+            uncut,
         }
     }
 }
@@ -383,6 +391,7 @@ pub(super) fn update(request: WeldPatch) -> Result<(Reply, Vec<u8>), Refusal> {
                 root_face_mm: Some(groove.root_face_mm),
                 angle_rad: Some(groove.angle_rad),
                 radius_mm: Some(groove.radius_mm),
+                prepare: Some(groove.prepare),
             }),
         location: request.location,
         side: request.side,

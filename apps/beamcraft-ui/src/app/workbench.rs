@@ -866,10 +866,22 @@ impl App {
                         {
                             pick = Some(Bench::Pass);
                         }
-                        if tool_button(ui, Icon::Weld, "Weld", bench == Bench::Weld, store_free)
-                            .clicked()
-                        {
-                            pick = Some(Bench::Weld);
+                        for (label, by_line, about) in [
+                            ("Weld", false, "Weld two parts wherever they meet"),
+                            (
+                                "Weld line",
+                                true,
+                                "Weld two parts only along the line you draw through points",
+                            ),
+                        ] {
+                            let active = bench == Bench::Weld && self.weld.by_line() == by_line;
+                            if tool_button(ui, Icon::Weld, label, active, store_free)
+                                .on_hover_text(about)
+                                .clicked()
+                            {
+                                self.weld.use_line(by_line);
+                                pick = Some(Bench::Weld);
+                            }
                         }
                         if tool_button(ui, Icon::Assembly, "Assemblies", bench == Bench::Assembly, store_free)
                             .on_hover_text("Create, edit and explode steel assemblies")
@@ -1751,6 +1763,7 @@ impl App {
             ("Plate", Bench::Plate),
             ("Brace", Bench::Brace),
             ("Weld", Bench::Weld),
+            ("Weld line", Bench::Weld),
             ("Assemblies", Bench::Assembly),
             ("Hole", Bench::Hole),
             ("Bolts", Bench::Bolt),
@@ -1781,6 +1794,8 @@ impl App {
                         self.bolt.hole_only_tool = true;
                     } else if label == "Bolts" {
                         self.bolt.hole_only_tool = false;
+                    } else if bench == Bench::Weld {
+                        self.weld.use_line(label == "Weld line");
                     }
                     self.set_bench(bench);
                 }

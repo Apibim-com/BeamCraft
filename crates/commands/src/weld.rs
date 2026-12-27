@@ -39,15 +39,17 @@ use beamcraft_layer_engine::authored::{
 };
 use beamcraft_layer_engine::{Control, OpenRequest, Prim, Reader, Value};
 use beamcraft_model::command::{CommandError, Placement};
-use beamcraft_model::digest::Sha256;
+use beamcraft_model::digest::{ContentDigest, Sha256};
 use beamcraft_model::error::ErrorCode;
-use beamcraft_model::id::ElementId;
+use beamcraft_model::id::{ElementId, OpId};
 use session::Refusal;
 use session::pipeline::{
     RevisionSummary, base_of, control, default_command_id, digest_of, host_uuid, integrity,
     load_base, open_base, summarize,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use steel::engine::command::MaterialInfo;
+use steel::engine::edge_cut::{groove_cuts, is_owned};
 use steel::engine::part::PartRecord;
 use steel::engine::quantity::QuantityRecord;
 use steel::engine::transaction::PriorOp;
@@ -59,6 +61,14 @@ use steel::model::command::{
     CreateWeld, Groove, UpdateWeld, WeldContour, WeldGeometry, WeldLine, WeldLocation, WeldRun,
     WeldSide, WeldSpec, WeldSymbol, WeldType,
 };
+use steel::model::command::{CutRecord, KeepSide};
+
+/// The metal left between two grooves that would meet in one line, in millimetres.
+const ROOT_LAND_MM: f64 = 0.02;
+/// Where the generated identities of grooves start, past the bolt holes the same edit may write.
+const GROOVE_SERIALS: usize = 1 << 20;
+/// Ordinals a part has for its cut records.
+const MAX_CUT_ORDINALS: u16 = 1000;
 
 /// Identities of one A06 call beyond the command itself.
 pub type WeldContext = crate::CommandContext;
@@ -78,9 +88,21 @@ pub struct WeldView {
     pub spec: WeldSpec,
     /// The line, symbol data and stored solid facts (A15); `None` for a weld without a line.
     pub line: Option<WeldLineView>,
+    /// The parts whose edges this weld has cut to its groove.
+    pub cut_parts: Vec<ElementId>,
 }
 
 impl WeldView {
+    /// Whether the weld should bevel or round the edges of its parts and has cut none of them: the parts of a
+    /// long curved line, a lofted plate or a shared instance definition stay whole.
+    pub fn uncut(&self) -> bool {
+        self.spec.groove.is_some_and(|groove| groove.prepare)
+            // A square groove needs no cut where the parts already stand at its gap.
+            && self.spec.weld_type.has_angle()
+            && self.cut_parts.is_empty()
+            && self.line.as_ref().is_some_and(|l| !l.runs.is_empty())
+    }
+
     /// The geometry a command would ask for to get this weld.
     pub fn geometry(&self) -> Option<WeldGeometry> {
         self.line.as_ref().map(|line| line.geometry.clone())
@@ -148,6 +170,7 @@ pub(crate) fn weld_of(
                     root_face_mm: value("steel:weld:rootFaceMm")?,
                     angle_rad: value("steel:weld:grooveAngleRad")?,
                     radius_mm: value("steel:weld:grooveRadiusMm")?,
+                    prepare: token("steel:weld:preparation")? == "auto",
                 })
             }
         },
@@ -175,6 +198,7 @@ pub(crate) fn weld_of(
         secondary: part(secondary)?,
         spec,
         line,
+        cut_parts: Vec::new(),
     })
 }
 
@@ -326,6 +350,20 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
         }
     }
     model.welds.sort_by_key(|w| w.id);
+    for prim in &prims {
+        let (Some(Value::Array(owners)), Some(part)) = (
+            property(prim, "steel:cut:generatedBy"),
+            by_path.get(prim.path.as_str()),
+        ) else {
+            continue;
+        };
+        for owner in owners.iter().filter_map(text) {
+            let weld = model.welds.iter_mut().find(|w| w.id.to_string() == owner);
+            if let Some(weld) = weld.filter(|w| !w.cut_parts.contains(part)) {
+                weld.cut_parts.push(*part);
+            }
+        }
+    }
     Ok(model)
 }
 
@@ -433,7 +471,8 @@ fn edited_by(
     Ok(weld_at(before)?.zip(weld_at(sequence)?))
 }
 
-/// The world bodies of parts, as the committed scene meshes give them.
+/// The world bodies of parts without the grooves of welds: a joint is found, and the thickness to
+/// weld through measured, on the parts as they are before they are welded.
 struct PartBodies {
     bodies: BTreeMap<ElementId, PartBody>,
 }
@@ -448,22 +487,56 @@ impl PartBodies {
         let mut reader = Reader::default();
         let opened = reader.open(request.clone(), control)?;
         let decoded = crate::plate::decode(&reader, &opened, control)?;
-        let plates = decoded.plates.iter().map(|(p, m)| (p.id, p.placement, m));
-        let members = decoded.members.iter().map(|(p, m)| (p.id, p.placement, m));
-        let lofted = decoded.lofted.iter().map(|(p, m)| (p.id, p.placement, m));
-        let bodies = plates
-            .chain(members)
-            .chain(lofted)
-            .filter(|(id, ..)| ids.contains(id))
-            .filter_map(|(id, placement, mesh)| Some((id, world_body(mesh.as_ref()?, &placement)?)))
-            .collect();
+        let profiles = crate::definition::profile_lookup(&decoded.definitions);
+        let mut bodies = BTreeMap::new();
+        let mut keep = |id, body: Option<PartBody>| {
+            if let Some(body) = body {
+                bodies.insert(id, body);
+            }
+        };
+        for (plate, mesh) in decoded.plates.iter().filter(|(p, _)| ids.contains(&p.id)) {
+            let body = match without_grooves(&plate.cuts) {
+                Some(cuts) => {
+                    let mut plate = plate.clone();
+                    plate.cuts = cuts;
+                    let body = steel::engine::command::evaluate_plate(&plate)?;
+                    world_body(&kernel_mesh(&body.solid)?, &plate.placement)
+                }
+                None => mesh.as_ref().and_then(|m| world_body(m, &plate.placement)),
+            };
+            keep(plate.id, body);
+        }
+        for (member, mesh) in decoded.members.iter().filter(|(m, _)| ids.contains(&m.id)) {
+            let body = match without_grooves(&member.cuts) {
+                Some(cuts) => {
+                    let mut member = member.clone();
+                    member.cuts = cuts;
+                    let profile = profiles(&member.profile)?;
+                    let body = steel::engine::member::evaluate_member(&member, profile)?;
+                    world_body(&kernel_mesh(&body.solid)?, &member.placement)
+                }
+                None => mesh.as_ref().and_then(|m| world_body(m, &member.placement)),
+            };
+            keep(member.id, body);
+        }
+        for (plate, mesh) in decoded.lofted.iter().filter(|(p, _)| ids.contains(&p.id)) {
+            keep(
+                plate.id,
+                mesh.as_ref().and_then(|m| world_body(m, &plate.placement)),
+            );
+        }
         Ok(Self { bodies })
     }
 
     /// Takes the body of an edited part in place of the committed one, rounded as a stored mesh
     /// is, so the same part gives the same line before and after it is committed.
     fn replace(&mut self, record: &PartRecord) -> Result<(), Refusal> {
-        match world_body(&kernel_mesh(record.solid())?, &record.placement()) {
+        let stock = match without_grooves(record.cuts()) {
+            Some(cuts) => Some(record.with_cuts(cuts, no_material)?),
+            None => None,
+        };
+        let solid = stock.as_ref().unwrap_or(record).solid();
+        match world_body(&kernel_mesh(solid)?, &record.placement()) {
             Some(body) => self.bodies.insert(record.id(), body),
             None => self.bodies.remove(&record.id()),
         };
@@ -490,6 +563,186 @@ impl PartBodies {
     }
 }
 
+/// The cuts of a part without the grooves of welds; `None` when it has none of those.
+pub(crate) fn without_grooves(cuts: &[CutRecord]) -> Option<Vec<CutRecord>> {
+    cuts.iter().any(is_owned).then(|| {
+        let kept = cuts.iter().filter(|cut| !is_owned(cut));
+        kept.cloned().collect()
+    })
+}
+
+/// The mass of a body that only stands in for a part does not matter.
+#[expect(clippy::unnecessary_wraps, reason = "the shape of a material lookup")]
+fn no_material(_: &ContentDigest) -> Result<MaterialInfo, CommandError> {
+    Ok(MaterialInfo {
+        density_kg_m3: None,
+    })
+}
+
+/// A weld whose grooves in its parts are cut again.
+pub(crate) struct Regroove<'a> {
+    /// The weld.
+    pub(crate) id: ElementId,
+    /// Its main and secondary part.
+    pub(crate) parts: [ElementId; 2],
+    /// Its properties and its line as they are now; no runs when the weld is gone.
+    pub(crate) spec: &'a WeldSpec,
+    /// The line.
+    pub(crate) runs: &'a [WeldRun],
+}
+
+/// What cutting the grooves again changed.
+pub(crate) struct Grooved {
+    /// The cut records and the bodies of the changed parts.
+    pub(crate) changes: Vec<Change>,
+    /// What those changes write.
+    pub(crate) footprint: Footprint,
+    /// The changed parts as they are now.
+    pub(crate) parts: Vec<PartRecord>,
+}
+
+/// Cuts the grooves of these welds in their parts, in place of the ones they had (A15).
+///
+/// `edited` are the parts the same command has changed already, and `written` is the one whose
+/// cut records it writes itself from [`Grooved::parts`]. A groove that is where it was
+/// keeps its records. A part that cannot take the cut stays whole and the weld is made anyway:
+/// a long curved line, a lofted plate, a part that shares its definition with other instances, or
+/// an edge the kernel refuses to cut. [`WeldView::uncut`] tells of it.
+pub(crate) fn regroove(
+    base_request: &OpenRequest,
+    control: &Control,
+    op_id: OpId,
+    welds: &[Regroove<'_>],
+    edited: &[PartRecord],
+    written: Option<ElementId>,
+) -> Result<Grooved, Refusal> {
+    let mut out = Grooved {
+        changes: Vec::new(),
+        footprint: Footprint::from_entries(&[], &[])?,
+        parts: Vec::new(),
+    };
+    if !welds.iter().any(|weld| weld.spec.groove.is_some()) {
+        return Ok(out);
+    }
+    let ids: BTreeSet<ElementId> = welds.iter().flat_map(|weld| weld.parts).collect();
+    let mut reader = Reader::default();
+    let opened = reader.open(base_request.clone(), control)?;
+    let decoded = crate::plate::decode(&reader, &opened, control)?;
+    let (plates, members) = crate::plate::evaluate_decoded(&decoded)?;
+    let materials = crate::definition::material_lookup(&decoded.definitions);
+    let ids: Vec<ElementId> = ids.into_iter().collect();
+    let mut stock = PartBodies::of_head(base_request, control, &ids)?;
+    for part in edited.iter().filter(|part| ids.contains(&part.id())) {
+        stock.replace(part)?;
+    }
+    let head = |id: ElementId| PartRecord::find(&plates, &members, id);
+    let current = |id: ElementId| {
+        let edited = edited.iter().find(|part| part.id() == id);
+        edited.cloned().or_else(|| head(id))
+    };
+    let placement = |id: ElementId| {
+        let known = current(id).map(|part| part.placement());
+        known.unwrap_or(Placement::IDENTITY)
+    };
+    // The cuts of every weld in both its parts, full and with a hair of metal left at the root.
+    let mut wanted = Vec::with_capacity(welds.len());
+    for weld in welds {
+        let [main, secondary] = weld.parts;
+        let frames = [placement(main), placement(secondary)];
+        let [on_main, on_secondary] = &frames;
+        let bodies = [
+            (stock.bodies.get(&main), on_main),
+            (stock.bodies.get(&secondary), on_secondary),
+        ];
+        wanted.push([0.0, ROOT_LAND_MM].map(|land| {
+            groove_cuts(weld.id, weld.spec, weld.runs, bodies, land).unwrap_or_default()
+        }));
+    }
+    let mut serial = 0;
+    for id in ids {
+        let Some(part) = current(id) else { continue };
+        let before = head(id);
+        let old = before.as_ref().map_or(&[][..], PartRecord::cuts);
+        let shared = decoded.instances.group_size(id)? > 1;
+        let of = |cut: &CutRecord| cut.edge.as_ref().and_then(|edge| edge.owner);
+        let ours = |cut: &CutRecord| of(cut).is_some_and(|o| welds.iter().any(|w| w.id == o));
+        let mut next: Option<PartRecord> = None;
+        let mut cuts: Vec<CutRecord> = part.cuts().iter().filter(|c| !ours(c)).cloned().collect();
+        let history = decoded.cut_history.get(&id);
+        let mut ordinal = history.map_or(0, |h| h.next_ordinal);
+        for (weld, wanted) in welds.iter().zip(&wanted) {
+            let Some(side) = weld.parts.iter().position(|part| *part == id) else {
+                continue;
+            };
+            let kept: Vec<CutRecord> = old
+                .iter()
+                .filter(|cut| of(cut) == Some(weld.id))
+                .cloned()
+                .collect();
+            for wanted in wanted {
+                let Some(wanted) = wanted.get(side).filter(|w| !w.is_empty() && !shared) else {
+                    break;
+                };
+                let same = kept.len() == wanted.len()
+                    && kept.iter().zip(wanted).all(|(cut, (point, normal, edge))| {
+                        cut.point_mm == *point
+                            && cut.normal == *normal
+                            && cut.edge.as_ref() == Some(edge)
+                    });
+                let from = ordinal;
+                let mut tried = cuts.clone();
+                if same {
+                    tried.extend(kept.iter().cloned());
+                    tried.sort_by_key(|cut| cut.ordinal);
+                } else {
+                    for (point_mm, normal, edge) in wanted {
+                        tried.push(CutRecord {
+                            operation_id: steel::model::command::derived_op_id(
+                                op_id,
+                                GROOVE_SERIALS + serial,
+                            )
+                            .map_err(|_| integrity("the groove identity is not a UUIDv7"))?,
+                            ordinal,
+                            point_mm: *point_mm,
+                            normal: *normal,
+                            keep: KeepSide::Negative,
+                            edge: Some(edge.clone()),
+                        });
+                        serial += 1;
+                        ordinal = ordinal.saturating_add(1);
+                    }
+                }
+                if ordinal <= MAX_CUT_ORDINALS
+                    && let Ok(cut) = part.with_cuts(tried.clone(), &materials)
+                {
+                    cuts = tried;
+                    next = Some(cut);
+                    break;
+                }
+                ordinal = from;
+            }
+        }
+        let next = match next {
+            _ if cuts == part.cuts() => part.clone(),
+            Some(next) => next,
+            None => part.with_cuts(cuts, &materials)?,
+        };
+        if next.cuts() == old && next == part {
+            continue;
+        }
+        if next.cuts() != old && written != Some(id) {
+            out.changes
+                .push(steel_layer::cuts(id.to_string(), next.cuts().to_vec()));
+        }
+        out.changes.push(crate::plate::part_mesh_change(&next)?);
+        out.footprint = out
+            .footprint
+            .union(Footprint::for_update(id, false, false, true, false, None)?)?;
+        out.parts.push(next);
+    }
+    Ok(out)
+}
+
 fn world_body(mesh: &DerivedMesh, placement: &Placement) -> Option<PartBody> {
     let mesh = published_mesh(mesh)?;
     PartBody::placed(&mesh.points, &mesh.triangles, placement)
@@ -511,6 +764,7 @@ fn layer_weld(
             root_face_mm: g.root_face_mm,
             angle_rad: g.angle_rad,
             radius_mm: g.radius_mm,
+            prepare: g.prepare,
         }),
         location: spec.location.as_token().into(),
         side: spec.side.as_token().into(),
@@ -564,7 +818,8 @@ pub(crate) fn follow_edited_parts(
     moved: ElementId,
     [old, new]: [&Placement; 2],
     mirrored: bool,
-) -> Result<(Vec<Change>, Footprint), Refusal> {
+    op_id: OpId,
+) -> Result<Grooved, Refusal> {
     use steel::engine::transform::{placement_to_local, placement_to_world};
     let touches = |id: ElementId| edited.iter().any(|part| part.id() == id);
     let welds: Vec<WeldView> = model_of(base_request, control)?
@@ -575,11 +830,13 @@ pub(crate) fn follow_edited_parts(
     let mut changes = Vec::new();
     let mut footprint = Footprint::from_entries(&[], &[])?;
     let mut bodies = None;
+    let mut placed: Vec<Vec<WeldRun>> = Vec::with_capacity(welds.len());
     for weld in &welds {
         let Some(line) = &weld.line else { continue };
         let runs = match &line.geometry.line {
             WeldLine::Manual(_) => {
                 if weld.main != moved || (old == new && !mirrored) {
+                    placed.push(line.runs.clone());
                     continue;
                 }
                 if mirrored {
@@ -626,6 +883,7 @@ pub(crate) fn follow_edited_parts(
         };
         footprint = footprint.union(Footprint::for_weld_line(&[weld.main, weld.secondary])?)?;
         if runs == line.runs {
+            placed.push(runs);
             continue;
         }
         footprint = footprint.union(Footprint::for_weld_edit(weld.id, true, false)?)?;
@@ -635,8 +893,55 @@ pub(crate) fn follow_edited_parts(
             Some(&line.geometry),
             &runs,
         )?);
+        placed.push(runs);
     }
-    Ok((changes, footprint))
+    let grooves: Vec<Regroove<'_>> = welds
+        .iter()
+        .zip(&placed)
+        .map(|(weld, runs)| Regroove {
+            id: weld.id,
+            parts: [weld.main, weld.secondary],
+            spec: &weld.spec,
+            runs,
+        })
+        .collect();
+    let edited: Vec<PartRecord> = edited.iter().map(|part| (*part).clone()).collect();
+    let grooved = regroove(
+        base_request,
+        control,
+        op_id,
+        &grooves,
+        &edited,
+        mirrored.then_some(moved),
+    )?;
+    changes.extend(grooved.changes);
+    Ok(Grooved {
+        changes,
+        footprint: footprint.union(grooved.footprint)?,
+        parts: grooved.parts,
+    })
+}
+
+/// The parts of a weld that goes away, with the edges it had cut whole again.
+pub(crate) fn without_weld(
+    base_request: &OpenRequest,
+    control: &Control,
+    op_id: OpId,
+    id: ElementId,
+) -> Result<Grooved, Refusal> {
+    let model = model_of(base_request, control)?;
+    let gone: Vec<Regroove<'_>> = model
+        .welds
+        .iter()
+        .filter(|weld| weld.id == id)
+        .map(|weld| Regroove {
+            id,
+            parts: [weld.main, weld.secondary],
+            spec: &weld.spec,
+            runs: &[],
+        })
+        .collect();
+    regroove(base_request, control, op_id, &gone, &[], None)
 }
 
 /// Adds the solids of the committed welds to the scene of a decoded head.
@@ -795,7 +1100,7 @@ pub fn create_weld(
     )?;
     let schema = schema_identity()?;
     let (mut author, opened) =
-        crate::scope::open_author(store, base_request, false, schema, &control)?;
+        crate::scope::open_author(store, base_request.clone(), false, schema, &control)?;
     let mut changes = vec![Change::Create(Element {
         id: command.new_id.to_string(),
         name: command.name.clone(),
@@ -812,6 +1117,15 @@ pub fn create_weld(
         material: None,
     })];
     changes.extend(solid_change(&command.new_id, &command.weld, &runs)?);
+    let groove = Regroove {
+        id: command.new_id,
+        parts: [command.main_id, command.secondary_id],
+        spec: &command.weld,
+        runs: &runs,
+    };
+    let grooved = regroove(&base_request, &control, context.op_id, &[groove], &[], None)?;
+    changes.extend(grooved.changes);
+    let footprint = footprint.union(grooved.footprint)?;
     // The assembly step of the amendment, in the same revision as the weld: one transaction,
     // one undo unit. Deleting the weld later keeps the assembly; only an explicit detach or
     // explode removes it.
@@ -994,6 +1308,23 @@ pub fn update_weld(
         if geometry.is_some() {
             footprint = footprint.union(Footprint::for_weld_line(&[weld.main, weld.secondary])?)?;
         }
+    }
+    if properties {
+        // A weld that was a groove and is a fillet now gives its parts their edges back.
+        let grooved_spec = if spec.groove.is_some() {
+            &spec
+        } else {
+            &weld.spec
+        };
+        let groove = Regroove {
+            id: weld.id,
+            parts: [weld.main, weld.secondary],
+            spec: grooved_spec,
+            runs: if spec.groove.is_some() { &runs } else { &[] },
+        };
+        let grooved = regroove(&base_request, &control, context.op_id, &[groove], &[], None)?;
+        changes.extend(grooved.changes);
+        footprint = footprint.union(grooved.footprint)?;
     }
     if let Some(name) = command.name.as_ref().filter(|_| renamed) {
         changes.push(Change::Label {

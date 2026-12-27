@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 //! The Weld bench picks two parts and makes a weld between them; a selected weld shows the same
-//! form filled with its values. The line is found where the parts meet, or runs between two
-//! picked points.
+//! form filled with its values. The Weld tool finds the line where the parts meet; the Weld line
+//! tool runs it through the points the user picks.
 
 use super::App;
 use super::bolt_panel::number;
@@ -45,12 +45,13 @@ const CONTOURS: &[(WeldContour, &str)] = &[
     (WeldContour::Concave, "Concave"),
     (WeldContour::Convex, "Convex"),
 ];
-const NEW_LINES: &[(Line, &str)] = &[(Line::Auto, "Automatic"), (Line::Points, "By points")];
 const LINES: &[(Line, &str)] = &[
     (Line::Auto, "Automatic"),
     (Line::Points, "By points"),
     (Line::None, "No line"),
 ];
+
+const UNCUT: &str = "The weld is made, but the edges of its parts could not be cut to the groove.";
 
 /// Where the form takes the weld line from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,6 +80,8 @@ pub(crate) struct Form {
     pub(crate) root_face: String,
     pub(crate) radius: String,
     pub(crate) angle: String,
+    /// Whether the weld cuts the edges of its parts to the groove.
+    pub(crate) prepare: bool,
     pub(crate) location: WeldLocation,
     pub(crate) side: WeldSide,
     pub(crate) line: Line,
@@ -99,6 +102,7 @@ impl Default for Form {
             root_face: "0".into(),
             radius: "0".into(),
             angle: "0".into(),
+            prepare: true,
             location: WeldLocation::Workshop,
             // One side may face away from the viewer; both sides are always seen.
             side: WeldSide::Both,
@@ -190,6 +194,7 @@ impl Form {
         self.root_face = mm_text(groove.root_face_mm);
         self.radius = mm_text(groove.radius_mm);
         self.angle = mm_text(groove.angle_rad.to_degrees());
+        self.prepare = groove.prepare;
     }
 
     /// Fills the fields a newly chosen type starts with.
@@ -223,6 +228,7 @@ impl Form {
             )?,
             angle_rad: given(weld_type.has_angle(), "Angle, deg", &self.angle)?.to_radians(),
             radius_mm: given(weld_type.has_radius(), "Root radius, mm", &self.radius)?,
+            prepare: self.prepare,
         }))
     }
 
@@ -248,7 +254,8 @@ impl Form {
             || self.gap != stored.gap
             || self.root_face != stored.root_face
             || self.radius != stored.radius
-            || self.angle != stored.angle;
+            || self.angle != stored.angle
+            || self.prepare != stored.prepare;
         let was_full = stored.full_penetration();
         let new_path =
             self.line != stored.line || (self.line == Line::Points && self.points != stored.points);
@@ -278,7 +285,8 @@ impl Form {
         Ok((patch != empty_patch(target, store, actor)).then_some(patch))
     }
 
-    fn rows(&mut self, ui: &mut egui::Ui, lines: &[(Line, &str)], picks_points: bool) {
+    /// The fields of a new weld, whose tool decides where its line comes from, or of a stored one.
+    fn rows(&mut self, ui: &mut egui::Ui, new: bool) {
         use crate::kit;
         kit::section(ui, "weld", "Weld", true, |ui| {
             kit::prop_text(ui, "Name", &mut self.name);
@@ -321,6 +329,14 @@ impl Form {
             if self.weld_type.has_radius() {
                 kit::prop_text(ui, "Root radius, mm", &mut self.radius);
             }
+            if self.weld_type.is_groove() {
+                kit::mark_next_tooltip(
+                    ui,
+                    "Cuts the edges of the parts to the groove. The cuts change with the weld \
+                     and go with it.",
+                );
+                kit::prop_check(ui, "Cut edges", &mut self.prepare);
+            }
             kit::prop_choice(
                 ui,
                 "weld-location",
@@ -330,18 +346,20 @@ impl Form {
             );
         });
         kit::section(ui, "weld", "Line", true, |ui| {
-            kit::mark_next_tooltip(
-                ui,
-                "Automatic runs where the parts meet and follows them; By points runs between \
-                 the points you give.",
-            );
-            let before = self.line;
-            kit::prop_choice(ui, "weld-line", "Line", &mut self.line, lines);
-            if self.line != before {
-                // Automatic starts on every contact; for points it is only a symbol mark.
-                self.all_around = self.line == Line::Auto;
+            if !new {
+                kit::mark_next_tooltip(
+                    ui,
+                    "Automatic runs where the parts meet and follows them; By points runs \
+                     through the points you give.",
+                );
+                let before = self.line;
+                kit::prop_choice(ui, "weld-line", "Line", &mut self.line, LINES);
+                if self.line != before {
+                    // Automatic starts on every contact; for points it is only a symbol mark.
+                    self.all_around = self.line == Line::Auto;
+                }
             }
-            if self.line == Line::Points && !picks_points {
+            if self.line == Line::Points && !new {
                 kit::mark_next_tooltip(ui, "Points of the line in mm: X,Y,Z; X,Y,Z");
                 kit::prop_text(ui, "Points, mm", &mut self.points);
             }
@@ -424,8 +442,8 @@ pub(crate) struct Panel {
     pub(crate) main: Option<String>,
     /// The part the second click picked.
     pub(crate) secondary: Option<String>,
-    /// The first point of a line by points.
-    pub(crate) point1: Option<[f64; 3]>,
+    /// The points of the line picked so far, for the Weld line tool.
+    pub(crate) points: Vec<[f64; 3]>,
     /// The fields of the next weld.
     pub(crate) form: Form,
     /// The selected weld.
@@ -439,6 +457,8 @@ pub(crate) struct Panel {
     /// The outline of the picked parts, cached by the parts and the snapshot token.
     highlight: (String, Vec<[[f64; 3]; 2]>),
     job: Option<(Job, Receiver<Result<ChangedElement, ToolError>>)>,
+    /// The weld made last, until the listing tells whether it has cut its parts.
+    created: Option<ElementId>,
     /// The last outcome, shown in the status bar or under the properties.
     pub(crate) note: Option<Result<String, String>>,
 }
@@ -457,25 +477,42 @@ impl Panel {
     pub(super) fn clear_placement(&mut self) {
         self.main = None;
         self.secondary = None;
-        self.point1 = None;
+        self.points.clear();
     }
 
-    fn prepare(
-        &self,
-        points: Option<[[f64; 3]; 2]>,
-        store: &Path,
-        actor: Option<&str>,
-    ) -> Result<NewWeld, String> {
+    /// Whether the welds of the bench run through picked points.
+    pub(super) fn by_line(&self) -> bool {
+        self.form.line == Line::Points
+    }
+
+    /// Turns the bench into the Weld line tool or the Weld tool, each with its usual side.
+    pub(super) fn use_line(&mut self, by_line: bool) {
+        self.clear_placement();
+        self.note = None;
+        if by_line == self.by_line() {
+            return;
+        }
+        self.form.line = if by_line { Line::Points } else { Line::Auto };
+        // For points the all-around mark and the side are only data of the weld symbol.
+        self.form.all_around = !by_line;
+        self.form.side = if by_line || self.form.weld_type.is_groove() {
+            WeldSide::Arrow
+        } else {
+            WeldSide::Both
+        };
+    }
+
+    fn prepare(&self, store: &Path, actor: Option<&str>) -> Result<NewWeld, String> {
         let form = &self.form;
         let (Some(main), Some(secondary)) = (self.main.as_deref(), self.secondary.as_deref())
         else {
             return Err("Pick the main part, then the secondary part, in the model view.".into());
         };
-        let path = match (form.line, points) {
-            (Line::Points, Some(points)) => WeldPath::Points(points.to_vec()),
-            (Line::Points, None) => {
-                return Err("Pick the two points of the weld line in the model view.".into());
+        let path = match form.line {
+            Line::Points if self.points.len() < 2 => {
+                return Err("The weld line needs at least two points.".into());
             }
+            Line::Points => WeldPath::Points(self.points.clone()),
             _ => form.path()?,
         };
         Ok(NewWeld {
@@ -504,14 +541,14 @@ impl App {
     /// Whether the next click gives a point of the weld line.
     pub(super) fn weld_picking_point(&self) -> bool {
         self.bench == super::workbench::Bench::Weld
-            && self.weld.form.line == Line::Points
+            && self.weld.by_line()
             && self.weld.main.is_some()
             && self.weld.secondary.is_some()
             && !self.weld.busy()
     }
 
-    /// Resolves a click of the weld tool: the main part, the secondary part, then for a line by
-    /// points its two ends.
+    /// Resolves a click of the weld tool: the main part, the secondary part, then for the
+    /// Weld line tool the points of the line.
     pub(crate) fn weld_click(&mut self, ray: Ray) {
         if self.other_command_running() {
             return;
@@ -541,8 +578,8 @@ impl App {
                 }
                 self.weld.secondary = Some(id);
                 // Both parts are all a weld with a found line needs: it is made at once.
-                if self.weld.form.line != Line::Points {
-                    self.start_weld_commit(None);
+                if !self.weld.by_line() {
+                    self.start_weld_commit();
                 }
             }
             Ok(None) => {
@@ -552,33 +589,57 @@ impl App {
         }
     }
 
-    /// Takes a snapped or typed point of the weld line; the second one makes the weld.
+    /// Takes a snapped or typed point of the weld line. The last point again ends the line, and
+    /// the first one closes it; both make the weld.
     pub(super) fn accept_weld_point(&mut self, point: [f64; 3]) -> Result<(), &'static str> {
-        let first = self.weld.point1;
-        if first.is_some_and(|first| first.iter().zip(point).all(|(a, b)| (a - b).abs() <= 1e-9)) {
+        let at = |other: Option<&[f64; 3]>| {
+            other.is_some_and(|other| other.iter().zip(point).all(|(a, b)| (a - b).abs() <= 1e-3))
+        };
+        let ends = at(self.weld.points.last());
+        if ends && self.weld.points.len() < 2 {
             return Err("The points coincide; pick a different spot.");
         }
+        let closes = self.weld.points.len() >= 3 && at(self.weld.points.first());
         self.ctrl_reference = None;
         self.distance_input.clear();
         self.distance_aim = None;
         self.tool_note = None;
         self.weld.note = None;
-        match first {
-            None => self.weld.point1 = Some(point),
-            Some(first) => self.start_weld_commit(Some([first, point])),
+        if !ends {
+            self.weld.points.push(point);
+        }
+        if ends || closes {
+            self.start_weld_commit();
         }
         Ok(())
     }
 
+    /// Ends the picked weld line and makes the weld. `true` when the tool took the press.
+    pub(super) fn finish_weld_line(&mut self) -> bool {
+        if !self.weld_picking_point() {
+            return false;
+        }
+        self.start_weld_commit();
+        true
+    }
+
     /// What the weld tool waits for next, for the status bar.
     pub(crate) fn weld_prompt(&self) -> &'static str {
-        let by_points = self.weld.form.line == Line::Points;
-        match (&self.weld.main, &self.weld.secondary, self.weld.point1) {
+        let by_points = self.weld.by_line();
+        match (
+            &self.weld.main,
+            &self.weld.secondary,
+            self.weld.points.len(),
+        ) {
             (None, _, _) => "Click the main part.",
             (_, None, _) if by_points => "Click the secondary part.",
             (_, None, _) => "Click the secondary part: the weld is made at once.",
-            (_, _, None) if by_points => "Click the start of the weld line.",
-            (_, _, Some(_)) if by_points => "Click the end of the weld line.",
+            (_, _, 0) if by_points => "Click the start of the weld line.",
+            (_, _, 1) if by_points => "Click the next point of the weld line.",
+            _ if by_points => {
+                "Click the next point. Enter or right-click makes the weld, the first point \
+                 closes the line, Backspace takes the last point back."
+            }
             _ => "Click another secondary part, or Clear picks to start again.",
         }
     }
@@ -616,11 +677,11 @@ impl App {
         );
     }
 
-    /// Makes the weld of the picked parts, and of the two picked points for a line by points.
-    pub(crate) fn start_weld_commit(&mut self, points: Option<[[f64; 3]; 2]>) {
+    /// Makes the weld of the picked parts, along the picked points for the Weld line tool.
+    pub(crate) fn start_weld_commit(&mut self) {
         let request = self
             .weld
-            .prepare(points, &self.source.store, self.source.actor.as_deref());
+            .prepare(&self.source.store, self.source.actor.as_deref());
         match request {
             Ok(request) => self.start_weld_job(Job::Create, move |worker, control| {
                 Ok(create_weld_at(worker, request, control)?)
@@ -747,6 +808,10 @@ impl App {
         match result {
             Ok((welds, base)) => {
                 self.weld.list = welds;
+                let created = self.weld.created.take().and_then(|id| self.weld.weld(id));
+                if created.is_some_and(|weld| weld.uncut) {
+                    self.weld.note = Some(Err(UNCUT.into()));
+                }
                 if self.props.head_stamp().is_none() {
                     self.props.observe_head(base.clone());
                 }
@@ -793,6 +858,7 @@ impl App {
             Ok(changed) => {
                 self.weld.note = Some(Ok(match job {
                     Job::Create => {
+                        self.weld.created = Some(changed.id);
                         self.weld.clear_placement();
                         "Created weld. Pick the next pair, or press Esc to finish.".into()
                     }
@@ -807,13 +873,10 @@ impl App {
                 if error.code == "OUTCOME_UNKNOWN" {
                     self.reload();
                 }
-                // The next click picks again what the refused command took.
-                if job == Job::Create {
-                    if self.weld.form.line == Line::Points {
-                        self.weld.point1 = None;
-                    } else {
-                        self.weld.secondary = None;
-                    }
+                // The next click picks again what the refused command took. A picked line stays:
+                // its fields or its last points can be changed and the line ended again.
+                if job == Job::Create && !self.weld.by_line() {
+                    self.weld.secondary = None;
                 }
                 self.weld.note = Some(Err(error.to_string()));
             }
@@ -846,14 +909,19 @@ impl App {
     pub(crate) fn weld_panel(&mut self, ui: &mut egui::Ui) {
         use crate::kit;
         ui.set_max_width(ui.available_width());
-        kit::type_box(ui, crate::theme::Icon::Weld, "Weld");
+        let title = if self.weld.by_line() {
+            "Weld line"
+        } else {
+            "Weld"
+        };
+        kit::type_box(ui, crate::theme::Icon::Weld, title);
         let label = |id: &Option<String>| id.as_deref().map(|id| self.part_label(id));
         let (main, secondary) = (label(&self.weld.main), label(&self.weld.secondary));
         kit::section(ui, "weld", "Parts", true, |ui| {
             kit::prop_info(ui, "Main part", main.as_deref(), "—");
             kit::prop_info(ui, "Secondary part", secondary.as_deref(), "—");
         });
-        self.weld.form.rows(ui, NEW_LINES, true);
+        self.weld.form.rows(ui, true);
     }
 
     /// The properties of one selected weld.
@@ -909,6 +977,9 @@ impl App {
                 }
                 _ => kit::prop_info(ui, "Length, mm", Some(&mm_text(weld.length_mm)), ""),
             }
+            if weld.uncut {
+                kit::prop_info(ui, "Cut edges", None, "The parts cannot be cut");
+            }
             if weld.path == WeldPath::Contact {
                 kit::mark_next_tooltip(
                     ui,
@@ -919,7 +990,7 @@ impl App {
             }
         });
         if let Some(edit) = &mut self.weld.edit {
-            edit.form.rows(ui, LINES, false);
+            edit.form.rows(ui, false);
         }
         if refresh {
             self.start_weld_refresh(weld.id);
@@ -1021,6 +1092,7 @@ mod tests {
             root_face_mm: 0.0,
             angle_rad: std::f64::consts::FRAC_PI_4,
             radius_mm: 0.0,
+            prepare: true,
         };
         let found = patch(bevel).unwrap().unwrap();
         assert_eq!(found.weld_type, Some(WeldType::Bevel));

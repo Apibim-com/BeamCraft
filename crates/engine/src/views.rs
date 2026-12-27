@@ -1618,9 +1618,13 @@ impl PickCandidate {
     }
 }
 
-/// The record a cut face role names: `f.p3` is plane record 3, `f.h7.s0` through-cut 7.
+/// The record a cut face role names: `f.p3` is plane record 3, `f.e4.0-1` the edge cut among the
+/// plane records with ordinal 4, `f.h7.s0` through-cut 7.
 fn record_of(role: &str) -> Option<(RecordKind, u16)> {
-    let (kind, rest) = if let Some(rest) = role.strip_prefix("f.p") {
+    let (kind, rest) = if let Some(rest) = role
+        .strip_prefix("f.p")
+        .or_else(|| role.strip_prefix("f.e"))
+    {
         (RecordKind::Plane, rest)
     } else {
         (RecordKind::Through, role.strip_prefix("f.h")?)
