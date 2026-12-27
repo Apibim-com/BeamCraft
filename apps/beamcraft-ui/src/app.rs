@@ -10282,18 +10282,12 @@ pub(crate) mod tests {
                             "reference={reference} geometry={geometry} grids={grids} nearest={nearest}"
                         );
                         app.grid_line.click = Some(false);
-                        app.place_grid_line(crate::edit::Ray {
-                            origin: [1., 611., 1000.],
-                            direction: [0., 0., -1.],
-                        });
-                        assert_eq!(
-                            app.grid_line.points[0],
-                            if reference && grids && nearest {
-                                ["0".to_owned(), "611".to_owned()]
-                            } else {
-                                ["1".to_owned(), "611".to_owned()]
-                            }
-                        );
+                        // A grid line takes the very point the other tools take.
+                        let near = ray_at(&app, [0., 611., 0.], 3.0);
+                        let ([x, y, _], _) = app.creation_hit(near, false).unwrap();
+                        app.place_grid_line(near);
+                        assert_eq!(app.grid_line.points[0], [x.to_string(), y.to_string()]);
+                        assert_eq!(x == 0.0, reference && grids && nearest, "{x}");
                     }
                 }
             }
@@ -10513,7 +10507,12 @@ pub(crate) mod tests {
         app.beam.click([0.0; 3]);
         app.beam_hover = Some([1.0; 3]);
         app.ghost_end = Some([1; 3]);
-        app.update_ghost(&view, [0.0; 2]);
+        // A level look over the top of the model meets neither it nor any plane.
+        let mut level = crate::camera::Camera::new([0.0; 3], 100_000.0, 1.0).unwrap();
+        level.navigate([0.0, -0.85], [0.0; 2], 0.0).unwrap();
+        app.selection.snapping_enabled = false;
+        app.update_ghost(&level.view(1.0).unwrap(), [0.0, 0.9]);
+        app.selection.snapping_enabled = true;
         assert!(app.beam_hover.is_none() && app.ghost_end.is_none());
         for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
             app.set_bench(super::workbench::Bench::Beam);
@@ -10638,6 +10637,19 @@ pub(crate) mod tests {
             app.selection
                 .set_snap(kind, kind == SnapKind::GridIntersection);
         }
+        let origin = app.view_origin();
+        app.views.active_pane_mut().unwrap().camera = crate::camera::Camera::aligned_to(
+            beamcraft_engine::work_plane::WorkPlane::new(
+                [1500.0, 2000.0, 0.0],
+                [1., 0., 0.],
+                [0., 1., 0.],
+            )
+            .unwrap(),
+            origin,
+            1000.0,
+            8000.0,
+        )
+        .unwrap();
         let ray = crate::edit::Ray {
             origin: [1503.0, 2002.0, 1000.0],
             direction: [0.0, 0.0, -1.0],
@@ -15173,6 +15185,70 @@ mod navigation_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_turned_plan_snaps_to_every_corner_it_shows() {
+        // A plan installs its plane as the work plane. Orbited, it used to snap only to points
+        // lying on that plane, so copy, bolts and view picks found no corner of the model.
+        use beamcraft_engine::query::pick::SnapKind;
+        let Some(mut app) = headless() else { return };
+        let cli = super::tests::workspace_cli();
+        let root = app
+            .source
+            .config_dir
+            .as_ref()
+            .unwrap()
+            .join("turned-plan-snap");
+        std::fs::create_dir(&root).unwrap();
+        let store = root.to_str().unwrap().to_owned();
+        let out = std::process::Command::new(&cli)
+            .args([
+                "create-plate",
+                "--store",
+                &store,
+                "--contour",
+                "0,0;2000,0;2000,1000;0,1000",
+                "--thickness",
+                "20",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let reloaded = crate::source::refresh_store(&root, &crate::source::Known::default(), None);
+        deliver(&mut app, reloaded);
+        let plane = beamcraft_engine::work_plane::WorkPlane::parallel("xy", 1500.0).unwrap();
+        let id = beamcraft_model::id::Uuid7::parse("019a7bf0-0000-7000-8000-000000000001").unwrap();
+        let plan = beamcraft_engine::views::ModelView::new(id, "View 1500+", plane, 8000.0);
+        app.views.book.insert(plan.clone()).unwrap();
+        app.views.active_pane_mut().unwrap().set_view(Some(&plan));
+        app.tools.plane = Some(plane);
+        let origin = app.view_origin();
+        for (orthographic, turn) in [(true, 0.0), (false, 0.0), (false, 1.4), (false, -1.4)] {
+            let mut camera = crate::camera::Camera::new([1000.0, 500.0, 0.0], 6000.0, 1.6).unwrap();
+            camera.navigate([0.0, turn], [0.0; 2], 0.0).unwrap();
+            camera.set_projection(orthographic);
+            let pane = app.views.active_pane_mut().unwrap();
+            pane.camera = camera;
+            assert_eq!(app.flat_pick_plane(), None);
+            let view = camera.view(app.aspect()).unwrap();
+            let ray_to = |target: [f64; 3]| {
+                let local = std::array::from_fn(|i| (target[i] - origin[i]) as f32);
+                let [x, y, _] = view.project(local);
+                crate::edit::ray_through(&view, [x, y], origin).unwrap()
+            };
+            let corner = [2000.0, 0.0, 20.0];
+            let (point, kind) = app.creation_hit(ray_to(corner), false).unwrap();
+            assert_eq!(kind, Some(SnapKind::Vertex), "{orthographic} {turn}");
+            assert!(
+                point.iter().zip(corner).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{point:?}"
+            );
+        }
     }
 
     #[test]

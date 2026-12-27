@@ -370,62 +370,28 @@ impl App {
                 beamcraft_engine::work_plane::WorkPlane::new(origin, [1., 0., 0.], [0., 1., 0.])
                     .unwrap_or_default()
             });
-        let point = if planar || flat_plane.is_some() {
+        let aimed = if planar || flat_plane.is_some() {
             fallback_plane.ray_point(ray.origin, ray.direction)
-        } else if let Some(plane) = self.tools.plane {
-            plane.ray_point(ray.origin, ray.direction)
-        } else if let Some(loaded) = &self.loaded {
-            // An active model view hits only what it shows (V12); the display cut hides in the
-            // picture, so picks and snaps skip it too (issue 569 item 17).
-            match self.views.active_view() {
-                Some(view) => beamcraft_engine::views::pick_visible_except(
-                    &loaded.snapshot,
-                    view,
-                    ray.origin,
-                    ray.direction,
-                    beamcraft_engine::query::pick::SelectionFilter::ALL,
-                    &std::collections::BTreeSet::new(),
-                    self.cut.as_ref(),
-                    false,
-                )
-                .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?
-                .map(|hit| hit.point_world_mm),
-                None => beamcraft_engine::views::pick_kept(
-                    &loaded.snapshot,
-                    ray.origin,
-                    ray.direction,
-                    beamcraft_engine::query::pick::SelectionFilter::ALL,
-                    &std::collections::BTreeSet::new(),
-                    self.cut.as_ref(),
-                    false,
-                )
-                .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?
-                .map(|hit| hit.point_world_mm),
-            }
-            // Empty space lands on the active view's own plane, as in Tekla: a beam drawn in a
-            // level plan sits at that level, never silently at the ground.
-            .or_else(|| {
-                self.views
-                    .active_view()
-                    .filter(|view| !view.is_default)
-                    .and_then(|view| view.plane.ray_point(ray.origin, ray.direction))
-            })
-            .or_else(|| ground_point(&ray))
         } else {
-            ground_point(&ray)
+            let on_work_plane = self
+                .tools
+                .plane
+                .and_then(|plane| plane.ray_point(ray.origin, ray.direction));
+            match on_work_plane {
+                Some(point) => Some(point),
+                None => self.free_point(&ray)?,
+            }
         };
-        let point = point.ok_or_else(|| {
-            ToolError::local(
-                "INVALID_ARGUMENT",
-                "Aim at the model or the active work plane.",
-            )
-        })?;
+        // A ray that meets neither the model nor a plane can still pass by a corner.
+        let point = aimed.unwrap_or_else(|| self.point_along(&ray));
+        // Only a face-on view and a started contour hold the snap to a plane. A turned view keeps
+        // its plane for free points alone, so every point it shows can be snapped to.
         let plane = if flat_plane.is_some() {
             flat_plane
         } else if planar {
             draft_plane
         } else {
-            self.tools.plane
+            None
         };
         // The active pane is where the pointer picks: its camera and its image height.
         let pane = self
@@ -443,6 +409,12 @@ impl App {
         };
         let (target, kind) =
             self.snap_target(ray, point, plane, &view, pane.body.height(), gesture)?;
+        if aimed.is_none() && kind.is_none() {
+            return Err(ToolError::local(
+                "INVALID_ARGUMENT",
+                "Aim at the model or the active work plane.",
+            ));
+        }
         if planar
             && self.distance_input.is_empty()
             && kind == Some(SnapKind::Vertex)
@@ -452,6 +424,64 @@ impl App {
             return Ok((target, kind));
         }
         self.constrain_creation(target, kind, ray, planar)
+    }
+
+    /// Where `ray` meets the shown model, else the active view's plane, else the ground.
+    fn free_point(&self, ray: &crate::edit::Ray) -> Result<Option<[f64; 3]>, ToolError> {
+        let on_model = match &self.loaded {
+            // An active model view hits only what it shows (V12); the display cut hides in the
+            // picture, so picks and snaps skip it too (issue 569 item 17).
+            Some(loaded) => match self.views.active_view() {
+                Some(view) => beamcraft_engine::views::pick_visible_except(
+                    &loaded.snapshot,
+                    view,
+                    ray.origin,
+                    ray.direction,
+                    beamcraft_engine::query::pick::SelectionFilter::ALL,
+                    &std::collections::BTreeSet::new(),
+                    self.cut.as_ref(),
+                    false,
+                ),
+                None => beamcraft_engine::views::pick_kept(
+                    &loaded.snapshot,
+                    ray.origin,
+                    ray.direction,
+                    beamcraft_engine::query::pick::SelectionFilter::ALL,
+                    &std::collections::BTreeSet::new(),
+                    self.cut.as_ref(),
+                    false,
+                ),
+            }
+            .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?
+            .map(|hit| hit.point_world_mm),
+            None => None,
+        };
+        Ok(on_model
+            // Empty space lands on the active view's own plane, as in Tekla: a beam drawn in a
+            // level plan sits at that level, never silently at the ground.
+            .or_else(|| {
+                self.views
+                    .active_view()
+                    .filter(|view| !view.is_default)
+                    .and_then(|view| view.plane.ray_point(ray.origin, ray.direction))
+            })
+            .or_else(|| ground_point(ray)))
+    }
+
+    /// The point of `ray` abreast of the model origin: the depth a snap is measured at when the
+    /// ray itself meets nothing.
+    fn point_along(&self, ray: &crate::edit::Ray) -> [f64; 3] {
+        let along = self
+            .view_origin()
+            .iter()
+            .zip(ray.origin)
+            .zip(ray.direction)
+            .map(|((to, from), d)| (to - from) * d)
+            .sum::<f64>()
+            .max(1.0);
+        let [x, y, z] = ray.origin;
+        let [dx, dy, dz] = ray.direction;
+        [x + dx * along, y + dy * along, z + dz * along]
     }
 
     /// Finds the nearby target using the snap switches and the supplied construction plane.
@@ -486,7 +516,12 @@ impl App {
             depth * f64::from(tan)
         };
         let mm_per_pixel = 2.0 * scale / f64::from(viewport_height);
+        let guide_plane = self
+            .tools
+            .plane
+            .filter(|_| !matches!(gesture, SnapGesture::DragPoint { .. }));
         let slope = plane
+            .or(guide_plane)
             .map_or(1.0, |plane| {
                 plane
                     .normal()
@@ -576,7 +611,7 @@ impl App {
             .map_err(|e| ToolError::local("INVALID_ARGUMENT", e.to_string()))?;
             let joint = if kinds.contains(&SnapKind::Intersection) {
                 // A flat view uses its drawing plane for the result, even when the visible joint
-                // lies in front of or behind that plane. Explicit work planes still constrain 3D snaps.
+                // lies in front of or behind that plane.
                 let flat = self.flat_pick_plane();
                 let joint_plane = if flat == plane && orthographic {
                     None
@@ -698,6 +733,7 @@ impl App {
                 // displays them; the engine and the CLI resolve them already.
                 construction: &[],
                 plane,
+                guide_plane,
                 line_projection,
                 cursor: Some(cursor),
                 sources: self.selection.snap_sources(),

@@ -852,9 +852,12 @@ impl App {
 
     /// The point a view pick takes for `ray`: snapped like a creation point, and on the picked
     /// face for the edge of a surface view.
-    fn view_point(&self, ray: crate::edit::Ray) -> Option<[f64; 3]> {
-        let point = self.creation_hit(ray, false).ok().map(|(p, _)| p)?;
-        match self.views.picking.as_ref().and_then(|p| p.face) {
+    fn view_point(
+        &self,
+        ray: crate::edit::Ray,
+    ) -> Option<([f64; 3], Option<beamcraft_engine::query::pick::SnapKind>)> {
+        let (point, kind) = self.creation_hit(ray, false).ok()?;
+        let point = match self.views.picking.as_ref().and_then(|p| p.face) {
             Some(face) => {
                 let n = face.normal();
                 let o = face.origin();
@@ -866,10 +869,11 @@ impl App {
                     .sum();
                 let [x, y, z] = point;
                 let [a, b, c] = n;
-                Some([x - a * d, y - b * d, z - c * d])
+                [x - a * d, y - b * d, z - c * d]
             }
-            None => Some(point),
-        }
+            None => point,
+        };
+        Some((point, kind))
     }
 
     /// One click while a view pick runs: a face, then points. The last pick fills the plane;
@@ -899,7 +903,7 @@ impl App {
             }
         } else {
             match self.view_point(ray) {
-                Some(point) => picking.points.push(point),
+                Some((point, _)) => picking.points.push(point),
                 None => {
                     self.view_note(Err("Aim at the model or the work plane.".into()));
                     return;
@@ -1509,11 +1513,18 @@ impl App {
                 last = Some(at);
             }
         }
-        if let (Some(prev), Some(cursor)) = (last, cursor.and_then(screen)) {
-            painter.line_segment([prev, cursor], egui::Stroke::new(1.0, palette.select));
-        }
-        if let Some(at) = cursor.and_then(screen) {
-            painter.circle_stroke(at, 6.0, egui::Stroke::new(1.5, palette.select));
+        if let Some((at, kind)) = cursor.and_then(|(point, kind)| Some((screen(point)?, kind))) {
+            if let Some(prev) = last {
+                painter.line_segment([prev, at], egui::Stroke::new(1.0, palette.select));
+            }
+            match kind {
+                Some(kind) => {
+                    super::creation_panel::paint_snap_marker(&painter, at, kind, theme::BRAND);
+                }
+                None => {
+                    painter.circle_stroke(at, 6.0, egui::Stroke::new(1.5, palette.select));
+                }
+            }
         }
     }
 
