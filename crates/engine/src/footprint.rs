@@ -670,8 +670,13 @@ impl Footprint {
         }
     }
 
+    /// Reads and writes together: what the 4096-entry bound counts.
+    pub fn entry_count(&self) -> usize {
+        self.reads.len().saturating_add(self.writes.len())
+    }
+
     fn check_bound(&self) -> Result<(), CommandError> {
-        if self.reads.len().saturating_add(self.writes.len()) > MAX_FOOTPRINT_ENTRIES {
+        if self.entry_count() > MAX_FOOTPRINT_ENTRIES {
             return Err(CommandError::new(
                 ErrorCode::LimitExceeded,
                 "footprint",
