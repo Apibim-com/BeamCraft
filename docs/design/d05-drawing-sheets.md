@@ -25,8 +25,8 @@ with_sheet` / `without_sheet` are whole-document intent operations, exactly like
 
 ## MVP drawing font setting
 
-The [owner decision of 2026-12-12](../plan/decisions.mdaxisrow/BeamCraft#2026-12-12) approves a font setting for
-drawing text in [axisrow/BeamCraft#954](https://github.com/Apibim-com/BeamCraft/issues/954). The MVP offers
+The [owner decision of 2026-12-12](../plan/decisions.md#2026-12-12) approves a font setting for
+drawing text in [#954](https://github.com/Apibim-com/BeamCraft/issues/954). The MVP offers
 Liberation Sans and Arial. Additional font families can be added after the MVP.
 
 - Default to unmodified [Liberation Sans 2.1.5](https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5),

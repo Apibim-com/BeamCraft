@@ -35,7 +35,7 @@ pub(crate) enum Bench {
     Move,
     /// Copy the selected element.
     Copy,
-    /// Linear or polar array of the selected element (axisrow/BeamCraft#845).
+    /// Linear or polar array of the selected element (#845).
     Array,
     /// Delete the selected element.
     Delete,
@@ -47,20 +47,20 @@ pub(crate) enum Bench {
     Weld,
     /// Trim a part's end flush with a plate (A13); the fit-end-to-part command.
     Fit,
-    /// Cut or split a part by another part or by a plane (axisrow/BeamCraft#851).
+    /// Cut or split a part by another part or by a plane (#851).
     Cut,
-    /// Add or remove a round or rectangular hole in a part (axisrow/BeamCraft#851).
+    /// Add or remove a round or rectangular hole in a part (#851).
     Hole,
     /// Cut a bent plate with a directional pass (A10); the cut-by-pass command.
     Pass,
     /// Place a bolt group of a library fastener between picked parts (V19); the A14.3
     /// create-bolt-group command.
     Bolt,
-    /// Combine parts into an assembly, set main part, attach/detach or explode (axisrow/BeamCraft#844).
+    /// Combine parts into an assembly, set main part, attach/detach or explode (#844).
     Assembly,
-    /// Preview and approve part and assembly numbering (axisrow/BeamCraft#846).
+    /// Preview and approve part and assembly numbering (#846).
     Numbering,
-    /// Attach, move and configure read-only USD reference models (axisrow/BeamCraft#850).
+    /// Attach, move and configure read-only USD reference models (#850).
     Reference,
     /// D06 annotations: place dimensions, marks and leaders, watch their binding states.
     Annotations,

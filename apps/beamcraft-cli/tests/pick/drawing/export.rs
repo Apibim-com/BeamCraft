@@ -535,7 +535,7 @@ fn publication_refuses_an_unresolved_draft_and_keeps_the_document_head() {
     assert_eq!(text(&published, "version_id"), VERSION);
 }
 
-/// The third axisrow/BeamCraft#333 acceptance leg through the real CLI: every published version stays bound to
+/// The third #333 acceptance leg through the real CLI: every published version stays bound to
 /// its own archived source forever. A newer publication, an explicitly re-pinned document head
 /// and even the removal of the whole live model store never silently rebind an older version's
 /// export, and freshness is reported (`stale`, `unavailable`) instead of being hidden.

@@ -208,7 +208,7 @@ pub struct App {
     /// Which of the snap candidates under the cursor applies: Tab steps to the next one, a
     /// pointer move returns to the first (the strongest).
     pub(crate) snap_cycle: usize,
-    /// Tab over a resting pointer on the Select bench: what a click takes (axisrow/BeamCraft#851).
+    /// Tab over a resting pointer on the Select bench: what a click takes (#851).
     pick_cycle: Option<pick_cycle::PickCycle>,
     /// A part id the next selection reads instead of picking (from the Tab cycle or a mark).
     forced_pick: Option<String>,
@@ -319,15 +319,15 @@ pub struct App {
     /// The V19 Bolt bench: the picked parts and points, the form and its jobs.
     bolt_catalog: bolt_catalog::State,
     bolt: bolt_panel::Panel,
-    /// The Assemblies bench (axisrow/BeamCraft#844).
+    /// The Assemblies bench (#844).
     assembly: assembly_panel::Panel,
-    /// The Numbering bench (axisrow/BeamCraft#846).
+    /// The Numbering bench (#846).
     numbering: numbering_panel::Panel,
-    /// The USD Reference Models bench (axisrow/BeamCraft#850).
+    /// The USD Reference Models bench (#850).
     reference: reference_panel::Panel,
-    /// The Linear and Polar Array bench (axisrow/BeamCraft#845).
+    /// The Linear and Polar Array bench (#845).
     array: array_panel::Panel,
-    /// Interactive Profile Catalogue and parametric section creator (axisrow/BeamCraft#840).
+    /// Interactive Profile Catalogue and parametric section creator (#840).
     pub(crate) profile_catalog: profile_catalog::State,
     /// The bottom bar's selection switches and snap panel (V11): picking-only state.
     selection: crate::selection::Selection,
@@ -698,7 +698,7 @@ fn choice_combo(
     });
 }
 
-/// Shared profile picker row: dropdown + `…` button that opens the Profile Catalogue (axisrow/BeamCraft#840).
+/// Shared profile picker row: dropdown + `…` button that opens the Profile Catalogue (#840).
 pub(super) fn profile_row(
     ui: &mut egui::Ui,
     id: &str,
@@ -4657,7 +4657,7 @@ impl App {
             axis_points_mm: vec![start, end],
             follow: None,
             // A profile the environment offers is named, not yet defined: the model has no digest
-            // for it until the first member defines it (axisrow/BeamCraft#840). The ghost is built from the
+            // for it until the first member defines it (#840). The ghost is built from the
             // profile's extent alone, so a fixed stand-in identity draws it the same way.
             profile: self
                 .tools
@@ -5197,7 +5197,12 @@ pub(crate) mod tests {
             config_dir: Some(config),
         };
         let stats = Arc::new(crate::stats::Stats::default());
-        Some(App::new(&cc, source, stats).unwrap())
+        let mut app = App::new(&cc, source, stats).unwrap();
+        // The refresh is forgotten, or it is read after all: `App::ui` polls it in every frame,
+        // and landing in a test's own frames on a slow model worker, its failure cleared the
+        // choices the test had injected (issue 907).
+        app.reload_job = None;
+        Some(app)
     }
 
     /// A window on a received IFC file (`--source FILE`), with no CLI behind it and no real
@@ -5248,7 +5253,11 @@ pub(crate) mod tests {
             config_dir: Some(scratch),
         };
         let stats = Arc::new(crate::stats::Stats::default());
-        Some(App::new(&cc, source, stats).unwrap())
+        let mut app = App::new(&cc, source, stats).unwrap();
+        // Its empty definitions clear a test's choices when they land: forgotten, as in
+        // `headless`.
+        app.reload_job = None;
+        Some(app)
     }
 
     /// Shows `app` on its menu with text, as a user who opened the menu sees it: `App::ui` then
@@ -6786,6 +6795,18 @@ pub(crate) mod tests {
         app.begin_select(rx);
         app.poll_select();
         assert!(app.bench == Bench::View, "an empty click shows the view");
+    }
+
+    #[test]
+    fn a_window_test_starts_with_no_startup_refresh_in_flight() {
+        // A window test injects its own choices; the refresh `App::open` starts must not clear
+        // them from a frame of the test (issue 907).
+        let Some(app) = headless() else { return };
+        assert!(app.reload_job.is_none(), "the store window");
+        let Some(source) = headless_source() else {
+            return;
+        };
+        assert!(source.reload_job.is_none(), "the source window");
     }
 
     #[test]
@@ -10403,7 +10424,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_environment_profile_draws_the_ghost_before_the_first_member() {
-        // axisrow/BeamCraft#840: a new project offers its environment's profiles by name; none is defined in
+        // #840: a new project offers its environment's profiles by name; none is defined in
         // the model until the first member is created. The column must still preview at once.
         let mut app = headless().expect("a native or software wgpu adapter is required");
         let digest = format!("{}H-200x200", crate::tools::BY_NAME);

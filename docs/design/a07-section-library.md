@@ -389,7 +389,7 @@ as part of the digest, ambiguous names with candidates, name and digest together
 `beamcraft_cli` unit tests of the loader, `cargo test -p beamcraft-model definition`,
 `cargo test -p beamcraft-layer-engine pin_tests`.
 
-### Review follow-up (PR axisrow/BeamCraft#93)
+### Review follow-up (PR #93)
 
 * **Default names stay valid labels.** A generated material name that would exceed the 256-byte label
   limit (a 256-byte grade plus the density suffix) falls back to the grade alone, then the density
