@@ -878,7 +878,8 @@ fn a_bolt_group_shows_its_fasteners_in_the_viewport() {
         let beamcraft_ui::source::Refreshed::New(loaded) = read.scene.unwrap() else {
             panic!("another thickness is another snapshot");
         };
-        let red = render_pixels_at(&gpu, &loaded.1, &ClipGpu::none(), 512)
+        // Large enough that the bolts cover many pixels on a software renderer too.
+        let red = render_pixels_at(&gpu, &loaded.1, &ClipGpu::none(), 1024)
             .as_chunks::<4>()
             .0
             .iter()
