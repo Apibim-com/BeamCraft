@@ -1720,6 +1720,7 @@ mod tests {
             point_mm: point,
             normal: [1.0, 0.0, 0.0],
             keep: KeepSide::Negative,
+            edge: None,
         };
         let authored = AuthoredMember {
             curved: false,
@@ -2160,6 +2161,7 @@ mod tests {
             point_mm: [4000.0, 1000.0, 0.0],
             normal: [0.0, 1.0, 0.0],
             keep: KeepSide::Negative,
+            edge: None,
         }];
         let body = evaluate_member(&authored, profile).unwrap();
         // The plane keeps the first leg and a 1000 mm stub of the second: the certified replay

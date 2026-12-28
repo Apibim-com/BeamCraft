@@ -1657,6 +1657,7 @@ mod tests {
             point_mm: [500.0, 0.0, 0.0],
             normal: [1.0, 0.0, 0.0],
             keep: crate::model::command::KeepSide::Negative,
+            edge: None,
         });
         let body = evaluate(&authored, 200.0, 300.0);
         let snapshot = member_snapshot(&body);
@@ -1782,6 +1783,7 @@ mod tests {
                 point_mm: [900.0, 0.0, 0.0],
                 normal: [1.0, 0.0, 0.3],
                 keep: KeepSide::Negative,
+                edge: None,
             }],
             ..holed.clone()
         };

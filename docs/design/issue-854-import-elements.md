@@ -27,12 +27,13 @@ command, so their rules, caps and refusals hold unchanged:
 | `plate` | `admit_create_plate` (`CreatePlate`) |
 | `hole` | `add_hole_after` (`AddHole`) |
 | `bolt_group` | `create_bolt_group_with_members`, then `generate_holes` and `generate_member_holes` |
-| `weld` | `Parts::plan` (`CreateWeld`) |
+| `weld` | `Parts::plan` (`CreateWeld`), then the line of `path_mm` on the two parts and the overlap rule |
 
 The model an entry reads is the head extended with what the document staged:
 
-- `weld::parts_of` answers the kinds, labels and membership of the head; a staged plate, group,
-  weld or assembly is added to them as it is authored.
+- `weld::parts_and_welds_of` answers the kinds, labels, membership and welds of the head; a staged
+  plate, group, weld or assembly is added to them as it is authored. The line of a weld is found on
+  the two parts as the entries before it left them.
 - `bolt::Geometry` is the world geometry of the head; `Geometry::extend` adds the plates staged
   so far, once, at the first bolt group. A staged plate keeps the mesh it was created with, so a
   later group measures it before the holes it gained, as it measures a member.
@@ -132,7 +133,7 @@ they are until upstream defines the contract.
 - `weld`: `id`, `main`, `secondary`, `size_mm`, `location` (`workshop` or `site`) and `side`
   (`arrow`, `other` or `both`); optional `name`, `assemble` (`"auto"` or `"off"`), and `path_mm`
   (a world-space polyline) with `all_around` (`true` or `false`) and `contour` (`none`, `flush`,
-  `concave` or `convex`).
+  `concave` or `convex`). The weld is a fillet.
 
 One test of the engine authors each of these optional inputs in one document and reads back
 what it mapped to (`one_document_authors_every_optional_input` in `import_elements.rs`).

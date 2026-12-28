@@ -43,7 +43,7 @@ use crate::plate::{
     part_mesh_change, prior_op_with,
 };
 use crate::publication::{PublishRequest, publish_revision};
-use crate::weld;
+use crate::weld::{self, PartBodies, WeldView};
 use beamcraft_engine::assembly::PartKind as MemberKind;
 use beamcraft_engine::coordinate::normalize_contour_winding;
 use beamcraft_engine::footprint::Footprint;
@@ -74,7 +74,7 @@ use steel::layer as steel_layer;
 use steel::model::command::{
     AddHole, BoltLength, BoltSpacing, CreateBoltGroup, CreatePlate, CreateWeld, HoleKind,
     HoleRecord, HoleSpec, MAX_HOLES, MemberHoleKind, MemberHoleRecord, PlateSide, WeldAssemble,
-    WeldContour, WeldGeometry, WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
+    WeldContour, WeldGeometry, WeldLine, WeldLocation, WeldSide, WeldSpec, WeldSymbol, WeldType,
     derived_op_id,
 };
 use steel::model::fastener::{HoleMode, HoleType, SlotAxis};
@@ -373,8 +373,8 @@ pub fn import_elements(
         decode(&reader, &opened, &control)?
     };
     let (head_plates, head_members) = evaluate_decoded(&decoded)?;
-    let parts = weld::parts_of(&base_request, &control)?;
-    let mut staged = Staged::new(parts, &decoded, &head_plates, &head_members);
+    let model = weld::parts_and_welds_of(&base_request, &control)?;
+    let mut staged = Staged::new(model, &decoded, &head_plates, &head_members);
     let mut report: Vec<EntryReport> = Vec::with_capacity(entries.len());
     let mut counts = Counts::default();
     for (index, read) in entries.iter().enumerate() {
@@ -869,6 +869,8 @@ fn shared_instance() -> Refusal {
 struct Staged<'a> {
     /// The kinds, labels and membership of every element: the head's and those staged so far.
     parts: Parts,
+    /// The welds of the head and those staged so far: a later weld must not lie on one of them.
+    welds: Vec<WeldView>,
     decoded: &'a Decoded,
     head_plates: &'a [PlateRecord],
     head_members: &'a [MemberRecord],
@@ -891,7 +893,7 @@ struct Staged<'a> {
 
 impl<'a> Staged<'a> {
     fn new(
-        parts: Parts,
+        (parts, welds): (Parts, Vec<WeldView>),
         decoded: &'a Decoded,
         head_plates: &'a [PlateRecord],
         head_members: &'a [MemberRecord],
@@ -919,6 +921,7 @@ impl<'a> Staged<'a> {
         }));
         Self {
             parts,
+            welds,
             decoded,
             head_plates,
             head_members,
@@ -1234,7 +1237,7 @@ impl<'a> Staged<'a> {
                         .ok_or_else(|| invalid("contour is none, flush, concave or convex"))?,
                 };
                 Some(WeldGeometry {
-                    path_mm: path.clone(),
+                    line: WeldLine::Manual(path.clone()),
                     symbol: WeldSymbol {
                         all_around: entry.all_around,
                         contour,
@@ -1249,7 +1252,8 @@ impl<'a> Staged<'a> {
             secondary_id: entry.secondary,
             weld: WeldSpec {
                 weld_type: WeldType::Fillet,
-                size_mm: entry.size_mm,
+                size_mm: Some(entry.size_mm),
+                groove: None,
                 location,
                 side,
             },
@@ -1261,11 +1265,22 @@ impl<'a> Staged<'a> {
             footprint,
             assembly,
         } = self.parts.plan(&command, assembly_id)?;
-        let solid = match &command.geometry {
-            Some(geometry) => Some(steel::engine::weld::solid(command.weld.size_mm, geometry)?),
-            None => None,
+        let runs = match &command.geometry {
+            Some(geometry) => self
+                .bodies_of(&[entry.main, entry.secondary])?
+                .line(entry.main, entry.secondary, &command.weld, geometry)?
+                .required(command.weld.weld_type)?,
+            None => Vec::new(),
         };
-        let changes = weld::created_weld(&command, &assembly, &solid)?;
+        weld::refuse_overlap(
+            &self.welds,
+            [entry.main, entry.secondary],
+            command.weld.weld_type,
+            &runs,
+            None,
+        )?;
+        let changes = weld::created_weld(&command, &assembly, &runs)?;
+        self.welds.push(weld::staged_view(&command, runs)?);
         self.changes.extend(changes);
         self.parts.insert(entry.id, PartKind::Other);
         // The membership the amendment authors, as the revision will hold it: a later weld of
@@ -1286,6 +1301,18 @@ impl<'a> Staged<'a> {
             None => {}
         }
         Ok(footprint)
+    }
+
+    /// The world bodies of these parts as they stand: the head's, or as an earlier entry left them.
+    fn bodies_of(&self, ids: &[ElementId]) -> Result<PartBodies, Refusal> {
+        let mut bodies = PartBodies::of_decoded(self.decoded, ids)?;
+        for part in ids.iter().filter_map(|id| self.touched.get(id)) {
+            bodies.replace(&match part {
+                Part::Plate(record) => PartRecord::Plate(record.clone()),
+                Part::Member(record) => PartRecord::Member(record.clone()),
+            })?;
+        }
+        Ok(bodies)
     }
 
     /// The world geometry a bolt group is decided against: the head's, extended by the plates
@@ -1584,7 +1611,7 @@ mod tests {
                     thickness_mm: 3.0,
                 }),
                 hole_clearance_mm: 2.0,
-                lengths_mm: vec![30.0, 40.0, 50.0, 60.0, 80.0],
+                lengths_mm: vec![30.0, 40.0, 50.0, 60.0, 80.0, 120.0],
                 thread_protrusion_mm: 5.0,
                 washer_under_head: true,
                 washer_under_nut: true,
@@ -1876,8 +1903,9 @@ mod tests {
         assert_eq!((hole_count(&store, LOW), hole_count(&store, HIGH), hole_count(&store, "019a7bf0-0000-7000-8000-00000000a006")), (4, 4, 2));
     }
 
-    /// The shank crosses the two plates and then the bar's wall: the bar takes one record per
-    /// fastener, owned by the group, beside the records of the plates.
+    /// The shank crosses the two plates and then the bar's wall, and the length reaches the far
+    /// face of the bar: the bar takes one record per fastener, owned by the group, beside the
+    /// records of the plates.
     #[test]
     fn a_group_drills_a_member_of_the_head_as_well_as_the_plates() {
         let (_root, store) = fresh_project();
@@ -2135,15 +2163,35 @@ mod tests {
         let weld = |id: &str| welds.iter().find(|weld| weld.id.to_string() == id).unwrap();
         // A path gives the weld its solid, with the symbol as it was given.
         assert_eq!(weld(SITE).spec.location, WeldLocation::Site);
-        assert_eq!(weld(SITE).solid.as_ref().unwrap().geometry.path_mm, [[200.0, 0.0, 10.0], [800.0, 0.0, 10.0]]);
-        assert_eq!((weld(SITE).solid.as_ref().unwrap().geometry.symbol.all_around, weld(SITE).solid.as_ref().unwrap().geometry.symbol.contour), (false, WeldContour::Flush));
+        assert_eq!(weld(SITE).line.as_ref().unwrap().geometry.line, WeldLine::Manual(vec![[200.0, 0.0, 10.0], [800.0, 0.0, 10.0]]));
+        assert_eq!((weld(SITE).line.as_ref().unwrap().geometry.symbol.all_around, weld(SITE).line.as_ref().unwrap().geometry.symbol.contour), (false, WeldContour::Flush));
         assert_eq!(weld(OFF).spec.location, WeldLocation::Workshop);
-        assert_eq!((weld(OFF).solid.as_ref().unwrap().geometry.symbol.all_around, weld(OFF).solid.as_ref().unwrap().geometry.symbol.contour), (true, WeldContour::Concave));
-        assert_eq!((weld(JOINT).solid.as_ref().unwrap().geometry.symbol.all_around, weld(JOINT).solid.as_ref().unwrap().geometry.symbol.contour), (true, WeldContour::Convex));
+        assert_eq!((weld(OFF).line.as_ref().unwrap().geometry.symbol.all_around, weld(OFF).line.as_ref().unwrap().geometry.symbol.contour), (true, WeldContour::Concave));
+        assert_eq!((weld(JOINT).line.as_ref().unwrap().geometry.symbol.all_around, weld(JOINT).line.as_ref().unwrap().geometry.symbol.contour), (true, WeldContour::Convex));
         // The site weld and the workshop weld under `off` join nothing; the one under `auto`
         // joins its two plates.
         let assemblies = inspect(&store).unwrap().elements.values().filter(|meta| meta.kind == "assembly").count();
         assert_eq!(assemblies, 1);
+    }
+
+    /// A weld entry is refused by the rules of `create-weld`: a line that lies on a weld staged
+    /// before it, and one that lies on a weld of the head.
+    #[test]
+    fn a_weld_over_another_weld_of_the_document_or_the_head_is_refused() {
+        const SHELF: &str = r#"{"kind":"plate","id":"019a7bf0-0000-7000-8000-00000000a002","name":"Shelf","width_mm":600,"length_mm":200,"thickness_mm":10,"translation_mm":[200,100,10]}"#;
+        let line = |id: &str| format!(r#"{{"kind":"weld","id":"019a7bf0-0000-7000-8000-00000000{id}","main":"{LOW}","secondary":"{HIGH}","size_mm":6,"location":"site","side":"arrow","path_mm":[[200,100,10],[800,100,10]]}}"#);
+        let (_root, store) = fresh_project();
+        let (first, second, third) = (line("b001"), line("b002"), line("b003"));
+        let outcome = import(&store, &document(&[LOW_ENTRY, SHELF, &first, &second]), &request());
+        // A refused entry is reported first.
+        assert_eq!(report(&outcome), [(3, "weld", Some(ErrorCode::DependencyConflict), false), (0, "plate", None, true), (1, "plate", None, true), (2, "weld", None, true)]);
+        let outcome = import(&store, &document(&[&third]), &request());
+        assert_eq!(report(&outcome), [(0, "weld", Some(ErrorCode::DependencyConflict), false)]);
+        let welds = crate::weld::welds(&store).unwrap();
+        assert_eq!(welds.len(), 1);
+        // Half the square of the leg along 600 mm: the weld has its solid.
+        let volume = welds[0].line.as_ref().unwrap().volume_mm3;
+        assert!((volume - 18.0 * 600.0).abs() < 1.0, "{volume}");
     }
 
     /// A group whose footprint passes the bound of one revision stages none of the records its
@@ -2164,8 +2212,8 @@ mod tests {
             decode(&reader, &opened, &control).unwrap()
         };
         let (head_plates, head_members) = evaluate_decoded(&decoded).unwrap();
-        let parts = weld::parts_of(&base_request, &control).unwrap();
-        let mut staged = Staged::new(parts, &decoded, &head_plates, &head_members);
+        let model = weld::parts_and_welds_of(&base_request, &control).unwrap();
+        let mut staged = Staged::new(model, &decoded, &head_plates, &head_members);
         let plate = head_plates[0].clone();
         let id = plate.authored.id;
         assert_eq!(id.to_string(), "019a7bf0-0000-7000-8000-00000000a005");
