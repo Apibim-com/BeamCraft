@@ -4653,7 +4653,7 @@ impl BoltGroupInputs {
                     )
                     .with_rule("DV-ATTR-003"));
                 }
-                if diameter < ABSOLUTE_FLOOR_MM || diameter > DIMENSION_CAP_MM {
+                if !(ABSOLUTE_FLOOR_MM..=DIMENSION_CAP_MM).contains(&diameter) {
                     return refuse(
                         "hole_diameter_mm",
                         "the hole diameter is positive and within the dimension cap",
