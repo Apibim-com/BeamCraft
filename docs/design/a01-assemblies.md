@@ -101,7 +101,9 @@ revision is published in several, as `delete-selection` does.
 - `Set main`: name the first pick main, attaching it first when it is not a member.
 
 The panel lists the members by kind, main part first; a row selects its part, and `Select all`
-selects the whole assembly.
+selects the whole assembly. The Assemblies tab of the project browser lists every assembly with its
+parts the same way, nested assemblies inside their parent; a click on an assembly selects all its
+parts, a click on a part selects that part.
 
 ## Not done
 

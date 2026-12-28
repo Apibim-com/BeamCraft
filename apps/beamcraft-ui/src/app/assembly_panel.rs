@@ -468,9 +468,9 @@ impl App {
 
         kit::section(ui, "asm", "Picked parts", true, |ui| {
             super::field(ui, "Name", &mut self.assembly.name);
-            kit::prop_info(ui, "Main part", main_label.as_deref(), "Click a part");
+            kit::prop_info(ui, "Main part", main_label.as_deref(), "—");
             let count_text = (!self.assembly.parts.is_empty())
-                .then(|| format!("{} picked", self.assembly.parts.len()));
+                .then(|| format!("{} part(s)", self.assembly.parts.len()));
             kit::prop_info(ui, "Other parts", count_text.as_deref(), "—");
             kit::prop_row(ui, "", |ui| {
                 ui.horizontal(|ui| {
@@ -617,13 +617,7 @@ impl App {
         use crate::kit;
         /// Rows listed before the rest are summed up, so a large assembly keeps the panel short.
         const SHOWN: usize = 40;
-        let mut members: Vec<&String> = active.main.iter().collect();
-        members.extend(
-            active
-                .parts
-                .iter()
-                .filter(|p| active.main.as_ref() != Some(*p)),
-        );
+        let members = members_in_order(active);
         let mut chosen = None;
         for (index, part) in members.iter().take(SHOWN).enumerate() {
             let role = if active.main.as_ref() == Some(*part) {
@@ -664,10 +658,140 @@ impl App {
     }
 }
 
+/// What one row of the assemblies browser does when clicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BrowserPick {
+    /// Select every part of this assembly.
+    Assembly(String),
+    /// Select this part.
+    Part(String),
+}
+
+/// The assemblies the browser shows at its top level: those that are no member of another
+/// listed assembly, in list order.
+pub(crate) fn top_assemblies(list: &[AssemblyRow]) -> Vec<&AssemblyRow> {
+    list.iter()
+        .filter(|row| {
+            row.parent
+                .as_ref()
+                .is_none_or(|parent| !list.iter().any(|a| &a.id == parent))
+        })
+        .collect()
+}
+
+/// The members of `row` in browser order: the main part first, then the others.
+pub(crate) fn members_in_order(row: &AssemblyRow) -> Vec<&String> {
+    let mut members: Vec<&String> = row.main.iter().collect();
+    members.extend(row.parts.iter().filter(|p| row.main.as_ref() != Some(*p)));
+    members
+}
+
+impl App {
+    /// The Assemblies tab of the project browser: every assembly with its parts, main part first,
+    /// nested assemblies inside their parent. A click selects the assembly or the part.
+    pub(crate) fn assembly_browser(&mut self, ui: &mut egui::Ui) {
+        let palette = crate::theme::Palette::current(ui);
+        if self.assembly.list.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "No assemblies yet. Make one with Assemblies in the Steel tab.",
+                )
+                .size(11.0)
+                .color(palette.muted),
+            );
+            return;
+        }
+        let list = self.assembly.list.clone();
+        let mut pick = None;
+        egui::ScrollArea::vertical()
+            .id_salt("assembly-browser")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in top_assemblies(&list) {
+                    self.assembly_browser_node(ui, &list, row, 0, &mut pick);
+                }
+            });
+        match pick {
+            Some(BrowserPick::Assembly(id)) => {
+                if let Some(row) = list.iter().find(|a| a.id == id) {
+                    self.select_assembly_row(row);
+                }
+            }
+            Some(BrowserPick::Part(id)) => {
+                self.drop_grid_edit();
+                self.editor.select_id(id);
+                self.refresh_selection();
+            }
+            None => {}
+        }
+    }
+
+    fn assembly_browser_node(
+        &self,
+        ui: &mut egui::Ui,
+        list: &[AssemblyRow],
+        row: &AssemblyRow,
+        depth: usize,
+        pick: &mut Option<BrowserPick>,
+    ) {
+        /// Nesting shown before deeper assemblies are listed flat; the engine bounds the chain.
+        const MAX_DEPTH: usize = 16;
+        /// Parts listed under one assembly before the rest are summed up.
+        const SHOWN: usize = 200;
+        let palette = crate::theme::Palette::current(ui);
+        let selected = self.assembly.selected_assembly.as_deref() == Some(row.id.as_str());
+        let title = format!("{} ({} parts)", row.name, row.parts.len());
+        let header = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id(("assembly-browser", &row.id)),
+            false,
+        );
+        header
+            .show_header(ui, |ui| {
+                crate::theme::icon(ui, crate::theme::Icon::Assembly, 14.0, palette.muted);
+                if ui.selectable_label(selected, title).clicked() {
+                    *pick = Some(BrowserPick::Assembly(row.id.clone()));
+                }
+            })
+            .body(|ui| {
+                let members = members_in_order(row);
+                for member in members.iter().take(SHOWN) {
+                    if let Some(nested) = list.iter().find(|a| &a.id == *member)
+                        && depth < MAX_DEPTH
+                    {
+                        self.assembly_browser_node(ui, list, nested, depth + 1, pick);
+                        continue;
+                    }
+                    let mut text = self.part_label(member);
+                    if row.main.as_ref() == Some(*member) {
+                        text.push_str("  · main");
+                    }
+                    let current = self.editor.selected().map(|s| s.id.as_str()) == Some(member);
+                    if ui.selectable_label(current, text).clicked() {
+                        *pick = Some(BrowserPick::Part((*member).clone()));
+                    }
+                }
+                if members.len() > SHOWN {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "and {} more",
+                            members.len().saturating_sub(SHOWN)
+                        ))
+                        .size(11.0)
+                        .color(palette.muted),
+                    );
+                }
+            });
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{AssemblyRow, Panel, plan_add, plan_create, plan_remove, plan_set_main};
+    use super::{
+        AssemblyRow, Panel, members_in_order, plan_add, plan_create, plan_remove, plan_set_main,
+        top_assemblies,
+    };
     use beamcraft_commands::assembly::Edit;
     use beamcraft_model::id::ElementId;
 
@@ -801,5 +925,25 @@ mod tests {
             ]
         );
         assert!(plan_set_main(&current, A).is_err());
+    }
+
+    #[test]
+    fn the_browser_lists_nested_assemblies_inside_their_parent_and_the_main_part_first() {
+        let outer = row(Some(B), &[A, B, ASSEMBLY]);
+        let mut outer = outer;
+        outer.id = C.into();
+        let mut inner = row(None, &[]);
+        inner.parent = Some(C.into());
+        let mut orphan = row(None, &[]);
+        orphan.id = "019a7bf0-0000-7000-8000-0000000000a2".into();
+        orphan.parent = Some("019a7bf0-0000-7000-8000-0000000000ff".into());
+        let list = [inner, outer.clone(), orphan.clone()];
+        let top: Vec<&str> = top_assemblies(&list)
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(top, [C, orphan.id.as_str()]);
+        assert_eq!(members_in_order(&outer), [B, A, ASSEMBLY]);
+        assert_eq!(members_in_order(&row(None, &[A, B])), [A, B]);
     }
 }

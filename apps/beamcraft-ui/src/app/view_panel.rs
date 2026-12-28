@@ -1564,6 +1564,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, icon, label) in [
                 (BrowserTab::Views, theme::Icon::ViewFrame, "Views"),
+                (BrowserTab::Assemblies, theme::Icon::Assembly, "Assemblies"),
                 (BrowserTab::Drawings, theme::Icon::Sheet, "Drawings"),
                 (BrowserTab::Schedules, theme::Icon::Table, "Schedules"),
             ] {
@@ -1573,6 +1574,10 @@ impl App {
             }
         });
         ui.add_space(4.0);
+        if self.views.tab == BrowserTab::Assemblies {
+            self.assembly_browser(ui);
+            return;
+        }
         if self.views.tab != BrowserTab::Views {
             ui.label(
                 egui::RichText::new("Not listed in this browser yet.")
