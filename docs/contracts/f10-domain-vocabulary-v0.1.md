@@ -134,11 +134,12 @@ names its attribute group:
   `steel:weld:location` (`workshop` or `site`), `steel:weld:side` (`arrow`, `other` or `both`).
   No value has a default. A groove weld and only a groove weld has all of
   `steel:weld:penetration` (`full` without a size, `partial` with one), `steel:weld:gapMm` (root
-  gap; more than 0 for `square`), `steel:weld:rootFaceMm` (0 unless a prepared weld penetrates
-  fully), `steel:weld:grooveAngleRad` (between the edges of `v` and `u`, of the one prepared edge
+  gap; more than 0 for `square`), `steel:weld:rootFaceMm` (0 unless a groove with an angle
+  penetrates fully), `steel:weld:grooveAngleRad` (between the edges of `v` and `u`, of the one prepared edge
   of `bevel` and `j`; each edge slopes by at most 60 degrees; 0 for `square`) and
   `steel:weld:grooveRadiusMm` (the root radius of `u` and `j`; 0 for the others) and
-  `steel:weld:preparation` (`auto`: the weld cuts the edges of its parts to the groove; `none`).
+  `steel:weld:preparation` (`auto`: the weld cuts the edges of its parts to the groove; `none`: it leaves them as they are
+  and keeps its own groove, root face included, since they may be cut already).
   A weld may have a **line**:
   - `steel:weld:pathSource`: `contact` (the engine finds the line where the two parts meet) or
     `manual` (the line is the user's). Absent on a weld without a line.

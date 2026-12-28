@@ -84,7 +84,8 @@ The short end of a strip of contact carries no groove weld: its "thickness" woul
 the strip, which the welds along the sides already fill.
 
 **Cut edges.** A groove weld cuts the edges of its parts to its groove (`--prepare auto`, the
-default; `none` leaves the parts whole). Each part loses what the weld fills on its side: one cut
+default; `none` leaves the parts as they are, for edges that are cut already, and the weld keeps
+its whole groove, root face included). Each part loses what the weld fills on its side: one cut
 record for each segment of the line and each prepared edge, of the shape `groove`, with the weld as
 its owner ([A13](a13-fabrications.md), edge cuts). A root gap opens in the part whose edge is
 prepared, half in each for `v` and `u`. Parts modelled apart already have a gap, so each is cut only

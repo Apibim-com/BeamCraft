@@ -3272,7 +3272,8 @@ pub struct Groove {
     /// The root radius of a U or J groove; 0 for the others.
     pub radius_mm: f64,
     /// Whether the weld cuts the edges of its parts to this groove. The cuts belong to the weld
-    /// and change and go with it.
+    /// and change and go with it. Without them the weld keeps its whole groove, root face
+    /// included: the edges may be cut already, by a chamfer or in another model.
     pub prepare: bool,
 }
 
@@ -3321,7 +3322,7 @@ impl Groove {
         if self.root_face_mm > 0.0 && (!full || weld_type == WeldType::Square) {
             return refused(
                 "root_face_mm",
-                "only a prepared full penetration weld has a root face",
+                "only a full penetration weld whose groove has an angle has a root face",
             );
         }
         let slope = self.slope_rad(weld_type);
@@ -3471,7 +3472,8 @@ impl GrooveEdit {
         }))
     }
 
-    fn values(&self) -> [(&'static str, Option<f64>); 4] {
+    /// The dimensions; whether the parts are cut is not one of them.
+    fn dimensions(&self) -> [(&'static str, Option<f64>); 4] {
         [
             ("gap_mm", self.gap_mm),
             ("root_face_mm", self.root_face_mm),
@@ -3977,11 +3979,15 @@ impl UpdateWeld {
                 Ok(())
             }
         })?;
-        for (field, value) in self.groove.values() {
+        for (field, value) in self.groove.dimensions() {
             encode_option(&mut bytes, value, |bytes, value| {
                 encode_weld_number(bytes, field, value)
             })?;
         }
+        encode_option(&mut bytes, self.groove.prepare, |bytes, prepare| {
+            bytes.push(u8::from(prepare));
+            Ok(())
+        })?;
         encode_option(&mut bytes, self.line.as_ref(), |bytes, line| match line {
             WeldLineEdit::Set(line) => line.encode(bytes),
             WeldLineEdit::Remove => {
@@ -7376,7 +7382,27 @@ mod tests {
             ..none.clone()
         };
         assert_eq!(bare.apply(&head, Some(&line)).unwrap().1, None);
-        let prints: Vec<_> = [&bigger, &v, &full, &fillet, &odd, &flag, &bare]
+        // Every field counts, so another edit under the same operation id is never a replay.
+        let [cut, whole] = [true, false].map(|prepare| UpdateWeld {
+            groove: GrooveEdit {
+                prepare: Some(prepare),
+                ..GrooveEdit::default()
+            },
+            ..none.clone()
+        });
+        let [cut_wider, wider] = [Some(true), None].map(|prepare| UpdateWeld {
+            groove: GrooveEdit {
+                gap_mm: Some(4.0),
+                prepare,
+                ..GrooveEdit::default()
+            },
+            size: Some(WeldSizeEdit::Full),
+            ..none.clone()
+        });
+        let edits = [
+            &bigger, &v, &full, &fillet, &odd, &flag, &bare, &cut, &whole, &cut_wider, &wider,
+        ];
+        let prints: Vec<_> = edits
             .iter()
             .map(|patch| patch.content_fingerprint().unwrap())
             .collect();

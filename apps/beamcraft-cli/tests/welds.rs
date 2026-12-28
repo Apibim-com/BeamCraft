@@ -1062,6 +1062,13 @@ fn a_wrong_edit_is_refused_and_a_repeated_one_replays() {
         joint.refused(&["--size", "9", "--op-id", op]),
         "OP_ID_REUSE"
     );
+    // So is the same groove with the other answer to whether the parts are cut.
+    let op = "019a7bf0-0000-7000-8000-0000006000e2";
+    joint.update(&["--type", "bevel", "--prepare", "auto", "--op-id", op]);
+    assert_eq!(
+        joint.refused(&["--type", "bevel", "--prepare", "none", "--op-id", op]),
+        "OP_ID_REUSE"
+    );
 }
 
 #[test]

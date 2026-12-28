@@ -183,6 +183,13 @@ fn the_cuts_change_and_go_with_the_weld() {
     assert_eq!(joint.read().get("uncut"), Ok(&Json::Bool(false)));
     joint.update(&["--prepare", "auto"]);
     assert_eq!(joint.volumes(), wide);
+    // A root face stays with the weld when it leaves the parts alone: they may be cut already.
+    joint.update(&["--root-face", "2"]);
+    let faced = joint.filled();
+    joint.update(&["--prepare", "none"]);
+    assert_eq!(joint.volumes(), whole);
+    near(joint.filled(), faced);
+    joint.update(&["--prepare", "auto"]);
     // A fillet has no groove.
     joint.update(&["--type", "bevel"]);
     assert_eq!(joint.volumes()[0], whole[0]);
