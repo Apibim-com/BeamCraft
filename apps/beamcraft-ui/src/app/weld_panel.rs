@@ -291,7 +291,14 @@ impl Form {
         kit::section(ui, "weld", "Weld", true, |ui| {
             kit::prop_text(ui, "Name", &mut self.name);
             let before = self.weld_type;
-            kit::prop_choice(ui, "weld-type", "Type", &mut self.weld_type, TYPES);
+            kit::prop_choice_pictured(
+                ui,
+                "weld-type",
+                "Type",
+                &mut self.weld_type,
+                TYPES,
+                crate::theme::paint_weld_section,
+            );
             if self.weld_type != before {
                 self.start_type();
             }
