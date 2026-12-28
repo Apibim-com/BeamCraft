@@ -2263,7 +2263,8 @@ impl App {
                 self.refresh_contour_corner();
                 if !toggle
                     && self.selection.assembly_select_mode()
-                    && let Some(row) = self.assembly_for_part(&id).cloned()
+                    && let Some(row) =
+                        assembly_panel::top_assembly_of(&self.assembly.list, &id).cloned()
                 {
                     self.apply_assembly_highlight(&row);
                 }
@@ -3245,12 +3246,8 @@ impl App {
     /// Highlights every part belonging to `row` in the 3D viewport without changing the active
     /// primary selection if it already belongs to the assembly.
     fn apply_assembly_highlight(&mut self, row: &assembly_panel::AssemblyRow) {
-        let mut members = row.parts.clone();
-        if let Some(main) = &row.main
-            && !members.contains(main)
-        {
-            members.insert(0, main.clone());
-        }
+        // A sub-assembly has no body: its own parts are what the view shows.
+        let members = assembly_panel::leaf_parts(&self.assembly.list, row);
         if self.selected_many != members {
             self.reset_part_properties();
             self.selected_many = members;

@@ -95,15 +95,19 @@ revision is published in several, as `delete-selection` does.
 
 - `Create assembly`: create, attach the main part, name it main, attach the others.
 - `Add`: attach the picked parts that are not members yet.
-- `Remove`: detach the picked members. When the main part goes and others stay, the first member
-  left becomes main first (A16.1 refuses a detach of the main part); when every member goes, the
-  assembly is exploded.
+- `Remove`: detach the picked members. A pick inside a sub-assembly takes that sub-assembly out
+  whole, so it stays an assembly of its own. When the main part goes and others stay, the first
+  member left becomes main first (A16.1 refuses a detach of the main part); when every member
+  goes, the assembly is exploded.
+- `Add as sub`: attach the topmost assembly that holds the first pick to the chosen assembly as a
+  sub-assembly; the engine refuses a cycle.
 - `Set main`: name the first pick main, attaching it first when it is not a member.
 
 The panel lists the members by kind, main part first; a row selects its part, and `Select all`
 selects the whole assembly. The Assemblies tab of the project browser lists every assembly with its
 parts the same way, nested assemblies inside their parent; a click on an assembly selects all its
-parts, a click on a part selects that part.
+parts, a click on a part selects that part. In assembly selection mode a click on a part selects
+its topmost assembly with every part of its sub-assemblies.
 
 ## Not done
 

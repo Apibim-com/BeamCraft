@@ -161,19 +161,97 @@ pub(crate) fn plan_add(row: &AssemblyRow, picked: &[String]) -> Result<Vec<Edit>
     Ok(steps)
 }
 
-/// The edits that take the picked members out of `row`. When the main part goes and others stay,
-/// the first remaining member becomes main first; when every member goes, the assembly is
-/// exploded. The second value says what happened, for the note.
+/// Nesting walked up from a part before it is given up; the engine refuses cycles, so a longer
+/// chain is only a damaged listing.
+const MAX_CHAIN: usize = 64;
+
+/// The assembly whose direct member `element` is, in `list`.
+fn owner_of<'a>(list: &'a [AssemblyRow], element: &str) -> Option<&'a AssemblyRow> {
+    list.iter()
+        .find(|row| row.parts.iter().any(|p| p == element))
+}
+
+/// The direct member of `row` that holds `element`: the element itself, or the sub-assembly of
+/// `row` it sits in at any depth.
+pub(crate) fn member_holding(
+    list: &[AssemblyRow],
+    row: &AssemblyRow,
+    element: &str,
+) -> Option<String> {
+    let mut current = element.to_owned();
+    for _ in 0..MAX_CHAIN {
+        let owner = owner_of(list, &current)?;
+        if owner.id == row.id {
+            return Some(current);
+        }
+        current.clone_from(&owner.id);
+    }
+    None
+}
+
+/// The topmost assembly that holds `element`, if any.
+pub(crate) fn top_assembly_of<'a>(
+    list: &'a [AssemblyRow],
+    element: &str,
+) -> Option<&'a AssemblyRow> {
+    let mut top = owner_of(list, element)?;
+    for _ in 0..MAX_CHAIN {
+        match owner_of(list, &top.id) {
+            Some(parent) => top = parent,
+            None => return Some(top),
+        }
+    }
+    None
+}
+
+/// The parts of `row` and of its sub-assemblies at any depth, main parts first: what selecting
+/// the assembly selects in the view.
+pub(crate) fn leaf_parts(list: &[AssemblyRow], row: &AssemblyRow) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut stack = vec![(row, 0usize)];
+    while let Some((current, depth)) = stack.pop() {
+        for member in members_in_order(current) {
+            match list.iter().find(|a| &a.id == member) {
+                Some(sub) if depth < MAX_CHAIN => stack.push((sub, depth.saturating_add(1))),
+                Some(_) => {}
+                None => {
+                    if !parts.contains(member) {
+                        parts.push(member.clone());
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+/// The edits that take the picked parts out of `row`. A pick inside a sub-assembly takes that
+/// whole sub-assembly out, so it stays an assembly of its own. When the main part goes and
+/// others stay, the first remaining member becomes main first; when every member goes, the
+/// assembly is exploded. The second value says what happened, for the note.
 pub(crate) fn plan_remove(
+    list: &[AssemblyRow],
     row: &AssemblyRow,
     picked: &[String],
 ) -> Result<(Vec<Edit>, String), String> {
     let assembly = assembly_id(&row.id)?;
-    let removed: Vec<&String> = row.parts.iter().filter(|p| picked.contains(p)).collect();
+    let mut removed: Vec<String> = Vec::new();
+    for pick in picked {
+        let member = if row.parts.contains(pick) {
+            Some(pick.clone())
+        } else {
+            member_holding(list, row, pick)
+        };
+        if let Some(member) = member
+            && !removed.contains(&member)
+        {
+            removed.push(member);
+        }
+    }
     if removed.is_empty() {
         return Err("None of the picked parts is in this assembly.".into());
     }
-    let remaining: Vec<&String> = row.parts.iter().filter(|p| !picked.contains(p)).collect();
+    let remaining: Vec<&String> = row.parts.iter().filter(|p| !removed.contains(p)).collect();
     let Some(first_left) = remaining.first() else {
         return Ok((
             vec![Edit::Explode { id: assembly }],
@@ -184,24 +262,46 @@ pub(crate) fn plan_remove(
         ));
     };
     let mut steps = Vec::new();
-    let mut note = format!("{} part(s) removed from \"{}\".", removed.len(), row.name);
-    if row
-        .main
-        .as_ref()
-        .is_some_and(|main| removed.contains(&main))
-    {
+    let mut note = format!("{} member(s) removed from \"{}\".", removed.len(), row.name);
+    if row.main.as_ref().is_some_and(|main| removed.contains(main)) {
         steps.push(Edit::SetMain {
             assembly,
             part: assembly_id(first_left)?,
         });
         note.push_str(" The main part went, so another member is main now.");
     }
-    for part in removed {
+    for part in &removed {
         steps.push(Edit::Detach {
             part: assembly_id(part)?,
         });
     }
     Ok((steps, note))
+}
+
+/// The edits that nest the assembly of the first pick in `row` as a sub-assembly: the topmost
+/// assembly that holds the pick is attached to `row` whole.
+pub(crate) fn plan_add_sub(
+    list: &[AssemblyRow],
+    row: &AssemblyRow,
+    pick: &str,
+) -> Result<(Vec<Edit>, String), String> {
+    let Some(sub) = top_assembly_of(list, pick) else {
+        return Err("The picked part is in no assembly; use Add for a single part.".into());
+    };
+    if sub.id == row.id || member_holding(list, row, pick).is_some() {
+        return Err("The picked part is in this assembly already.".into());
+    }
+    let edits = vec![Edit::Attach {
+        assembly: assembly_id(&row.id)?,
+        part: assembly_id(&sub.id)?,
+    }];
+    Ok((
+        edits,
+        format!(
+            "\"{}\" is a sub-assembly of \"{}\" now.",
+            sub.name, row.name
+        ),
+    ))
 }
 
 /// The edits that make `part` the main part of `row`, attaching it first when it is not a member.
@@ -579,7 +679,22 @@ impl App {
                         .on_hover_text("Detach the picked parts from this assembly.")
                         .clicked()
                     {
-                        self.run_assembly_plan(plan_remove(&active, &picked));
+                        let list = self.assembly.list.clone();
+                        self.run_assembly_plan(plan_remove(&list, &active, &picked));
+                    }
+                    if ui
+                        .add_enabled(
+                            !busy && main_pick.is_some(),
+                            egui::Button::new("Add as sub").small(),
+                        )
+                        .on_hover_text(
+                            "Nest the assembly of the first picked part in this assembly.",
+                        )
+                        .clicked()
+                        && let Some(part) = main_pick.as_deref()
+                    {
+                        let list = self.assembly.list.clone();
+                        self.run_assembly_plan(plan_add_sub(&list, &active, part));
                     }
                     if ui
                         .add_enabled(
@@ -789,8 +904,8 @@ impl App {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{
-        AssemblyRow, Panel, members_in_order, plan_add, plan_create, plan_remove, plan_set_main,
-        top_assemblies,
+        AssemblyRow, Panel, leaf_parts, member_holding, members_in_order, plan_add, plan_add_sub,
+        plan_create, plan_remove, plan_set_main, top_assemblies,
     };
     use beamcraft_commands::assembly::Edit;
     use beamcraft_model::id::ElementId;
@@ -877,7 +992,7 @@ mod tests {
     #[test]
     fn removing_the_main_part_names_another_one_first() {
         let current = row(Some(A), &[A, B, C]);
-        let (steps, note) = plan_remove(&current, &[A.into()]).unwrap();
+        let (steps, note) = plan_remove(&[], &current, &[A.into()]).unwrap();
         assert_eq!(
             steps,
             [
@@ -889,14 +1004,15 @@ mod tests {
             ]
         );
         assert!(note.contains("main"));
-        let (steps, _) = plan_remove(&current, &[C.into(), "x".into()]).unwrap();
+        let (steps, _) = plan_remove(&[], &current, &[C.into(), "x".into()]).unwrap();
         assert_eq!(steps, [Edit::Detach { part: id(C) }]);
-        assert!(plan_remove(&row(Some(A), &[A, B]), &[C.into()]).is_err());
+        assert!(plan_remove(&[], &row(Some(A), &[A, B]), &[C.into()]).is_err());
     }
 
     #[test]
     fn removing_every_member_explodes_the_assembly() {
-        let (steps, note) = plan_remove(&row(Some(A), &[A, B]), &[B.into(), A.into()]).unwrap();
+        let (steps, note) =
+            plan_remove(&[], &row(Some(A), &[A, B]), &[B.into(), A.into()]).unwrap();
         assert_eq!(steps, [Edit::Explode { id: id(ASSEMBLY) }]);
         assert!(note.contains("exploded"));
     }
@@ -945,5 +1061,47 @@ mod tests {
         assert_eq!(top, [C, orphan.id.as_str()]);
         assert_eq!(members_in_order(&outer), [B, A, ASSEMBLY]);
         assert_eq!(members_in_order(&row(None, &[A, B])), [A, B]);
+    }
+
+    #[test]
+    fn a_pick_inside_a_sub_assembly_takes_the_sub_assembly_out_whole() {
+        const SUB: &str = "019a7bf0-0000-7000-8000-0000000000a2";
+        let outer = row(Some(A), &[A, SUB]);
+        let mut sub = row(Some(B), &[B, C]);
+        sub.id = SUB.into();
+        sub.parent = Some(ASSEMBLY.into());
+        let list = [outer.clone(), sub];
+        assert_eq!(member_holding(&list, &outer, C).as_deref(), Some(SUB));
+        assert_eq!(member_holding(&list, &outer, A).as_deref(), Some(A));
+        let (steps, _) = plan_remove(&list, &outer, &[B.into(), C.into()]).unwrap();
+        assert_eq!(steps, [Edit::Detach { part: id(SUB) }]);
+        assert_eq!(leaf_parts(&list, &outer), [A, B, C]);
+    }
+
+    #[test]
+    fn adding_as_a_sub_assembly_nests_the_topmost_assembly_of_the_pick() {
+        const SUB: &str = "019a7bf0-0000-7000-8000-0000000000a2";
+        const TOP: &str = "019a7bf0-0000-7000-8000-0000000000a3";
+        let target = row(Some(A), &[A]);
+        let mut sub = row(Some(B), &[B]);
+        sub.id = SUB.into();
+        sub.parent = Some(TOP.into());
+        let mut top = row(Some(C), &[C, SUB]);
+        top.id = TOP.into();
+        let list = [target.clone(), sub, top];
+        let (steps, note) = plan_add_sub(&list, &target, B).unwrap();
+        assert_eq!(
+            steps,
+            [Edit::Attach {
+                assembly: id(ASSEMBLY),
+                part: id(TOP)
+            }]
+        );
+        assert!(note.contains("sub-assembly"));
+        assert!(plan_add_sub(&list, &target, A).is_err(), "already in it");
+        assert!(
+            plan_add_sub(&list, &target, "019a7bf0-0000-7000-8000-0000000000ff").is_err(),
+            "a loose part has no assembly to nest"
+        );
     }
 }
