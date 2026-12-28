@@ -362,7 +362,7 @@ pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8
     ))
 }
 
-fn publish_batch(
+pub(super) fn publish_batch(
     batch: &mut crate::batch::BatchSession<'_>,
     actor: Option<&str>,
 ) -> Result<crate::catalog::Revision, Refusal> {

@@ -83,6 +83,26 @@ no revision; replay and `OP_ID_REUSE`; delete of an assembly with parts and copy
 atomic refusals, two targets in loaded content). Unit tests cover the model commands, the
 membership decisions and `for_part_of`.
 
+## In the window (#844)
+
+The Assemblies bench edits assemblies through the model worker with the same `Edit` values as
+these commands. Clicks in the view pick parts: the first pick is the main part, a later click on a
+picked part drops it, and `Use selection` takes the current selection instead. Every button is one
+gesture, sent as one `EditAssembly` request whose edits the worker drafts and publishes together,
+as the CLI does between `batch-open` and `batch-commit`: one revision and one undo step, and a
+refused edit leaves the model as it was. Only a gesture beyond half the footprint bound of one
+revision is published in several, as `delete-selection` does.
+
+- `Create assembly`: create, attach the main part, name it main, attach the others.
+- `Add`: attach the picked parts that are not members yet.
+- `Remove`: detach the picked members. When the main part goes and others stay, the first member
+  left becomes main first (A16.1 refuses a detach of the main part); when every member goes, the
+  assembly is exploded.
+- `Set main`: name the first pick main, attaching it first when it is not a member.
+
+The panel lists the members by kind, main part first; a row selects its part, and `Select all`
+selects the whole assembly.
+
 ## Not done
 
 - No rename, move or placement for an assembly; no main part; no numbering, marks or BOM
