@@ -367,6 +367,102 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
     Ok(model)
 }
 
+/// The kinds, labels and membership of every element of one head, and its welds: what a weld and
+/// a bolt group are decided against. An import that stages new elements in the same revision
+/// extends the result with them as it goes.
+pub(crate) fn parts_and_welds_of(
+    request: &OpenRequest,
+    control: &Control,
+) -> Result<(Parts, Vec<WeldView>), Refusal> {
+    let model = model_of(request, control)?;
+    Ok((model.parts, model.welds))
+}
+
+/// The weld `command` creates along `runs`, as the revision will list it. An import reads it for
+/// the later welds of the same document.
+pub(crate) fn staged_view(command: &CreateWeld, runs: Vec<WeldRun>) -> Result<WeldView, Refusal> {
+    let line = match &command.geometry {
+        Some(geometry) => Some(WeldLineView {
+            geometry: geometry.clone(),
+            length_mm: steel::engine::weld::runs_length(&runs),
+            volume_mm3: steel::engine::weld::solid(&command.weld, &runs)?.volume_mm3(),
+            runs,
+        }),
+        None => None,
+    };
+    Ok(WeldView {
+        id: command.new_id,
+        name: command.name.clone(),
+        main: command.main_id,
+        secondary: command.secondary_id,
+        spec: command.weld,
+        line,
+        cut_parts: Vec::new(),
+    })
+}
+
+/// The authored changes one weld needs: its create, the mesh of its solid when it has one, and
+/// the assembly step of the amendment. Shared by `create_weld` and the elements import, which
+/// collects them into one revision.
+///
+/// The assembly step of the amendment lands in the same revision as the weld: one transaction,
+/// one undo unit. Deleting the weld later keeps the assembly; only an explicit detach or
+/// explode removes it.
+pub(crate) fn created_weld(
+    command: &CreateWeld,
+    assembly: &Option<AssemblyWork>,
+    runs: &[WeldRun],
+) -> Result<Vec<Change>, Refusal> {
+    let mut changes = vec![Change::Create(Element {
+        id: command.new_id.to_string(),
+        name: command.name.clone(),
+        shape: steel_layer::weld(layer_weld(
+            [command.main_id, command.secondary_id],
+            &command.weld,
+            command.geometry.as_ref(),
+            runs,
+        )),
+        placement: LayerPlacement {
+            translation_mm: [0.0; 3],
+            orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        },
+        material: None,
+    })];
+    changes.extend(solid_change(&command.new_id, &command.weld, runs)?);
+    match assembly {
+        Some(AssemblyWork::Create { assembly_id, name }) => {
+            changes.push(Change::Create(Element {
+                id: assembly_id.to_string(),
+                name: name.clone(),
+                shape: Shape::Assembly,
+                placement: LayerPlacement {
+                    translation_mm: [0.0; 3],
+                    orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                },
+                material: None,
+            }));
+            for part in [command.main_id, command.secondary_id] {
+                changes.push(Change::PartOf {
+                    id: part.to_string(),
+                    assembly: Some(assembly_id.to_string()),
+                });
+            }
+            changes.push(Change::MainPart {
+                id: assembly_id.to_string(),
+                part: command.main_id.to_string(),
+            });
+        }
+        Some(AssemblyWork::Join { assembly_id }) => {
+            changes.push(Change::PartOf {
+                id: command.secondary_id.to_string(),
+                assembly: Some(assembly_id.to_string()),
+            });
+        }
+        None => {}
+    }
+    Ok(changes)
+}
+
 /// The weld `id` as the operation committed at `sequence` created it: present in that revision
 /// and absent (as any element) from the revision before it. `None` when that revision did not
 /// create such a weld, so the operation id belongs to another request.
@@ -473,7 +569,7 @@ fn edited_by(
 
 /// The world bodies of parts without the grooves of welds: a joint is found, and the thickness to
 /// weld through measured, on the parts as they are before they are welded.
-struct PartBodies {
+pub(crate) struct PartBodies {
     bodies: BTreeMap<ElementId, PartBody>,
 }
 
@@ -486,7 +582,11 @@ impl PartBodies {
     ) -> Result<Self, Refusal> {
         let mut reader = Reader::default();
         let opened = reader.open(request.clone(), control)?;
-        let decoded = crate::plate::decode(&reader, &opened, control)?;
+        Self::of_decoded(&crate::plate::decode(&reader, &opened, control)?, ids)
+    }
+
+    /// The same bodies from a head that is decoded already.
+    pub(crate) fn of_decoded(decoded: &Decoded, ids: &[ElementId]) -> Result<Self, Refusal> {
         let profiles = crate::definition::profile_lookup(&decoded.definitions);
         let mut bodies = BTreeMap::new();
         let mut keep = |id, body: Option<PartBody>| {
@@ -530,7 +630,7 @@ impl PartBodies {
 
     /// Takes the body of an edited part in place of the committed one, rounded as a stored mesh
     /// is, so the same part gives the same line before and after it is committed.
-    fn replace(&mut self, record: &PartRecord) -> Result<(), Refusal> {
+    pub(crate) fn replace(&mut self, record: &PartRecord) -> Result<(), Refusal> {
         let stock = match without_grooves(record.cuts()) {
             Some(cuts) => Some(record.with_cuts(cuts, no_material)?),
             None => None,
@@ -544,7 +644,7 @@ impl PartBodies {
     }
 
     /// The line of a weld between two of the parts.
-    fn line(
+    pub(crate) fn line(
         &self,
         main: ElementId,
         secondary: ElementId,
@@ -960,7 +1060,7 @@ pub(crate) fn attach_weld_scene(decoded: &mut Decoded, views: &[WeldView]) -> Re
 ///
 /// `edited` is the weld an edit replaces. A weld it already lies on does not hold the edit back,
 /// so a model that has such a pair can still be put right.
-fn refuse_overlap(
+pub(crate) fn refuse_overlap(
     welds: &[WeldView],
     parts: [ElementId; 2],
     weld_type: WeldType,
@@ -1101,22 +1201,7 @@ pub fn create_weld(
     let schema = schema_identity()?;
     let (mut author, opened) =
         crate::scope::open_author(store, base_request.clone(), false, schema, &control)?;
-    let mut changes = vec![Change::Create(Element {
-        id: command.new_id.to_string(),
-        name: command.name.clone(),
-        shape: steel_layer::weld(layer_weld(
-            [command.main_id, command.secondary_id],
-            &command.weld,
-            command.geometry.as_ref(),
-            &runs,
-        )),
-        placement: LayerPlacement {
-            translation_mm: [0.0; 3],
-            orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
-        },
-        material: None,
-    })];
-    changes.extend(solid_change(&command.new_id, &command.weld, &runs)?);
+    let mut changes = created_weld(command, &assembly, &runs)?;
     let groove = Regroove {
         id: command.new_id,
         parts: [command.main_id, command.secondary_id],
@@ -1126,40 +1211,6 @@ pub fn create_weld(
     let grooved = regroove(&base_request, &control, context.op_id, &[groove], &[], None)?;
     changes.extend(grooved.changes);
     let footprint = footprint.union(grooved.footprint)?;
-    // The assembly step of the amendment, in the same revision as the weld: one transaction,
-    // one undo unit. Deleting the weld later keeps the assembly; only an explicit detach or
-    // explode removes it.
-    match &assembly {
-        Some(AssemblyWork::Create { assembly_id, name }) => {
-            changes.push(Change::Create(Element {
-                id: assembly_id.to_string(),
-                name: name.clone(),
-                shape: Shape::Assembly,
-                placement: LayerPlacement {
-                    translation_mm: [0.0; 3],
-                    orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
-                },
-                material: None,
-            }));
-            for part in [command.main_id, command.secondary_id] {
-                changes.push(Change::PartOf {
-                    id: part.to_string(),
-                    assembly: Some(assembly_id.to_string()),
-                });
-            }
-            changes.push(Change::MainPart {
-                id: assembly_id.to_string(),
-                part: command.main_id.to_string(),
-            });
-        }
-        Some(AssemblyWork::Join { assembly_id }) => {
-            changes.push(Change::PartOf {
-                id: command.secondary_id.to_string(),
-                assembly: Some(assembly_id.to_string()),
-            });
-        }
-        None => {}
-    }
     let prepared = author.prepare(
         Prepare {
             context: opened.context.clone(),

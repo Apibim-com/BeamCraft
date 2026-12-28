@@ -157,7 +157,7 @@ saved setting.
   the level is not above the base).
 * Default materials: `Steel_Undefined` (density 0) and `Steel` (7850 kg/m3, no grade).
 
-## Starter template (2026-11-22, axisrow/BeamCraft#840)
+## Starter template (2026-11-22, #840)
 
 A new model opened with no axes and no level, so the first column had nothing to land on. An
 environment may now declare `bim:environment:template`, a contained relative path to a layer of

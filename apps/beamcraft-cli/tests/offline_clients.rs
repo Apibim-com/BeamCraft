@@ -95,7 +95,7 @@ impl Fixture {
             .collect(),
         );
         // A workspace forks a published revision, so the store seeds one first. The seed
-        // and both forks ride one `run-script` invocation (`axisrow/BeamCraft#738): the replies are not
+        // and both forks ride one `run-script` invocation (`axisrow/BeamCraft#738`): the replies are not
         // read, only the exits.
         f.script(
             f.s("published"),
@@ -170,7 +170,7 @@ impl Fixture {
 
     /// Runs the lines as one `run-script` invocation over the store `name`, asserting the
     /// summary's outcome and each line's exit; returns each command's reply in order
-    /// (`axisrow/BeamCraft#738: one process for a whole authoring loop instead of one per command).
+    /// (`axisrow/BeamCraft#738`: one process for a whole authoring loop instead of one per command).
     fn script(&self, store: &str, lines: &[crate::support::Scripted]) -> Vec<Json> {
         crate::support::script_lines(&self.0, store, lines)
     }
