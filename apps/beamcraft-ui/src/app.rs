@@ -262,6 +262,9 @@ pub struct App {
     point_selection: point_selection::State,
     /// The elements a multi-selection took; the primary one is `editor.selected`.
     selected_many: Vec<String>,
+    /// The head the shown properties were last read again for, so a reading that stays behind is
+    /// asked for once.
+    stale_head: Option<crate::props::RevisionStamp>,
     pending_selection_clicks: std::collections::VecDeque<crate::edit::Ray>,
     part_properties: Option<part_properties::Read>,
     /// The outline of the area selection, keyed by its ids and the snapshot token.
@@ -438,6 +441,9 @@ struct SelectJob {
     /// answer keeps the edit's outcome in the status line and shows no "Looking up…".
     refresh: bool,
     toggle: bool,
+    /// Properties typed and not applied yet stay in the form: the window reads a moved model again
+    /// by itself.
+    keep_edits: bool,
 }
 
 struct EditJob {
@@ -915,6 +921,28 @@ fn display_round(value: f64) -> String {
 }
 
 /// A property field with the modelling tool's text limit.
+/// The Apply and Reset buttons under the properties of a selection; says which was clicked.
+fn apply_reset(ui: &mut egui::Ui, can_apply: bool, can_reset: bool) -> (bool, bool) {
+    let mut clicked = [false; 2];
+    ui.columns(2, |columns| {
+        for ((column, clicked), (kind, label, enabled)) in
+            columns.iter_mut().zip(&mut clicked).zip([
+                (crate::theme::Kind::Primary, "Apply", can_apply),
+                (crate::theme::Kind::Secondary, "Reset", can_reset),
+            ])
+        {
+            *clicked = column
+                .with_layout(
+                    egui::Layout::top_down_justified(egui::Align::Center),
+                    |ui| crate::theme::button(ui, kind, label, enabled).clicked(),
+                )
+                .inner;
+        }
+    });
+    let [apply, reset] = clicked;
+    (apply, reset)
+}
+
 fn field(ui: &mut egui::Ui, label: &str, text: &mut String) {
     crate::kit::prop_text_edit(
         ui,
@@ -1464,6 +1492,7 @@ impl App {
             area_start: None,
             point_selection: point_selection::State::default(),
             selected_many: Vec::new(),
+            stale_head: None,
             pending_selection_clicks: Default::default(),
             part_properties: None,
             many_edges: Default::default(),
@@ -1980,6 +2009,7 @@ impl App {
             cancel: cancel.clone(),
             refresh: false,
             toggle: false,
+            keep_edits: false,
         });
         cancel
     }
@@ -2136,6 +2166,7 @@ impl App {
             rx,
             refresh,
             toggle,
+            keep_edits,
             ..
         }) = &self.select_job
         else {
@@ -2147,6 +2178,7 @@ impl App {
         // recheck). A user's own pick still clears it.
         let keep_note = *refresh;
         let toggle = *toggle;
+        let keep_edits = *keep_edits;
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
@@ -2259,9 +2291,15 @@ impl App {
                 if self.props.selected() != Some(id.as_str()) {
                     self.props_note = None;
                 }
-                self.props.load(&id, details);
+                if keep_edits {
+                    self.props.load_keeping_edits(&id, details);
+                } else {
+                    self.props.load(&id, details);
+                }
                 self.refresh_contour_corner();
+                // Only a pick takes the whole assembly: a part chosen from a list stays alone.
                 if !toggle
+                    && !keep_note
                     && self.selection.assembly_select_mode()
                     && let Some(row) =
                         assembly_panel::top_assembly_of(&self.assembly.list, &id).cloned()
@@ -3077,6 +3115,26 @@ impl App {
         }
     }
 
+    /// Reads the shown properties again when the model moved under them, once for each head: the
+    /// user is told only when that reading does not bring them up to date. What was typed and not
+    /// applied stays in the form.
+    fn refresh_stale_properties(&mut self) {
+        if self.select_job.is_some() || self.reload_job.is_some() || self.other_command_running() {
+            return;
+        }
+        let Some(State::Stale { head, .. }) = self.props.state() else {
+            return;
+        };
+        if self.stale_head.as_ref() == Some(&head) {
+            return;
+        }
+        self.stale_head = Some(head);
+        self.refresh_selection();
+        if let Some(job) = &mut self.select_job {
+            job.keep_edits = true;
+        }
+    }
+
     /// The display kind and name of a selected element the properties editor has no details
     /// for, when the loaded snapshot knows it as such a kind: a weld or a bolt group is a
     /// connection element, named from its listing when that is loaded. `None` for anything else, whose
@@ -3253,6 +3311,7 @@ impl App {
             self.selected_many = members;
         }
         self.assembly.selected_assembly = Some(row.id.clone());
+        self.assembly.shown = Some(row.id.clone());
     }
 
     /// Selects an assembly from the list or properties panel and highlights all its parts in 3D.
@@ -3284,6 +3343,10 @@ impl App {
         }
         if self.has_selected_corner_properties() {
             self.draw_selected_corner_properties(ui);
+            return;
+        }
+        if let Some(row) = self.shown_assembly().cloned() {
+            self.assembly_properties(ui, &row);
             return;
         }
         let ids = self.selection_ids();
@@ -3354,6 +3417,9 @@ impl App {
             Some(State::Current) => {
                 ui.label("Could not check for model changes. Reload before applying edits.");
             }
+            // The new reading is on its way (`refresh_stale_properties`).
+            Some(State::Stale { head, .. })
+                if self.select_job.is_some() || self.stale_head.as_ref() != Some(head) => {}
             Some(other) => {
                 ui.colored_label(
                     RED,
@@ -3371,7 +3437,10 @@ impl App {
         }
         let editable = self.props.head_known() && matches!(state, Some(State::Current));
         let busy = self.props.busy() || self.other_command_running();
+        let reading = matches!(&state, Some(State::Stale { head, .. })
+            if self.select_job.is_some() || self.stale_head.as_ref() != Some(head));
         if !editable
+            && !reading
             && state.is_some()
             && crate::theme::button(
                 ui,
@@ -3593,6 +3662,7 @@ impl App {
     }
 
     fn reset_part_properties(&mut self) {
+        self.assembly.shown = None;
         self.point_selection = point_selection::State::default();
         self.part_properties = None;
         self.finish_bulk_bolt_edit();
@@ -3609,6 +3679,12 @@ impl App {
     }
 
     fn property_actions(&mut self, ui: &mut egui::Ui) {
+        if !self.has_selected_corner_properties()
+            && let Some(row) = self.shown_assembly().cloned()
+        {
+            self.assembly_property_actions(ui, &row);
+            return;
+        }
         let ids = self.selection_ids();
         let bulk = ids.len() > 1;
         let group_corners = self.has_selected_corner_properties();
@@ -3636,24 +3712,8 @@ impl App {
         let busy = self.props.busy()
             || self.other_command_running()
             || (bulk && self.select_job.is_some());
-        let mut apply = false;
-        let mut reset = false;
-        ui.columns(2, |columns| {
-            for (column, (kind, label, pressed, enabled)) in columns.iter_mut().zip([
-                (crate::theme::Kind::Primary, "Apply", &mut apply, can_apply),
-                (crate::theme::Kind::Secondary, "Reset", &mut reset, true),
-            ]) {
-                *pressed = column
-                    .with_layout(
-                        egui::Layout::top_down_justified(egui::Align::Center),
-                        |ui| {
-                            crate::theme::button(ui, kind, label, editable && !busy && enabled)
-                                .clicked()
-                        },
-                    )
-                    .inner;
-            }
-        });
+        let ready = editable && !busy;
+        let (apply, reset) = apply_reset(ui, ready && can_apply, ready);
         if group_corners {
             if apply {
                 self.apply_selected_corner_properties();
@@ -5012,6 +5072,7 @@ impl eframe::App for App {
             self.start_select_with_modifier(ray, true);
         }
         self.poll_reload();
+        self.refresh_stale_properties();
         self.poll_part_properties();
         self.poll_colour();
         if !picking {

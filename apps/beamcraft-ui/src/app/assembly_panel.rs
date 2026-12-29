@@ -11,6 +11,7 @@ use beamcraft_commands::assembly::{AssemblyView, Edit};
 use beamcraft_commands::worker::EditAssembly;
 use beamcraft_host::control::Cancellation;
 use beamcraft_model::id::ElementId;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// One assembly displayed by the bench.
@@ -40,6 +41,13 @@ impl From<AssemblyView> for AssemblyRow {
     }
 }
 
+/// The name field of the assembly properties, against the name in the model.
+struct NameEdit {
+    id: String,
+    stored: String,
+    text: String,
+}
+
 /// State of the Assemblies bench between frames.
 pub(crate) struct Panel {
     /// Name for a newly created assembly.
@@ -52,6 +60,11 @@ pub(crate) struct Panel {
     pub(crate) selected_assembly: Option<String>,
     /// Assemblies loaded from the store head.
     pub(crate) list: Vec<AssemblyRow>,
+    /// The assembly selected as a whole: its own properties are shown while its parts, and
+    /// nothing else, are the selection.
+    pub(crate) shown: Option<String>,
+    /// The name being edited in the properties of the shown assembly.
+    name_edit: Option<NameEdit>,
     pub(super) list_job: Option<Receiver<Result<Vec<AssemblyRow>, ToolError>>>,
     pub(super) commit_job: Option<Receiver<Result<String, ToolError>>>,
     /// Last outcome or refusal message.
@@ -66,6 +79,8 @@ impl Panel {
             parts: Vec::new(),
             selected_assembly: None,
             list: Vec::new(),
+            shown: None,
+            name_edit: None,
             list_job: None,
             commit_job: None,
             note: None,
@@ -357,6 +372,7 @@ impl App {
                         self.assembly.selected_assembly = list.first().map(|a| a.id.clone());
                     }
                     self.assembly.list = list;
+                    self.follow_shown_assembly();
                 }
                 Ok(Err(err)) => {
                     self.assembly.list_job = None;
@@ -380,18 +396,15 @@ impl App {
             )),
         };
         self.assembly.commit_job = None;
-        match result {
-            Ok(msg) => {
-                self.assembly.note = Some(Ok(msg));
-                self.assembly_load();
-                self.reload();
-            }
-            Err(error) => {
-                // A later edit in a sequence can be refused after earlier edits commit.
-                self.assembly_load();
-                self.reload();
-                self.assembly.note = Some(Err(error.to_string()));
-            }
+        // A later edit in a sequence can be refused after earlier edits commit, so a refusal reads
+        // the model again too.
+        self.assembly_load();
+        self.reload();
+        let note = Some(result.map_err(|error| error.to_string()));
+        if self.bench == super::workbench::Bench::Select {
+            self.props_note = note;
+        } else {
+            self.assembly.note = note;
         }
     }
 
@@ -540,7 +553,7 @@ impl App {
     /// Renders the Assemblies inspector panel.
     pub(crate) fn assembly_panel(&mut self, ui: &mut egui::Ui) {
         use crate::kit;
-        use crate::theme::{self, Icon, Kind, Palette};
+        use crate::theme::{self, Icon, Palette};
         let palette = Palette::current(ui);
         ui.set_max_width(ui.available_width());
         kit::type_header(ui, Icon::Assembly, "Assemblies", |ui| {
@@ -572,31 +585,25 @@ impl App {
             let count_text = (!self.assembly.parts.is_empty())
                 .then(|| format!("{} part(s)", self.assembly.parts.len()));
             kit::prop_info(ui, "Other parts", count_text.as_deref(), "—");
-            kit::prop_row(ui, "", |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !busy && !selection.is_empty(),
-                            egui::Button::new("Use selection").small(),
-                        )
-                        .on_hover_text("Pick the selected parts; the first one is the main part.")
-                        .clicked()
-                    {
-                        self.assembly.pick_selection(&selection);
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy
-                                && (self.assembly.main_part.is_some()
-                                    || !self.assembly.parts.is_empty()),
-                            egui::Button::new("Clear picks").small(),
-                        )
-                        .clicked()
-                    {
-                        self.assembly.clear_picks();
-                    }
-                });
-            });
+            match kit::button_row(
+                ui,
+                [
+                    (
+                        "Use selection",
+                        "Pick the selected parts; the first one is the main part.",
+                        !busy && !selection.is_empty(),
+                    ),
+                    (
+                        "Clear picks",
+                        "Forget the picked parts.",
+                        !busy && self.assembly.main_part.is_some(),
+                    ),
+                ],
+            ) {
+                Some(0) => self.assembly.pick_selection(&selection),
+                Some(_) => self.assembly.clear_picks(),
+                None => {}
+            }
         });
 
         kit::section(ui, "asm", "Numbering series", true, |ui| {
@@ -604,7 +611,7 @@ impl App {
             super::field(ui, "Start number", &mut self.numbering.assembly_start);
         });
 
-        kit::section(ui, "asm", "Assemblies in model", true, |ui| {
+        kit::section(ui, "asm", "Edit assembly", true, |ui| {
             if self.assembly.list.is_empty() {
                 kit::prop_row(ui, "Status", |ui| {
                     ui.label(
@@ -654,80 +661,88 @@ impl App {
 
             let picked = self.assembly.picked();
             let main_pick = self.assembly.main_part.clone();
-            kit::prop_row(ui, "Picked", |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !busy && !picked.is_empty(),
-                            egui::Button::new("Add").small(),
-                        )
-                        .on_hover_text("Attach the picked parts to this assembly.")
-                        .clicked()
-                    {
-                        let plan = plan_add(&active, &picked).map(|edits| {
-                            let summary =
-                                format!("{} part(s) added to \"{}\".", edits.len(), active.name);
-                            (edits, summary)
-                        });
-                        self.run_assembly_plan(plan);
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy && !picked.is_empty(),
-                            egui::Button::new("Remove").small(),
-                        )
-                        .on_hover_text("Detach the picked parts from this assembly.")
-                        .clicked()
-                    {
-                        let list = self.assembly.list.clone();
-                        self.run_assembly_plan(plan_remove(&list, &active, &picked));
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy && main_pick.is_some(),
-                            egui::Button::new("Add as sub").small(),
-                        )
-                        .on_hover_text(
-                            "Nest the assembly of the first picked part in this assembly.",
-                        )
-                        .clicked()
-                        && let Some(part) = main_pick.as_deref()
-                    {
-                        let list = self.assembly.list.clone();
-                        self.run_assembly_plan(plan_add_sub(&list, &active, part));
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy && main_pick.is_some(),
-                            egui::Button::new("Set main").small(),
-                        )
-                        .on_hover_text("Make the first picked part the main part.")
-                        .clicked()
-                        && let Some(part) = main_pick.as_deref()
-                    {
-                        let plan = plan_set_main(&active, part).map(|edits| {
-                            (edits, format!("Main part of \"{}\" changed.", active.name))
-                        });
-                        self.run_assembly_plan(plan);
-                    }
-                });
-            });
-
-            kit::prop_row(ui, "Dissolve", |ui| {
-                if theme::button(ui, Kind::Secondary, "Explode assembly", !busy).clicked() {
-                    let plan = assembly_id(&active.id).map(|id| {
+            let some = !busy && !picked.is_empty();
+            let plan = match kit::button_row(
+                ui,
+                [
+                    (
+                        "Add picked",
+                        "Attach the picked parts to this assembly.",
+                        some,
+                    ),
+                    (
+                        "Remove picked",
+                        "Detach the picked parts from this assembly.",
+                        some,
+                    ),
+                ],
+            ) {
+                Some(0) => Some(plan_add(&active, &picked).map(|edits| {
+                    let summary = format!("{} part(s) added to \"{}\".", edits.len(), active.name);
+                    (edits, summary)
+                })),
+                Some(_) => Some(plan_remove(&self.assembly.list, &active, &picked)),
+                None => None,
+            };
+            let nested = match (
+                kit::button_row(
+                    ui,
+                    [
                         (
-                            vec![Edit::Explode { id }],
-                            format!("Assembly \"{}\" exploded.", active.name),
-                        )
-                    });
-                    self.run_assembly_plan(plan);
+                            "Add as sub-assembly",
+                            "Nest the assembly of the first picked part in this assembly.",
+                            some,
+                        ),
+                        (
+                            "Set as main part",
+                            "Make the first picked part the main part.",
+                            some,
+                        ),
+                    ],
+                ),
+                main_pick.as_deref(),
+            ) {
+                (Some(0), Some(part)) => Some(plan_add_sub(&self.assembly.list, &active, part)),
+                (Some(_), Some(part)) => Some(
+                    plan_set_main(&active, part)
+                        .map(|edits| (edits, format!("Main part of \"{}\" changed.", active.name))),
+                ),
+                _ => None,
+            };
+            let whole = match kit::button_row(
+                ui,
+                [
+                    (
+                        "Select all parts",
+                        "Select the whole assembly in the view.",
+                        !active.parts.is_empty(),
+                    ),
+                    (
+                        "Explode assembly",
+                        "Dissolve the assembly; its parts stay in the model.",
+                        !busy,
+                    ),
+                ],
+            ) {
+                Some(0) => {
+                    self.select_assembly_row(&active);
+                    None
                 }
-            });
+                Some(_) => Some(assembly_id(&active.id).map(|id| {
+                    (
+                        vec![Edit::Explode { id }],
+                        format!("Assembly \"{}\" exploded.", active.name),
+                    )
+                })),
+                None => None,
+            };
+            if let Some(plan) = plan.or(nested).or(whole) {
+                self.run_assembly_plan(plan);
+            }
         });
     }
 
-    /// The members of one assembly, main part first: each row selects its part.
+    /// The members of one assembly, main part first: each row selects its part or sub-assembly.
     fn assembly_members(&mut self, ui: &mut egui::Ui, active: &AssemblyRow) {
         use crate::kit;
         /// Rows listed before the rest are summed up, so a large assembly keeps the panel short.
@@ -736,13 +751,15 @@ impl App {
         let mut chosen = None;
         for (index, part) in members.iter().take(SHOWN).enumerate() {
             let role = if active.main.as_ref() == Some(*part) {
-                "Main"
+                "Main part"
             } else if index == 0 || (index == 1 && active.main.is_some()) {
-                "Others"
+                "Other parts"
             } else {
                 ""
             };
-            if kit::prop_button(ui, role, &self.part_label(part)) {
+            let nested = self.assembly.list.iter().find(|a| &a.id == *part);
+            let label = nested.map_or_else(|| self.part_label(part), |a| a.name.clone());
+            if kit::prop_button(ui, role, &label) {
                 chosen = Some((*part).clone());
             }
         }
@@ -751,161 +768,163 @@ impl App {
             kit::prop_info(ui, "", Some(&more), "");
         }
         if active.main.is_none() {
-            kit::prop_info(ui, "Main", None, "Not set");
+            kit::prop_info(ui, "Main part", None, "Not set");
         }
-        kit::prop_row(ui, "", |ui| {
-            if ui
-                .add_enabled(
-                    !active.parts.is_empty(),
-                    egui::Button::new("Select all").small(),
-                )
-                .on_hover_text("Select every part of the assembly in the view.")
-                .clicked()
+        let Some(member) = chosen else {
+            return;
+        };
+        if let Some(nested) = self.assembly.list.iter().find(|a| a.id == member).cloned() {
+            self.select_assembly_row(&nested);
+        } else {
+            self.drop_grid_edit();
+            self.clear_multi_selection();
+            self.editor.select_id(member);
+            self.refresh_selection();
+        }
+    }
+
+    /// The assembly whose own properties the panel shows: the one selected as a whole, while the
+    /// selection still is its parts.
+    pub(crate) fn shown_assembly(&self) -> Option<&AssemblyRow> {
+        let id = self.assembly.shown.as_ref()?;
+        let row = self.assembly.list.iter().find(|a| &a.id == id)?;
+        let parts: BTreeSet<_> = leaf_parts(&self.assembly.list, row).into_iter().collect();
+        let selected: BTreeSet<_> = self.selection_ids().into_iter().collect();
+        (parts == selected).then_some(row)
+    }
+
+    /// Keeps the selection on the parts of the shown assembly after its membership changed.
+    fn follow_shown_assembly(&mut self) {
+        let Some(id) = self.assembly.shown.clone() else {
+            return;
+        };
+        let row = self.assembly.list.iter().find(|a| a.id == id).cloned();
+        let primary = self.editor.selected().map(|s| s.id.clone());
+        match (row, primary) {
+            (Some(row), Some(primary))
+                if leaf_parts(&self.assembly.list, &row).contains(&primary) =>
             {
-                self.select_assembly_row(active);
+                self.apply_assembly_highlight(&row);
+            }
+            // The assembly is gone, or the selected part left it: the part stays selected alone.
+            _ => self.clear_multi_selection(),
+        }
+    }
+
+    /// The properties of an assembly selected as a whole: its own name, series, members and
+    /// quantities, not those its parts have in common.
+    pub(crate) fn assembly_properties(&mut self, ui: &mut egui::Ui, row: &AssemblyRow) {
+        use crate::kit;
+        kit::type_box(ui, crate::theme::Icon::Assembly, "Assembly");
+        let busy = self.assembly.busy() || self.other_command_running();
+        let edit = match self.assembly.name_edit.take() {
+            Some(edit) if edit.id == row.id && edit.stored == row.name => edit,
+            // A name typed and not applied yet stays when the model changes under it.
+            Some(edit) if edit.id == row.id && edit.text != edit.stored => NameEdit {
+                stored: row.name.clone(),
+                ..edit
+            },
+            _ => NameEdit {
+                id: row.id.clone(),
+                stored: row.name.clone(),
+                text: row.name.clone(),
+            },
+        };
+        let edit = self.assembly.name_edit.insert(edit);
+        ui.add_enabled_ui(!busy, |ui| {
+            kit::section(ui, "assembly", "Identity", true, |ui| {
+                kit::mark_next_changed(ui, edit.text != edit.stored);
+                super::field(ui, "Name", &mut edit.text);
+            });
+            kit::section(ui, "assembly", "Numbering series", true, |ui| {
+                super::field(ui, "Assembly prefix", &mut self.numbering.assembly_prefix);
+                super::field(ui, "Start number", &mut self.numbering.assembly_start);
+            });
+        });
+        let parent = row
+            .parent
+            .as_ref()
+            .and_then(|id| self.assembly.list.iter().find(|a| &a.id == id))
+            .cloned();
+        kit::section(ui, "assembly", "Parts", true, |ui| {
+            self.assembly_members(ui, row);
+            if let Some(parent) = &parent
+                && kit::prop_button(ui, "Part of", &parent.name)
+            {
+                self.select_assembly_row(parent);
+            }
+            if kit::prop_button(ui, "Edit", "Open Assemblies") {
+                self.assembly.selected_assembly = Some(row.id.clone());
+                self.set_bench(super::workbench::Bench::Assembly);
             }
         });
-        if let Some(part) = chosen {
-            self.drop_grid_edit();
-            self.editor.select_id(part);
-            self.refresh_selection();
+        let count = leaf_parts(&self.assembly.list, row).len();
+        let mass = self.point_selection_details().and_then(total_mass);
+        kit::section(ui, "assembly", "Quantities", true, |ui| {
+            kit::prop_value(ui, "Number of parts", &count.to_string(), None);
+            match mass {
+                Some(mass) => kit::prop_value(ui, "Mass", &super::display_round(mass), Some("kg")),
+                None => kit::prop_value(ui, "Mass", "Not available", None),
+            }
+        });
+    }
+
+    /// Apply and Reset of the assembly properties.
+    pub(crate) fn assembly_property_actions(&mut self, ui: &mut egui::Ui, row: &AssemblyRow) {
+        let busy = self.assembly.busy() || self.other_command_running();
+        let changed = self
+            .assembly
+            .name_edit
+            .as_ref()
+            .filter(|edit| edit.id == row.id && edit.text != edit.stored)
+            .map(|edit| edit.text.trim().to_owned());
+        let enabled = changed.is_some() && !busy;
+        let (apply, reset) = super::apply_reset(ui, enabled, enabled);
+        if apply && let Some(name) = changed {
+            let plan = if name.is_empty() {
+                Err("Name: enter a label for the assembly.".to_owned())
+            } else {
+                assembly_id(&row.id).map(|id| {
+                    let summary = format!("Assembly renamed to \"{name}\".");
+                    (vec![Edit::Rename { id, name }], summary)
+                })
+            };
+            match plan {
+                Ok((edits, summary)) => self.run_assembly_batch(edits, summary),
+                Err(error) => self.props_note = Some(Err(error)),
+            }
+        }
+        if reset {
+            self.assembly.name_edit = None;
         }
     }
 }
 
-/// What one row of the assemblies browser does when clicked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BrowserPick {
-    /// Select every part of this assembly.
-    Assembly(String),
-    /// Select this part.
-    Part(String),
-}
-
-/// The assemblies the browser shows at its top level: those that are no member of another
-/// listed assembly, in list order.
-pub(crate) fn top_assemblies(list: &[AssemblyRow]) -> Vec<&AssemblyRow> {
-    list.iter()
-        .filter(|row| {
-            row.parent
-                .as_ref()
-                .is_none_or(|parent| !list.iter().any(|a| &a.id == parent))
+/// The mass of all `parts` in kilograms, or `None` while one of them has no current mass.
+fn total_mass(parts: &[crate::props::Details]) -> Option<f64> {
+    parts
+        .iter()
+        .map(|part| {
+            part.quantities
+                .mass_kg
+                .filter(|_| part.quantities.mass_status.as_deref() == Some("current"))
         })
-        .collect()
+        .sum()
 }
 
-/// The members of `row` in browser order: the main part first, then the others.
+/// The members of `row` in panel order: the main part first, then the others.
 pub(crate) fn members_in_order(row: &AssemblyRow) -> Vec<&String> {
     let mut members: Vec<&String> = row.main.iter().collect();
     members.extend(row.parts.iter().filter(|p| row.main.as_ref() != Some(*p)));
     members
 }
 
-impl App {
-    /// The Assemblies tab of the project browser: every assembly with its parts, main part first,
-    /// nested assemblies inside their parent. A click selects the assembly or the part.
-    pub(crate) fn assembly_browser(&mut self, ui: &mut egui::Ui) {
-        let palette = crate::theme::Palette::current(ui);
-        if self.assembly.list.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "No assemblies yet. Make one with Assemblies in the Steel tab.",
-                )
-                .size(11.0)
-                .color(palette.muted),
-            );
-            return;
-        }
-        let list = self.assembly.list.clone();
-        let mut pick = None;
-        egui::ScrollArea::vertical()
-            .id_salt("assembly-browser")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for row in top_assemblies(&list) {
-                    self.assembly_browser_node(ui, &list, row, 0, &mut pick);
-                }
-            });
-        match pick {
-            Some(BrowserPick::Assembly(id)) => {
-                if let Some(row) = list.iter().find(|a| a.id == id) {
-                    self.select_assembly_row(row);
-                }
-            }
-            Some(BrowserPick::Part(id)) => {
-                self.drop_grid_edit();
-                self.editor.select_id(id);
-                self.refresh_selection();
-            }
-            None => {}
-        }
-    }
-
-    fn assembly_browser_node(
-        &self,
-        ui: &mut egui::Ui,
-        list: &[AssemblyRow],
-        row: &AssemblyRow,
-        depth: usize,
-        pick: &mut Option<BrowserPick>,
-    ) {
-        /// Nesting shown before deeper assemblies are listed flat; the engine bounds the chain.
-        const MAX_DEPTH: usize = 16;
-        /// Parts listed under one assembly before the rest are summed up.
-        const SHOWN: usize = 200;
-        let palette = crate::theme::Palette::current(ui);
-        let selected = self.assembly.selected_assembly.as_deref() == Some(row.id.as_str());
-        let title = format!("{} ({} parts)", row.name, row.parts.len());
-        let header = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            ui.make_persistent_id(("assembly-browser", &row.id)),
-            false,
-        );
-        header
-            .show_header(ui, |ui| {
-                crate::theme::icon(ui, crate::theme::Icon::Assembly, 14.0, palette.muted);
-                if ui.selectable_label(selected, title).clicked() {
-                    *pick = Some(BrowserPick::Assembly(row.id.clone()));
-                }
-            })
-            .body(|ui| {
-                let members = members_in_order(row);
-                for member in members.iter().take(SHOWN) {
-                    if let Some(nested) = list.iter().find(|a| &a.id == *member)
-                        && depth < MAX_DEPTH
-                    {
-                        self.assembly_browser_node(ui, list, nested, depth + 1, pick);
-                        continue;
-                    }
-                    let mut text = self.part_label(member);
-                    if row.main.as_ref() == Some(*member) {
-                        text.push_str("  · main");
-                    }
-                    let current = self.editor.selected().map(|s| s.id.as_str()) == Some(member);
-                    if ui.selectable_label(current, text).clicked() {
-                        *pick = Some(BrowserPick::Part((*member).clone()));
-                    }
-                }
-                if members.len() > SHOWN {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "and {} more",
-                            members.len().saturating_sub(SHOWN)
-                        ))
-                        .size(11.0)
-                        .color(palette.muted),
-                    );
-                }
-            });
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{
-        AssemblyRow, Panel, leaf_parts, member_holding, members_in_order, plan_add, plan_add_sub,
-        plan_create, plan_remove, plan_set_main, top_assemblies,
+        App, AssemblyRow, Panel, leaf_parts, member_holding, members_in_order, plan_add,
+        plan_add_sub, plan_create, plan_remove, plan_set_main,
     };
     use beamcraft_commands::assembly::Edit;
     use beamcraft_model::id::ElementId;
@@ -1044,22 +1063,8 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_lists_nested_assemblies_inside_their_parent_and_the_main_part_first() {
-        let outer = row(Some(B), &[A, B, ASSEMBLY]);
-        let mut outer = outer;
-        outer.id = C.into();
-        let mut inner = row(None, &[]);
-        inner.parent = Some(C.into());
-        let mut orphan = row(None, &[]);
-        orphan.id = "019a7bf0-0000-7000-8000-0000000000a2".into();
-        orphan.parent = Some("019a7bf0-0000-7000-8000-0000000000ff".into());
-        let list = [inner, outer.clone(), orphan.clone()];
-        let top: Vec<&str> = top_assemblies(&list)
-            .iter()
-            .map(|a| a.id.as_str())
-            .collect();
-        assert_eq!(top, [C, orphan.id.as_str()]);
-        assert_eq!(members_in_order(&outer), [B, A, ASSEMBLY]);
+    fn members_are_listed_with_the_main_part_first() {
+        assert_eq!(members_in_order(&row(Some(B), &[A, B, C])), [B, A, C]);
         assert_eq!(members_in_order(&row(None, &[A, B])), [A, B]);
     }
 
@@ -1103,5 +1108,173 @@ mod tests {
             plan_add_sub(&list, &target, "019a7bf0-0000-7000-8000-0000000000ff").is_err(),
             "a loose part has no assembly to nest"
         );
+    }
+
+    /// A workshop weld makes an assembly; selected as a whole it shows its own properties, and a
+    /// model that moves meanwhile is read again without a warning.
+    #[test]
+    fn a_selected_assembly_shows_its_own_properties_and_follows_the_model() {
+        use crate::props::State;
+        use std::time::{Duration, Instant};
+        let mut app = crate::app::tests::headless().expect("a graphics adapter is required");
+        let store = app.source.config_dir.as_ref().unwrap().join("assembly");
+        std::fs::create_dir(&store).unwrap();
+        app.source.store = store.clone();
+        let cli = crate::app::tests::workspace_cli();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new(&cli)
+                .args(args)
+                .arg("--store")
+                .arg(&store)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success(), "{text}");
+            crate::tools::decode(&output.stdout).unwrap()
+        };
+        let plate = |name: &str| {
+            let created = run(&[
+                "create-plate",
+                "--name",
+                name,
+                "--width",
+                "300",
+                "--length",
+                "250",
+                "--thickness",
+                "10",
+            ]);
+            crate::tools::text(created.get("plate").unwrap(), "element_id").unwrap()
+        };
+        let (main, second) = (plate("Gusset"), plate("Flange"));
+        const WELD: &str = "019a7bf0-0000-7000-8000-0000000000c1";
+        run(&[
+            "create-weld",
+            "--name",
+            "W",
+            "--new-id",
+            WELD,
+            "--main",
+            &main,
+            "--secondary",
+            &second,
+            "--size",
+            "6",
+            "--location",
+            "workshop",
+            "--side",
+            "both",
+        ]);
+        fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "timed out: {what}");
+                app.poll_assembly();
+                app.poll_select();
+                app.poll_reload();
+                app.refresh_stale_properties();
+                app.poll_part_properties();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let labels = |app: &mut App| {
+            let output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.props_panel(ui);
+                    app.property_actions(ui);
+                },
+            );
+            let texts: Vec<String> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            texts
+        };
+        app.set_bench(super::super::workbench::Bench::Select);
+        app.reload();
+        wait(&mut app, "the assembly list", |app| {
+            !app.assembly.list.is_empty() && app.loaded.is_some()
+        });
+        let row = app.assembly.list.first().unwrap().clone();
+        assert_eq!(row.main.as_deref(), Some(main.as_str()));
+        app.select_assembly_row(&row);
+        wait(&mut app, "the part readings", |app| {
+            app.point_selection_details().is_some()
+        });
+        let shown = labels(&mut app);
+        for expected in [
+            "Assembly",
+            "Gusset",
+            "Main part",
+            "Other parts",
+            "Number of parts",
+            "2",
+            "Apply",
+        ] {
+            assert!(shown.iter().any(|t| t == expected), "{expected}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t.contains("selected") || t == "Mixed"));
+
+        // A rename through the worker keeps the assembly selected under its new name.
+        let id = id(&row.id);
+        app.run_assembly_batch(
+            vec![Edit::Rename {
+                id,
+                name: "Portal".into(),
+            }],
+            "Assembly renamed.".into(),
+        );
+        wait(&mut app, "the new name", |app| {
+            app.assembly
+                .list
+                .first()
+                .is_some_and(|a| a.name == "Portal")
+        });
+        assert!(labels(&mut app).iter().any(|t| t == "Portal"));
+        assert!(matches!(app.props_note, Some(Ok(_))));
+
+        // A member chosen in the list is selected alone, with its own properties.
+        app.clear_multi_selection();
+        app.editor.select_id(main.clone());
+        app.refresh_selection();
+        wait(&mut app, "the main part", |app| {
+            app.select_job.is_none() && app.reload_job.is_none()
+        });
+        wait(&mut app, "a current reading", |app| {
+            matches!(app.props.state(), Some(State::Current)) && app.props.head_known()
+        });
+        assert!(app.shown_assembly().is_none());
+
+        // Another process deletes the weld: the parts are loose, what was typed stays, and no
+        // warning is shown.
+        app.props.form.class = "7".into();
+        run(&["delete-element", "--id", WELD]);
+        app.reload();
+        wait(&mut app, "the loose parts", |app| {
+            app.assembly.list.is_empty() && app.reload_job.is_none()
+        });
+        let warned = |texts: &[String]| {
+            texts
+                .iter()
+                .any(|t| t.contains("The model changed") || t == "Reload properties")
+        };
+        assert!(!warned(&labels(&mut app)));
+        wait(&mut app, "the new reading", |app| {
+            app.select_job.is_none() && matches!(app.props.state(), Some(State::Current))
+        });
+        assert!(!warned(&labels(&mut app)));
+        assert_eq!(app.props.form.class, "7");
     }
 }

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 use super::{Failure, Reply, Request, exchange, request_limit, unknown_outcome};
-use crate::assembly::{Removal, assemblies, plan_removal};
+use crate::assembly::{Edit, Removal, assemblies, plan_removal};
 use crate::project::creation::fresh_id;
 use beamcraft_engine::limits::MAX_ELEMENTS;
 use beamcraft_host::{
@@ -14,6 +14,7 @@ use beamcraft_model::id::{ElementId, OpId, ProjectId, RevisionId, WorkspaceId};
 use beamcraft_model::limits::MAX_FOOTPRINT_ENTRIES;
 use serde::{Deserialize, Serialize};
 use session::{Refusal, pipeline::host_uuid};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use steel::model::command::CopyElement;
 
@@ -315,7 +316,9 @@ pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8
     steel::layer::install();
     let store = crate::view::open_store(&input.store)?;
     let (bolts, groups) = crate::bolt::bolt_listing(&store)?;
-    let connections: Vec<_> = crate::weld::welds(&store)?
+    let selected: BTreeSet<_> = input.ids.iter().copied().collect();
+    // A weld or bolt group goes with any part it joins: it cannot outlive one.
+    let connections: BTreeSet<_> = crate::weld::welds(&store)?
         .into_iter()
         .map(|weld| (weld.id, vec![weld.main, weld.secondary]))
         .chain(
@@ -324,31 +327,55 @@ pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8
                 .map(|bolt| (bolt.id, vec![bolt.main, bolt.secondary])),
         )
         .chain(groups.into_iter().map(|group| (group.id, group.parts)))
+        .filter(|(id, parts)| {
+            selected.contains(id) || parts.iter().any(|part| selected.contains(part))
+        })
+        .map(|(id, _)| id)
         .collect();
-    let plan = plan_removal(&assemblies(&store)?, &connections, &input.ids);
+    let dissolved: BTreeSet<_> = assemblies(&store)?
+        .into_iter()
+        .map(|assembly| assembly.id)
+        .filter(|id| selected.contains(id))
+        .collect();
     let actor = input.actor.as_deref();
     let mut last = None;
     // Every step is drafted and published once: a refused step leaves the model as it was, and
     // one undo brings the whole selection back. Only a selection too large for the footprint of
     // one revision takes several.
-    let mut published = None;
     let mut batch = crate::batch::BatchSession::new(&store);
     batch.open()?;
-    let mut steps = plan.into_iter().peekable();
-    while let Some(step) = steps.next() {
+    let mut run = |step: Removal| -> Result<(), Refusal> {
+        let drafted = session::draft::with(|draft| draft.union.entry_count()).unwrap_or(0);
+        if drafted > MAX_FOOTPRINT_ENTRIES / 2 {
+            publish_batch(&mut batch, actor)?;
+            batch.open()?;
+        }
         last = Some(match step {
             Removal::Assembly(edit) => super::assembly::commit(&store, &edit, actor)?.id,
             Removal::Element(id) => commit_delete(&store, id, actor)?.id,
         });
-        let drafted = session::draft::with(|draft| draft.union.entry_count()).unwrap_or(0);
-        if steps.peek().is_some() && drafted > MAX_FOOTPRINT_ENTRIES / 2 {
-            publish_batch(&mut batch, actor)?;
-            batch.open()?;
-        }
-        if steps.peek().is_none() {
-            published = Some(publish_batch(&mut batch, actor)?);
-        }
+        Ok(())
+    };
+    for id in &dissolved {
+        run(Removal::Assembly(Edit::Explode { id: *id }))?;
     }
+    for id in &connections {
+        run(Removal::Element(*id))?;
+    }
+    // A deleted weld takes parts out of their assembly, so the rest is planned from what is left.
+    let rest: Vec<_> = input
+        .ids
+        .iter()
+        .filter(|id| !dissolved.contains(*id) && !connections.contains(*id))
+        .copied()
+        .collect();
+    for step in plan_removal(&assemblies(&store)?, &rest) {
+        run(step)?;
+    }
+    let published = match last {
+        Some(_) => Some(publish_batch(&mut batch, actor)?),
+        None => None,
+    };
     let (Some(id), Some(revision)) = (last, published) else {
         return Err(Refusal::invalid("nothing is selected"));
     };

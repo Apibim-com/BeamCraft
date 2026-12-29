@@ -54,6 +54,7 @@ fn run(args: &[OsString]) -> Run<Json> {
         "attach-to-assembly" => &["--store", "--id", "--assembly-id"],
         "detach-from-assembly" => &["--store", "--id"],
         "set-main-part" => &["--store", "--id", "--assembly-id"],
+        "rename-assembly" => &["--store", "--id", "--name"],
         "explode-assembly" => &["--store", "--id"],
         "assemblies" => &["--store", "--offset", "--limit"],
         _ => return Err(invalid("unknown command")),
@@ -176,6 +177,15 @@ fn run(args: &[OsString]) -> Run<Json> {
             Edit::SetMain {
                 assembly: element("--assembly-id", "--assembly-id is required")?,
                 part: element("--id", "--id is required")?,
+            },
+        ),
+        "rename-assembly" => (
+            "assembly_renamed",
+            Edit::Rename {
+                id: element("--id", "--id is required")?,
+                name: given("--name")
+                    .ok_or_else(|| invalid("--name is required"))?
+                    .to_owned(),
             },
         ),
         "explode-assembly" => (

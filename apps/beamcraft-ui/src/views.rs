@@ -585,8 +585,6 @@ pub enum BrowserTab {
     /// Model views.
     #[default]
     Views,
-    /// The assemblies of the model with their parts (#844).
-    Assemblies,
     /// Drawings (listed elsewhere for now).
     Drawings,
     /// Schedules (listed elsewhere for now).

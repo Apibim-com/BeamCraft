@@ -2535,8 +2535,12 @@ impl App {
         if self.props.head_stamp().is_none()
             || self.bolt.groups_base.as_ref() != self.props.head_stamp()
         {
-            if self.bolt.groups_job.is_some() {
+            let failed = matches!(self.bolt.note, Some(Err(_)));
+            if self.bolt.groups_job.is_some() || !failed {
                 ui.spinner();
+                if self.bolt.groups_job.is_none() && !busy {
+                    self.bolt_load();
+                }
             } else if ui
                 .add_enabled(!busy, egui::Button::new("Reload properties"))
                 .clicked()

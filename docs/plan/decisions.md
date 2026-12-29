@@ -4,6 +4,16 @@ Decisions that shape the plan, newest first. Each names its date and, where one 
 document that records it in detail. A later decision overrides an earlier one where they differ.
 Open questions are at the end.
 
+## 2026-12-28
+
+- **Deleting a workshop weld takes the part out of the assembly
+  ([#844](https://github.com/Apibim-com/BeamCraft/issues/844)).** This replaces the rule that the
+  assembly stays. The rule is in
+  [the weld assembly amendment](../contracts/f04-weld-assembly-amendment-draft-v0.1.md), section 2.
+- **An assembly has properties of its own, and no list in the project browser (#844).** Selecting an
+  assembly shows its name, numbering series, parts and mass, not what its parts have in common.
+  Lists of assemblies belong to the schedules.
+
 ## 2026-12-27
 
 - **Weld types with penetration (A15, [#843](https://github.com/Apibim-com/BeamCraft/issues/843)).**

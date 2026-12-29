@@ -19,7 +19,7 @@
 //! history cannot be checked this way and answers `NOT_FOUND`, not a replay. Copying a part
 //! that has a `part-of` record creates a loose duplicate (`DV-REL-011`); a multi-element copy
 //! is not implemented. Deleting an assembly that still has parts is `DEPENDENCY_CONFLICT`; there
-//! is no cascade. An assembly cannot be renamed or moved yet.
+//! is no cascade. An assembly cannot be moved yet.
 
 use crate::plate::{check_footprint, prior_op_with, property, replay_summary, text};
 use crate::publication::{PublishRequest, changed_layers, publish_revision};
@@ -34,7 +34,7 @@ use beamcraft_layer_engine::authored::{
 use beamcraft_layer_engine::{Control, OpenRequest, Prim, Reader};
 use beamcraft_model::command::{
     AttachToAssembly, CommandError, CreateAssembly, DetachFromAssembly, ExplodeAssembly,
-    SetAssemblyMainPart,
+    RenameAssembly, SetAssemblyMainPart,
 };
 use beamcraft_model::digest::ContentDigest;
 use beamcraft_model::error::ErrorCode;
@@ -117,6 +117,14 @@ pub enum Edit {
         #[serde(with = "crate::view::identity")]
         part: ElementId,
     },
+    /// Replaces the label of an assembly.
+    Rename {
+        /// Assembly being renamed.
+        #[serde(with = "crate::view::identity")]
+        id: ElementId,
+        /// New label.
+        name: String,
+    },
     /// Dissolves an assembly into its component parts.
     Explode {
         /// Assembly being dissolved.
@@ -129,7 +137,7 @@ impl Edit {
     /// The element identity whose assembly state changes.
     pub fn subject(&self) -> ElementId {
         match *self {
-            Self::Create { id, .. } | Self::Explode { id } => id,
+            Self::Create { id, .. } | Self::Rename { id, .. } | Self::Explode { id } => id,
             Self::Attach { part, .. } | Self::Detach { part } => part,
             Self::SetMain { assembly, .. } => assembly,
         }
@@ -173,6 +181,15 @@ impl Edit {
                 },
                 hook,
             ),
+            Self::Rename { id, name } => rename(
+                store,
+                context,
+                &RenameAssembly {
+                    assembly_id: *id,
+                    name: name.clone(),
+                },
+                hook,
+            ),
             Self::Explode { id } => {
                 explode(store, context, &ExplodeAssembly { assembly_id: *id }, hook)
             }
@@ -186,36 +203,21 @@ pub(crate) enum Removal {
     Element(ElementId),
 }
 
-/// Plans the removals and assembly adjustments that delete the selected elements.
-/// A weld or bolt group (`connections`, each with its parts) goes first, with any part it joins:
-/// it cannot outlive one. Dissolve assemblies with at most one remaining part and replace any
-/// main part that will go.
-pub(crate) fn plan_removal(
-    assemblies: &[AssemblyView],
-    connections: &[(ElementId, Vec<ElementId>)],
-    ids: &[ElementId],
-) -> Vec<Removal> {
+/// Plans the removals and assembly adjustments that delete the selected elements, once the welds and
+/// bolt groups that join them are gone. Dissolve assemblies with at most one remaining part and
+/// replace any main part that will go.
+pub(crate) fn plan_removal(assemblies: &[AssemblyView], ids: &[ElementId]) -> Vec<Removal> {
     let selected: BTreeSet<_> = ids.iter().copied().collect();
-    let gone: BTreeSet<_> = connections
-        .iter()
-        .filter(|(id, parts)| {
-            selected.contains(id) || parts.iter().any(|part| selected.contains(part))
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    let mut steps: Vec<_> = gone.iter().copied().map(Removal::Element).collect();
-    let mut dissolved = BTreeSet::new();
+    let mut steps = Vec::new();
     for assembly in assemblies {
-        let selected_assembly = selected.contains(&assembly.id);
         let mut remaining = assembly
             .parts
             .iter()
             .filter(|part| !selected.contains(*part));
         let next_main = remaining.next().copied();
         let parts_left = usize::from(next_main.is_some()) + remaining.count();
-        if selected_assembly || (parts_left < assembly.parts.len() && parts_left <= 1) {
+        if parts_left < assembly.parts.len() && parts_left <= 1 {
             steps.push(Removal::Assembly(Edit::Explode { id: assembly.id }));
-            dissolved.insert(assembly.id);
         } else if assembly.main.is_some_and(|main| selected.contains(&main))
             && let Some(part) = next_main
         {
@@ -228,7 +230,7 @@ pub(crate) fn plan_removal(
     let mut planned = BTreeSet::new();
     steps.extend(
         ids.iter()
-            .filter(|id| !dissolved.contains(*id) && !gone.contains(*id) && planned.insert(**id))
+            .filter(|id| planned.insert(**id))
             .copied()
             .map(Removal::Element),
     );
@@ -668,6 +670,42 @@ pub fn set_main_part(
                     part: command.part_id.to_string(),
                 }],
                 footprint: decision.footprint,
+            })
+        },
+        hook,
+    )
+}
+
+/// Replaces the label of an assembly and publishes the next revision, or replays.
+pub fn rename(
+    store: &RevisionStore,
+    context: &AssemblyContext,
+    command: &RenameAssembly,
+    hook: &mut dyn CommitHook,
+) -> Result<AssemblyChange, Refusal> {
+    let fingerprint = command.content_fingerprint()?;
+    apply(
+        store,
+        context,
+        fingerprint,
+        true,
+        &|m| m.names.get(&command.assembly_id) == Some(&command.name),
+        &|m| {
+            let footprint = m.membership.rename(command)?;
+            if m.names.get(&command.assembly_id) == Some(&command.name) {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "name",
+                    "the assembly has this name already",
+                )
+                .into());
+            }
+            Ok(Plan {
+                changes: vec![Change::Label {
+                    id: command.assembly_id.to_string(),
+                    name: command.name.clone(),
+                }],
+                footprint,
             })
         },
         hook,

@@ -18,7 +18,8 @@
 
 use crate::footprint::Footprint;
 use beamcraft_model::command::{
-    AttachToAssembly, CommandError, DetachFromAssembly, ExplodeAssembly, SetAssemblyMainPart,
+    AttachToAssembly, CommandError, DetachFromAssembly, ExplodeAssembly, RenameAssembly,
+    SetAssemblyMainPart,
 };
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::ElementId;
@@ -286,6 +287,23 @@ impl Membership {
             assembly: command.assembly_id,
             footprint: Footprint::for_main_part(command.assembly_id, command.part_id)?,
         })
+    }
+
+    /// Decides a rename: the target exists and is an assembly.
+    pub fn rename(&self, command: &RenameAssembly) -> Result<Footprint, CommandError> {
+        match self.kind(&command.assembly_id) {
+            None => Err(error(
+                ErrorCode::NotFound,
+                "assembly_id",
+                "the assembly is not in the head revision",
+            )),
+            Some(PartKind::Assembly) => Footprint::for_assembly_rename(command.assembly_id),
+            Some(_) => Err(error(
+                ErrorCode::InvalidArgument,
+                "assembly_id",
+                "the target is not an assembly",
+            )),
+        }
     }
 
     /// Decides an explode (A16): the target exists and is an assembly; its direct parts lose
