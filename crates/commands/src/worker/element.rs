@@ -4,6 +4,7 @@
 use super::{Failure, Reply, Request, exchange, request_limit, unknown_outcome};
 use crate::assembly::{Edit, Removal, assemblies, plan_removal};
 use crate::project::creation::fresh_id;
+use crate::transform::{SelectionTransform, TransformSelection, transform_selection};
 use beamcraft_engine::limits::MAX_ELEMENTS;
 use beamcraft_host::{
     control::{Cancellation, Control},
@@ -71,8 +72,23 @@ pub struct CopySelection {
     pub sources: Vec<ElementId>,
     /// Acting profile when supplied by the client.
     pub actor: Option<String>,
-    /// Model-space displacement in millimetres.
-    pub offset_mm: [f64; 3],
+    /// Where the copies stand relative to the sources.
+    pub transform: SelectionTransform,
+}
+
+/// Moves, turns or mirrors selected parts as one revision, with the bolt and hole groups whose
+/// connected parts are all included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransformParts {
+    /// Model store.
+    pub store: PathBuf,
+    /// Selected element identities in selection order.
+    #[serde(with = "crate::view::identity::list")]
+    pub ids: Vec<ElementId>,
+    /// Acting profile when supplied by the client.
+    pub actor: Option<String>,
+    /// The transform every part takes.
+    pub transform: SelectionTransform,
 }
 
 /// The committed result of copying a selection.
@@ -182,6 +198,47 @@ pub fn copy_selection_at(
     }
 }
 
+/// Moves, turns or mirrors selected parts as one revision; the reply names the first of them.
+pub fn transform_parts_at(
+    executable: &Path,
+    request: TransformParts,
+    control: &Control,
+) -> Result<ChangedElement, Failure> {
+    if request.ids.len() > MAX_ELEMENTS {
+        return Err(request_limit());
+    }
+    match exchange(executable, Request::TransformParts(request), Some(control))? {
+        (Reply::PartsTransformed(change), bundle) if bundle.is_empty() => Ok(change),
+        _ => Err(unknown_outcome()),
+    }
+}
+
+pub(super) fn transform_parts(input: TransformParts) -> Result<(Reply, Vec<u8>), Refusal> {
+    steel::layer::install();
+    let store = crate::view::open_store(&input.store)?;
+    let change = transform_selection(
+        &store,
+        &TransformSelection {
+            context: mutation_context(input.actor.as_deref())?,
+            ids: input.ids,
+            transform: input.transform,
+        },
+        &mut NoFault,
+    )?;
+    Ok((
+        Reply::PartsTransformed(ChangedElement {
+            id: change
+                .parts
+                .first()
+                .copied()
+                .ok_or_else(|| Refusal::invalid("no part was transformed"))?,
+            revision: (&change.revision).into(),
+            replayed: change.replayed,
+        }),
+        Vec::new(),
+    ))
+}
+
 pub(super) fn copy_part(input: &CopyPart) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
     let store = crate::view::open_store(&input.store)?;
@@ -199,7 +256,7 @@ pub(super) fn copy_part(input: &CopyPart) -> Result<(Reply, Vec<u8>), Refusal> {
                 source_ids: vec![input.source],
                 new_ids: Some(vec![id]),
                 name: None,
-                offset_mm: input.offset_mm,
+                transform: SelectionTransform::Move(input.offset_mm),
             },
             &mut NoFault,
         )?;
@@ -262,7 +319,7 @@ pub(super) fn copy_selection(input: &CopySelection) -> Result<(Reply, Vec<u8>), 
             source_ids: input.sources.clone(),
             new_ids: None,
             name: None,
-            offset_mm: input.offset_mm,
+            transform: input.transform,
         },
         &mut NoFault,
     )?;
@@ -317,8 +374,10 @@ pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8
     let store = crate::view::open_store(&input.store)?;
     let (bolts, groups) = crate::bolt::bolt_listing(&store)?;
     let selected: BTreeSet<_> = input.ids.iter().copied().collect();
+    let welds = crate::weld::welds(&store)?;
+    let was_weld: BTreeSet<_> = welds.iter().map(|weld| weld.id).collect();
     // A weld or bolt group goes with any part it joins: it cannot outlive one.
-    let connections: BTreeSet<_> = crate::weld::welds(&store)?
+    let connections: BTreeSet<_> = welds
         .into_iter()
         .map(|weld| (weld.id, vec![weld.main, weld.secondary]))
         .chain(
@@ -359,7 +418,14 @@ pub(super) fn delete_selection(input: &DeleteSelection) -> Result<(Reply, Vec<u8
     for id in &dissolved {
         run(Removal::Assembly(Edit::Explode { id: *id }))?;
     }
-    for id in &connections {
+    // A dissolved assembly took its workshop welds with it.
+    let gone: BTreeSet<_> = if dissolved.is_empty() {
+        BTreeSet::new()
+    } else {
+        let left: BTreeSet<_> = crate::weld::welds(&store)?.iter().map(|w| w.id).collect();
+        was_weld.difference(&left).copied().collect()
+    };
+    for id in connections.difference(&gone) {
         run(Removal::Element(*id))?;
     }
     // A deleted weld takes parts out of their assembly, so the rest is planned from what is left.

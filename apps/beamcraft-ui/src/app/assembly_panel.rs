@@ -27,6 +27,8 @@ pub(crate) struct AssemblyRow {
     pub(crate) main: Option<String>,
     /// Direct member part identities (`parts`).
     pub(crate) parts: Vec<String>,
+    /// Its own numbering series, as prefix and start number.
+    pub(crate) series: Option<(String, u32)>,
 }
 
 impl From<AssemblyView> for AssemblyRow {
@@ -37,15 +39,98 @@ impl From<AssemblyView> for AssemblyRow {
             parent: row.parent.map(|id| id.to_string()),
             main: row.main.map(|id| id.to_string()),
             parts: row.parts.into_iter().map(|id| id.to_string()).collect(),
+            series: row.series,
         }
     }
 }
 
-/// The name field of the assembly properties, against the name in the model.
-struct NameEdit {
+/// The editable properties of one assembly, as typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fields {
+    name: String,
+    prefix: String,
+    start: String,
+}
+
+/// The fields of the assembly properties, against what the model holds.
+struct FieldsEdit {
     id: String,
-    stored: String,
-    text: String,
+    stored: Fields,
+    typed: Fields,
+}
+
+/// The series two fields describe.
+fn typed_series(prefix: &str, start: &str) -> Result<(String, u32), String> {
+    let start = start
+        .trim()
+        .parse()
+        .map_err(|_| "Start number: enter a whole number from 0.".to_owned())?;
+    Ok((prefix.trim().to_owned(), start))
+}
+
+/// The edits that bring the model to the typed fields. A shown series is the assembly's own once
+/// it is changed; a rename alone leaves an inherited one inherited.
+fn plan_fields(id: ElementId, stored: &Fields, typed: &Fields) -> Result<Vec<Edit>, String> {
+    let mut edits = Vec::new();
+    let name = typed.name.trim();
+    if name.is_empty() {
+        return Err("Name: enter a label for the assembly.".into());
+    }
+    if name != stored.name {
+        edits.push(Edit::Rename {
+            id,
+            name: name.to_owned(),
+        });
+    }
+    let series = typed_series(&typed.prefix, &typed.start)?;
+    if typed_series(&stored.prefix, &stored.start).as_ref() != Ok(&series) {
+        let (prefix, start) = series;
+        edits.push(Edit::SetSeries { id, prefix, start });
+    }
+    Ok(edits)
+}
+
+/// What a click in the view does to the assembly being edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditClick {
+    /// Adds the part, or removes it when it is a member.
+    Part,
+    /// Makes the part the main one.
+    Main,
+    /// Nests the assembly of the part.
+    Sub,
+}
+
+/// The edits one click on `part` makes to `row`, and what to say about them.
+fn plan_click(
+    list: &[AssemblyRow],
+    row: &AssemblyRow,
+    click: EditClick,
+    part: &str,
+) -> Result<(Vec<Edit>, String), String> {
+    if click == EditClick::Sub {
+        return plan_add_sub(list, row, part);
+    }
+    let member = row.parts.iter().any(|p| p == part) || member_holding(list, row, part).is_some();
+    if click == EditClick::Part && member {
+        return plan_remove(list, row, &[part.to_owned()]);
+    }
+    if !member && let Some(other) = owner_of(list, part) {
+        return Err(format!(
+            "The part is in assembly \"{}\". Remove it there first, or add that assembly as a \
+             sub-assembly.",
+            other.name
+        ));
+    }
+    if click == EditClick::Main {
+        if !row.parts.iter().any(|p| p == part) && member {
+            return Err("The part is in a sub-assembly, so it cannot be the main part.".into());
+        }
+        return plan_set_main(row, part)
+            .map(|edits| (edits, format!("Main part of \"{}\" changed.", row.name)));
+    }
+    plan_add(row, &[part.to_owned()])
+        .map(|edits| (edits, format!("Part added to \"{}\".", row.name)))
 }
 
 /// State of the Assemblies bench between frames.
@@ -56,15 +141,22 @@ pub(crate) struct Panel {
     pub(crate) main_part: Option<String>,
     /// The other picked parts.
     pub(crate) parts: Vec<String>,
-    /// Selected existing assembly identity in the model list.
-    pub(crate) selected_assembly: Option<String>,
+    /// The assembly being edited: a click in the view changes it at once. `None` while the bench
+    /// creates a new one.
+    pub(crate) editing: Option<String>,
+    /// What a click does to the assembly being edited.
+    click: EditClick,
     /// Assemblies loaded from the store head.
     pub(crate) list: Vec<AssemblyRow>,
     /// The assembly selected as a whole: its own properties are shown while its parts, and
     /// nothing else, are the selection.
     pub(crate) shown: Option<String>,
-    /// The name being edited in the properties of the shown assembly.
-    name_edit: Option<NameEdit>,
+    /// The fields being edited in the properties of the shown assembly.
+    fields: Option<FieldsEdit>,
+    /// Numbering prefix of a newly created assembly.
+    prefix: String,
+    /// Start number of a newly created assembly.
+    start: String,
     pub(super) list_job: Option<Receiver<Result<Vec<AssemblyRow>, ToolError>>>,
     pub(super) commit_job: Option<Receiver<Result<String, ToolError>>>,
     /// Last outcome or refusal message.
@@ -77,10 +169,13 @@ impl Panel {
             name: "Assembly 1".into(),
             main_part: None,
             parts: Vec::new(),
-            selected_assembly: None,
+            editing: None,
+            click: EditClick::Part,
             list: Vec::new(),
             shown: None,
-            name_edit: None,
+            fields: None,
+            prefix: "A".into(),
+            start: "1".into(),
             list_job: None,
             commit_job: None,
             note: None,
@@ -94,15 +189,6 @@ impl Panel {
     pub(crate) fn clear_picks(&mut self) {
         self.main_part = None;
         self.parts.clear();
-    }
-
-    /// Every picked part, the main pick first.
-    pub(crate) fn picked(&self) -> Vec<String> {
-        self.main_part
-            .iter()
-            .chain(self.parts.iter())
-            .cloned()
-            .collect()
     }
 
     /// Picks a part: the first pick is the main part, a later one toggles as a secondary part.
@@ -136,13 +222,17 @@ fn assembly_id(text: &str) -> Result<ElementId, String> {
 pub(crate) fn plan_create(
     id: ElementId,
     name: &str,
+    (prefix, start): (String, u32),
     main: Option<&str>,
     others: &[String],
 ) -> Result<Vec<Edit>, String> {
-    let mut steps = vec![Edit::Create {
-        id,
-        name: name.to_owned(),
-    }];
+    let mut steps = vec![
+        Edit::Create {
+            id,
+            name: name.to_owned(),
+        },
+        Edit::SetSeries { id, prefix, start },
+    ];
     if let Some(main) = main {
         let part = assembly_id(main)?;
         steps.push(Edit::Attach { assembly: id, part });
@@ -364,13 +454,6 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok(list)) => {
                     self.assembly.list_job = None;
-                    if self.assembly.selected_assembly.is_none() {
-                        self.assembly.selected_assembly = list.first().map(|a| a.id.clone());
-                    } else if let Some(sel) = &self.assembly.selected_assembly
-                        && !list.iter().any(|a| &a.id == sel)
-                    {
-                        self.assembly.selected_assembly = list.first().map(|a| a.id.clone());
-                    }
                     self.assembly.list = list;
                     self.follow_shown_assembly();
                 }
@@ -431,6 +514,15 @@ impl App {
             None => pick_in(&loaded.snapshot, &ray, self.selection.filter()),
         };
         match picked {
+            Ok(Some(id)) if self.assembly.editing.is_some() => {
+                // A click before the last change is read again would plan from the old members.
+                if self.assembly.list_job.is_none()
+                    && let Some(row) = self.edited_assembly()
+                {
+                    let plan = plan_click(&self.assembly.list, row, self.assembly.click, &id);
+                    self.run_assembly_plan(plan);
+                }
+            }
             Ok(Some(id)) => {
                 self.assembly.pick(id);
                 self.assembly.note = Some(Ok(if self.assembly.parts.is_empty() {
@@ -447,6 +539,32 @@ impl App {
             }
             Err(error) => self.assembly.note = Some(Err(error.to_string())),
         }
+    }
+
+    /// Opens an assembly for editing: its parts are lit and a click in the view changes it.
+    pub(crate) fn edit_assembly(&mut self, row: &AssemblyRow) {
+        self.set_bench(super::workbench::Bench::Assembly);
+        if self.bench != super::workbench::Bench::Assembly {
+            return;
+        }
+        self.assembly.note = None;
+        self.assembly.click = EditClick::Part;
+        self.assembly.editing = Some(row.id.clone());
+        self.select_assembly_row(row);
+    }
+
+    fn edited_assembly(&self) -> Option<&AssemblyRow> {
+        let id = self.assembly.editing.as_ref()?;
+        self.assembly.list.iter().find(|row| &row.id == id)
+    }
+
+    /// Ends the editing of an assembly, back to its properties. `false` when none is edited.
+    pub(crate) fn finish_assembly_edit(&mut self) -> bool {
+        if self.assembly.editing.is_none() {
+            return false;
+        }
+        self.set_bench(super::workbench::Bench::Select);
+        true
     }
 
     /// Runs one gesture: its edits go to the worker together and land as one revision.
@@ -490,16 +608,30 @@ impl App {
 
     /// What the assembly tool waits for next, for the status bar.
     pub(crate) fn assembly_prompt(&self) -> &'static str {
+        if self.assembly.editing.is_some() {
+            return match self.assembly.click {
+                EditClick::Part => "Click a part to add it to the assembly or to remove it.",
+                EditClick::Main => "Click the part that becomes the main part.",
+                EditClick::Sub => "Click a part of the assembly to nest in this one.",
+            };
+        }
         if self.assembly.main_part.is_none() {
             "Click the main part of the assembly."
         } else {
-            "Click other parts to pick them, then Create assembly or a change below."
+            "Click other parts to pick them, then Create assembly."
         }
     }
 
     /// Bottom action bar for `Bench::Assembly`.
     pub(crate) fn assembly_actions(&mut self, ui: &mut egui::Ui) {
         let busy = self.assembly.busy() || self.other_command_running();
+        if self.assembly.editing.is_some() {
+            use crate::theme::{Kind, button};
+            if button(ui, Kind::Primary, "Done", !busy).clicked() {
+                self.finish_assembly_edit();
+            }
+            return;
+        }
         let done = crate::kit::actions(ui, "Create assembly", !busy, "Cancel", busy);
         if done.primary {
             self.start_create_assembly();
@@ -522,15 +654,14 @@ impl App {
             let id = beamcraft_host::ids::IdSource::system()
                 .next_id()
                 .map_err(|_| "No assembly identity could be made.")?;
-            let raw = id.to_string();
-            let assembly = assembly_id(&raw)?;
+            let assembly = assembly_id(&id.to_string())?;
             let steps = plan_create(
                 assembly,
                 &label,
+                typed_series(&self.assembly.prefix, &self.assembly.start)?,
                 self.assembly.main_part.as_deref(),
                 &self.assembly.parts,
             )?;
-            self.assembly.selected_assembly = Some(raw);
             self.assembly.clear_picks();
             Ok((steps, format!("Assembly \"{label}\" created.")))
         };
@@ -553,10 +684,13 @@ impl App {
     /// Renders the Assemblies inspector panel.
     pub(crate) fn assembly_panel(&mut self, ui: &mut egui::Ui) {
         use crate::kit;
-        use crate::theme::{self, Icon, Palette};
-        let palette = Palette::current(ui);
+        use crate::theme::{self, Icon};
         ui.set_max_width(ui.available_width());
-        kit::type_header(ui, Icon::Assembly, "Assemblies", |ui| {
+        if let Some(row) = self.edited_assembly().cloned() {
+            self.assembly_edit_panel(ui, &row);
+            return;
+        }
+        kit::type_header(ui, Icon::Assembly, "New assembly", |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
@@ -607,139 +741,51 @@ impl App {
         });
 
         kit::section(ui, "asm", "Numbering series", true, |ui| {
-            super::field(ui, "Assembly prefix", &mut self.numbering.assembly_prefix);
-            super::field(ui, "Start number", &mut self.numbering.assembly_start);
+            super::field(ui, "Assembly prefix", &mut self.assembly.prefix);
+            super::field(ui, "Start number", &mut self.assembly.start);
         });
+    }
 
-        kit::section(ui, "asm", "Edit assembly", true, |ui| {
-            if self.assembly.list.is_empty() {
-                kit::prop_row(ui, "Status", |ui| {
-                    ui.label(
-                        egui::RichText::new("No assemblies in model yet.")
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
-                });
-                return;
-            }
-            let current_id = self.assembly.selected_assembly.clone().unwrap_or_default();
-            let current_label = self
-                .assembly
-                .list
-                .iter()
-                .find(|a| a.id == current_id)
-                .map_or_else(
-                    || "Select assembly…".to_owned(),
-                    |a| format!("{} ({} parts)", a.name, a.parts.len()),
-                );
-            kit::prop_row(ui, "Assembly", |ui| {
-                egui::ComboBox::from_id_salt("assembly-select")
-                    .width((ui.available_width() - kit::FIT).max(80.0))
-                    .truncate()
-                    .selected_text(current_label)
-                    .show_ui(ui, |ui| {
-                        for row in &self.assembly.list {
-                            let text = format!("{} ({} parts)", row.name, row.parts.len());
-                            ui.selectable_value(
-                                &mut self.assembly.selected_assembly,
-                                Some(row.id.clone()),
-                                text,
-                            );
-                        }
-                    });
+    /// The panel of an assembly being edited: what a click does, and its members.
+    fn assembly_edit_panel(&mut self, ui: &mut egui::Ui, row: &AssemblyRow) {
+        use crate::kit;
+        kit::type_box(
+            ui,
+            crate::theme::Icon::Assembly,
+            &format!("Edit {}", row.name),
+        );
+        kit::section(ui, "asm-edit", "Click in the view", true, |ui| {
+            let choices = [
+                (EditClick::Part, "Add or remove part"),
+                (EditClick::Main, "Set main part"),
+                (EditClick::Sub, "Add sub-assembly"),
+            ];
+            kit::prop_choice(
+                ui,
+                "asm-click",
+                "Action",
+                &mut self.assembly.click,
+                &choices,
+            );
+        });
+        kit::section(ui, "asm-edit", "Parts", true, |ui| {
+            self.assembly_members(ui, row);
+        });
+        ui.add_space(kit::SPACE_S);
+        let busy = self.assembly.busy() || self.other_command_running();
+        let kind = crate::theme::Kind::Secondary;
+        if crate::theme::button(ui, kind, "Explode assembly", !busy)
+            .on_hover_text("Dissolve the assembly and delete its workshop welds; its parts and site welds stay.")
+            .clicked()
+        {
+            let plan = assembly_id(&row.id).map(|id| {
+                (
+                    vec![Edit::Explode { id }],
+                    format!("Assembly \"{}\" exploded.", row.name),
+                )
             });
-            let Some(active) = self
-                .assembly
-                .list
-                .iter()
-                .find(|a| Some(&a.id) == self.assembly.selected_assembly.as_ref())
-                .cloned()
-            else {
-                return;
-            };
-            self.assembly_members(ui, &active);
-
-            let picked = self.assembly.picked();
-            let main_pick = self.assembly.main_part.clone();
-            let some = !busy && !picked.is_empty();
-            let plan = match kit::button_row(
-                ui,
-                [
-                    (
-                        "Add picked",
-                        "Attach the picked parts to this assembly.",
-                        some,
-                    ),
-                    (
-                        "Remove picked",
-                        "Detach the picked parts from this assembly.",
-                        some,
-                    ),
-                ],
-            ) {
-                Some(0) => Some(plan_add(&active, &picked).map(|edits| {
-                    let summary = format!("{} part(s) added to \"{}\".", edits.len(), active.name);
-                    (edits, summary)
-                })),
-                Some(_) => Some(plan_remove(&self.assembly.list, &active, &picked)),
-                None => None,
-            };
-            let nested = match (
-                kit::button_row(
-                    ui,
-                    [
-                        (
-                            "Add as sub-assembly",
-                            "Nest the assembly of the first picked part in this assembly.",
-                            some,
-                        ),
-                        (
-                            "Set as main part",
-                            "Make the first picked part the main part.",
-                            some,
-                        ),
-                    ],
-                ),
-                main_pick.as_deref(),
-            ) {
-                (Some(0), Some(part)) => Some(plan_add_sub(&self.assembly.list, &active, part)),
-                (Some(_), Some(part)) => Some(
-                    plan_set_main(&active, part)
-                        .map(|edits| (edits, format!("Main part of \"{}\" changed.", active.name))),
-                ),
-                _ => None,
-            };
-            let whole = match kit::button_row(
-                ui,
-                [
-                    (
-                        "Select all parts",
-                        "Select the whole assembly in the view.",
-                        !active.parts.is_empty(),
-                    ),
-                    (
-                        "Explode assembly",
-                        "Dissolve the assembly; its parts stay in the model.",
-                        !busy,
-                    ),
-                ],
-            ) {
-                Some(0) => {
-                    self.select_assembly_row(&active);
-                    None
-                }
-                Some(_) => Some(assembly_id(&active.id).map(|id| {
-                    (
-                        vec![Edit::Explode { id }],
-                        format!("Assembly \"{}\" exploded.", active.name),
-                    )
-                })),
-                None => None,
-            };
-            if let Some(plan) = plan.or(nested).or(whole) {
-                self.run_assembly_plan(plan);
-            }
-        });
+            self.run_assembly_plan(plan);
+        }
     }
 
     /// The members of one assembly, main part first: each row selects its part or sub-assembly.
@@ -773,6 +819,10 @@ impl App {
         let Some(member) = chosen else {
             return;
         };
+        // While the assembly is edited its rows only list it: the edit goes on.
+        if self.assembly.editing.is_some() {
+            return;
+        }
         if let Some(nested) = self.assembly.list.iter().find(|a| a.id == member).cloned() {
             self.select_assembly_row(&nested);
         } else {
@@ -800,6 +850,24 @@ impl App {
         };
         let row = self.assembly.list.iter().find(|a| a.id == id).cloned();
         let primary = self.editor.selected().map(|s| s.id.clone());
+        if self.assembly.editing.as_ref() == Some(&id) {
+            match row {
+                // The edited assembly stays lit whichever part left it.
+                Some(row)
+                    if primary
+                        .is_some_and(|p| leaf_parts(&self.assembly.list, &row).contains(&p)) =>
+                {
+                    self.apply_assembly_highlight(&row)
+                }
+                Some(row) => self.select_assembly_row(&row),
+                None => {
+                    self.props_note = self.assembly.note.take();
+                    self.clear_multi_selection();
+                    self.finish_assembly_edit();
+                }
+            }
+            return;
+        }
         match (row, primary) {
             (Some(row), Some(primary))
                 if leaf_parts(&self.assembly.list, &row).contains(&primary) =>
@@ -817,28 +885,43 @@ impl App {
         use crate::kit;
         kit::type_box(ui, crate::theme::Icon::Assembly, "Assembly");
         let busy = self.assembly.busy() || self.other_command_running();
-        let edit = match self.assembly.name_edit.take() {
-            Some(edit) if edit.id == row.id && edit.stored == row.name => edit,
-            // A name typed and not applied yet stays when the model changes under it.
-            Some(edit) if edit.id == row.id && edit.text != edit.stored => NameEdit {
-                stored: row.name.clone(),
-                ..edit
+        // An assembly without a series of its own shows the one it is numbered by.
+        let (prefix, start) = row.series.clone().map_or_else(
+            || {
+                (
+                    self.numbering.assembly_prefix.clone(),
+                    self.numbering.assembly_start.clone(),
+                )
             },
-            _ => NameEdit {
+            |(prefix, start)| (prefix, start.to_string()),
+        );
+        let stored = Fields {
+            name: row.name.clone(),
+            prefix,
+            start,
+        };
+        let edit = match self.assembly.fields.take() {
+            // What is typed and not applied yet stays when the model changes under it.
+            Some(edit) if edit.id == row.id && edit.typed != edit.stored => {
+                FieldsEdit { stored, ..edit }
+            }
+            _ => FieldsEdit {
                 id: row.id.clone(),
-                stored: row.name.clone(),
-                text: row.name.clone(),
+                typed: stored.clone(),
+                stored,
             },
         };
-        let edit = self.assembly.name_edit.insert(edit);
+        let FieldsEdit { stored, typed, .. } = self.assembly.fields.insert(edit);
         ui.add_enabled_ui(!busy, |ui| {
             kit::section(ui, "assembly", "Identity", true, |ui| {
-                kit::mark_next_changed(ui, edit.text != edit.stored);
-                super::field(ui, "Name", &mut edit.text);
+                kit::mark_next_changed(ui, typed.name != stored.name);
+                super::field(ui, "Name", &mut typed.name);
             });
             kit::section(ui, "assembly", "Numbering series", true, |ui| {
-                super::field(ui, "Assembly prefix", &mut self.numbering.assembly_prefix);
-                super::field(ui, "Start number", &mut self.numbering.assembly_start);
+                kit::mark_next_changed(ui, typed.prefix != stored.prefix);
+                super::field(ui, "Assembly prefix", &mut typed.prefix);
+                kit::mark_next_changed(ui, typed.start != stored.start);
+                super::field(ui, "Start number", &mut typed.start);
             });
         });
         let parent = row
@@ -853,9 +936,8 @@ impl App {
             {
                 self.select_assembly_row(parent);
             }
-            if kit::prop_button(ui, "Edit", "Open Assemblies") {
-                self.assembly.selected_assembly = Some(row.id.clone());
-                self.set_bench(super::workbench::Bench::Assembly);
+            if kit::prop_button(ui, "", "Edit") {
+                self.edit_assembly(row);
             }
         });
         let count = leaf_parts(&self.assembly.list, row).len();
@@ -874,28 +956,25 @@ impl App {
         let busy = self.assembly.busy() || self.other_command_running();
         let changed = self
             .assembly
-            .name_edit
+            .fields
             .as_ref()
-            .filter(|edit| edit.id == row.id && edit.text != edit.stored)
-            .map(|edit| edit.text.trim().to_owned());
+            .filter(|edit| edit.id == row.id && edit.typed != edit.stored);
         let enabled = changed.is_some() && !busy;
+        let plan = changed.map(|edit| {
+            assembly_id(&row.id).and_then(|id| plan_fields(id, &edit.stored, &edit.typed))
+        });
         let (apply, reset) = super::apply_reset(ui, enabled, enabled);
-        if apply && let Some(name) = changed {
-            let plan = if name.is_empty() {
-                Err("Name: enter a label for the assembly.".to_owned())
-            } else {
-                assembly_id(&row.id).map(|id| {
-                    let summary = format!("Assembly renamed to \"{name}\".");
-                    (vec![Edit::Rename { id, name }], summary)
-                })
-            };
+        if apply && let Some(plan) = plan {
             match plan {
-                Ok((edits, summary)) => self.run_assembly_batch(edits, summary),
+                Ok(edits) if edits.is_empty() => self.assembly.fields = None,
+                Ok(edits) => {
+                    self.run_assembly_batch(edits, "Assembly properties changed.".to_owned());
+                }
                 Err(error) => self.props_note = Some(Err(error)),
             }
         }
         if reset {
-            self.assembly.name_edit = None;
+            self.assembly.fields = None;
         }
     }
 }
@@ -926,6 +1005,7 @@ mod tests {
         App, AssemblyRow, Panel, leaf_parts, member_holding, members_in_order, plan_add,
         plan_add_sub, plan_create, plan_remove, plan_set_main,
     };
+    use super::{EditClick, plan_click};
     use beamcraft_commands::assembly::Edit;
     use beamcraft_model::id::ElementId;
 
@@ -945,6 +1025,7 @@ mod tests {
             parent: None,
             main: main.map(str::to_owned),
             parts: parts.iter().map(|p| (*p).to_owned()).collect(),
+            series: None,
         }
     }
 
@@ -956,23 +1037,36 @@ mod tests {
         panel.pick(C.into());
         panel.pick(B.into());
         panel.pick(A.into());
-        assert_eq!(panel.picked(), [A, C]);
+        assert_eq!(panel.main_part.as_deref(), Some(A));
+        assert_eq!(panel.parts, [C]);
         panel.pick_selection(&[C.into(), A.into(), C.into()]);
         assert_eq!(panel.main_part.as_deref(), Some(C));
-        assert_eq!(panel.picked(), [C, A]);
+        assert_eq!(panel.parts, [A]);
         panel.clear_picks();
-        assert!(panel.picked().is_empty());
+        assert!(panel.main_part.is_none() && panel.parts.is_empty());
     }
 
     #[test]
     fn a_new_assembly_names_its_main_part_before_the_others() {
-        let steps = plan_create(id(ASSEMBLY), "Frame", Some(A), &[B.into()]).unwrap();
+        let steps = plan_create(
+            id(ASSEMBLY),
+            "Frame",
+            ("FR".into(), 1),
+            Some(A),
+            &[B.into()],
+        )
+        .unwrap();
         assert_eq!(
             steps,
             [
                 Edit::Create {
                     id: id(ASSEMBLY),
                     name: "Frame".into()
+                },
+                Edit::SetSeries {
+                    id: id(ASSEMBLY),
+                    prefix: "FR".into(),
+                    start: 1
                 },
                 Edit::Attach {
                     assembly: id(ASSEMBLY),
@@ -989,10 +1083,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan_create(id(ASSEMBLY), "Empty", None, &[]).unwrap().len(),
-            1
+            plan_create(id(ASSEMBLY), "Empty", ("A".into(), 1), None, &[])
+                .unwrap()
+                .len(),
+            2
         );
-        assert!(plan_create(id(ASSEMBLY), "Bad", Some("not an id"), &[]).is_err());
+        assert!(plan_create(id(ASSEMBLY), "Bad", ("A".into(), 1), Some("not an id"), &[]).is_err());
     }
 
     #[test]
@@ -1113,6 +1209,38 @@ mod tests {
     /// A workshop weld makes an assembly; selected as a whole it shows its own properties, and a
     /// model that moves meanwhile is read again without a warning.
     #[test]
+    fn a_click_edits_the_open_assembly_at_once() {
+        let mut row = row(Some(A), &[A, B]);
+        row.name = "Frame".into();
+        let mut other = row.clone();
+        other.id = "019a7bf0-0000-7000-8000-0000000000e9".into();
+        other.name = "Other".into();
+        other.main = Some(C.into());
+        other.parts = vec![C.into()];
+        let list = [row.clone(), other];
+        let plan = |list: &[AssemblyRow], click, part| plan_click(list, &row, click, part);
+        // A member goes, a free part comes, a part of another assembly is not taken from it.
+        let (edits, _) = plan(&list, EditClick::Part, B).unwrap();
+        assert!(matches!(edits.as_slice(), [Edit::Detach { .. }]));
+        let (edits, _) = plan(&list[..1], EditClick::Part, C).unwrap();
+        assert!(matches!(edits.as_slice(), [Edit::Attach { .. }]));
+        assert!(
+            plan(&list, EditClick::Part, C)
+                .unwrap_err()
+                .contains("Other")
+        );
+        assert!(
+            plan(&list, EditClick::Main, C)
+                .unwrap_err()
+                .contains("Other")
+        );
+        let (edits, _) = plan(&list, EditClick::Main, B).unwrap();
+        assert!(matches!(edits.as_slice(), [Edit::SetMain { .. }]));
+        let (edits, _) = plan(&list, EditClick::Sub, C).unwrap();
+        assert!(matches!(edits.as_slice(), [Edit::Attach { .. }]));
+    }
+
+    #[test]
     fn a_selected_assembly_shows_its_own_properties_and_follows_the_model() {
         use crate::props::State;
         use std::time::{Duration, Instant};
@@ -1227,23 +1355,40 @@ mod tests {
         }
         assert!(!shown.iter().any(|t| t.contains("selected") || t == "Mixed"));
 
-        // A rename through the worker keeps the assembly selected under its new name.
-        let id = id(&row.id);
-        app.run_assembly_batch(
-            vec![Edit::Rename {
-                id,
-                name: "Portal".into(),
-            }],
-            "Assembly renamed.".into(),
-        );
+        // The name and the series are the assembly's own: its parts keep theirs.
+        let typed = &mut app.assembly.fields.as_mut().unwrap().typed;
+        typed.name = "Portal".into();
+        typed.prefix = "FR".into();
+        typed.start = "10".into();
+        let edit = app.assembly.fields.as_ref().unwrap();
+        let edits = super::plan_fields(id(&row.id), &edit.stored, &edit.typed).unwrap();
+        assert_eq!(edits.len(), 2);
+        app.run_assembly_batch(edits, "Assembly properties changed.".into());
         wait(&mut app, "the new name", |app| {
             app.assembly
                 .list
                 .first()
                 .is_some_and(|a| a.name == "Portal")
         });
-        assert!(labels(&mut app).iter().any(|t| t == "Portal"));
+        let shown = labels(&mut app);
+        for expected in ["Portal", "FR", "10"] {
+            assert!(shown.iter().any(|t| t == expected), "{expected}: {shown:?}");
+        }
+        let model = run(&["inspect-elements"]);
+        for plate in model.get("plates").unwrap().array().unwrap() {
+            assert_ne!(plate.get("name").unwrap().string().unwrap(), "Portal");
+        }
         assert!(matches!(app.props_note, Some(Ok(_))));
+        // Edit opens the assembly itself, with its parts lit; Esc returns to its properties.
+        let edited = app.assembly.list.first().unwrap().clone();
+        app.edit_assembly(&edited);
+        assert!(app.bench == super::super::workbench::Bench::Assembly);
+        assert_eq!(app.edited_assembly().map(|r| &r.id), Some(&edited.id));
+        assert!(app.shown_assembly().is_some());
+        app.handle_escape();
+        assert!(app.bench == super::super::workbench::Bench::Select);
+        assert!(app.assembly.editing.is_none());
+        assert_eq!(app.shown_assembly().map(|r| &r.id), Some(&edited.id));
 
         // A member chosen in the list is selected alone, with its own properties.
         app.clear_multi_selection();

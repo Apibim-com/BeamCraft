@@ -151,8 +151,8 @@ impl App {
         let Some(read) = self.part_properties.as_mut().filter(|r| r.ids == ids) else {
             return;
         };
+        // The status bar tells that they are being read.
         let Some(result) = &mut read.loaded else {
-            ui.spinner();
             return;
         };
         match result {
