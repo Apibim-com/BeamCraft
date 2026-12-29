@@ -603,8 +603,8 @@ pub struct Actions {
 }
 
 /// The action bar every editor of the properties panel ends with: the main action filled, then
-/// Cancel, at the full width of the panel and the same height everywhere; a spinner while a
-/// command runs.
+/// Cancel, at the full width of the panel and the same height everywhere. Both are off while a command
+/// runs; the status bar says that it does.
 pub fn actions(
     ui: &mut Ui,
     primary: &str,
@@ -643,12 +643,6 @@ pub fn actions(
                 .inner;
         }
     });
-    if busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(egui::RichText::new("Running…").size(11.0));
-        });
-    }
     out
 }
 

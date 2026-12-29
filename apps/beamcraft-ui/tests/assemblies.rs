@@ -300,17 +300,30 @@ fn a_welded_and_bolted_assembly_is_deleted_whole_in_one_undo_step() {
     );
     assert_eq!(counts(), (1, 2, 1));
 
+    let undo = || {
+        step_history_at(
+            &worker,
+            HistoryStep {
+                scope: HistoryScope::Project(store.clone()),
+                direction: Direction::Undo,
+            },
+            &control(),
+        )
+        .unwrap()
+    };
+    // The assembly alone takes its workshop weld; its parts, the site weld and the bolts stay.
+    let assembly = assemblies_at(&worker, store.clone(), &control()).unwrap()[0].id;
+    remove(vec![assembly]).unwrap();
+    assert_eq!(counts(), (0, 1, 1));
+    undo();
+    assert_eq!(counts(), (1, 2, 1));
+    remove(vec![assembly, a, b]).unwrap();
+    assert_eq!(counts(), (0, 0, 0));
+    undo();
+
     remove(vec![a, b]).unwrap();
     assert_eq!(counts(), (0, 0, 0));
-    step_history_at(
-        &worker,
-        HistoryStep {
-            scope: HistoryScope::Project(store.clone()),
-            direction: Direction::Undo,
-        },
-        &control(),
-    )
-    .unwrap();
+    undo();
     assert_eq!(counts(), (1, 2, 1), "one undo restores the whole selection");
     // The plate that was only connected stays, without its connections.
     remove(vec![a, b]).unwrap();

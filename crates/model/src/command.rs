@@ -251,6 +251,35 @@ impl RenameAssembly {
     }
 }
 
+/// `SetAssemblySeries`: gives an assembly a numbering series of its own, apart from the series of
+/// its parts and of other assemblies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetAssemblySeries {
+    /// The assembly.
+    pub assembly_id: ElementId,
+    /// The prefix of its mark: letters, digits, `_` and `-`; may be empty.
+    pub prefix: String,
+    /// The first number of the series.
+    pub start: u32,
+}
+
+impl SetAssemblySeries {
+    /// SHA-256 of a versioned, length-prefixed encoding of the request. The bounds of the prefix
+    /// and the start are the numbering's.
+    pub fn content_fingerprint(&self) -> Result<ContentDigest, CommandError> {
+        let mut bytes = Vec::with_capacity(80 + self.prefix.len());
+        bytes.extend_from_slice(b"BeamCraft/A01/SetAssemblySeries/v1\0");
+        bytes.extend_from_slice(self.assembly_id.as_bytes());
+        bytes.extend_from_slice(&(self.prefix.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(self.prefix.as_bytes());
+        bytes.extend_from_slice(&self.start.to_le_bytes());
+        Sha256::digest(&bytes).map_err(|_| {
+            CommandError::new(ErrorCode::LimitExceeded, "content", "content is too large")
+                .with_rule("DV-LIM-001")
+        })
+    }
+}
+
 /// A01 `AttachToAssembly`: authors the one `part-of` record of `part_id` (domain vocabulary
 /// section 5.1), so the part becomes a member of `assembly_id`. The record lives with its source,
 /// the part; the assembly is only read.
