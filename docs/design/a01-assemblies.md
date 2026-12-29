@@ -13,6 +13,7 @@ and assembly UUIDs are independent; BC-ASM coverage is listed.
 beamcraft create-assembly --store ROOT --name TEXT [--new-id UUID] [--op-id UUID ...]
 beamcraft attach-to-assembly --store ROOT --id PART_UUID --assembly-id UUID [--op-id UUID ...]
 beamcraft detach-from-assembly --store ROOT --id PART_UUID [--op-id UUID ...]
+beamcraft rename-assembly --store ROOT --id UUID --name TEXT [--op-id UUID ...]
 beamcraft assemblies --store ROOT
 ```
 
@@ -83,9 +84,39 @@ no revision; replay and `OP_ID_REUSE`; delete of an assembly with parts and copy
 atomic refusals, two targets in loaded content). Unit tests cover the model commands, the
 membership decisions and `for_part_of`.
 
+## In the window (#844)
+
+The Assemblies bench edits assemblies through the model worker with the same `Edit` values as
+these commands. Clicks in the view pick parts: the first pick is the main part, a later click on a
+picked part drops it, and `Use selection` takes the current selection instead. Every button is one
+gesture, sent as one `EditAssembly` request whose edits the worker drafts and publishes together,
+as the CLI does between `batch-open` and `batch-commit`: one revision and one undo step, and a
+refused edit leaves the model as it was. Only a gesture beyond half the footprint bound of one
+revision is published in several, as `delete-selection` does.
+
+- `Create assembly`: create, attach the main part, name it main, attach the others.
+- `Add`: attach the picked parts that are not members yet.
+- `Remove`: detach the picked members. A pick inside a sub-assembly takes that sub-assembly out
+  whole, so it stays an assembly of its own. When the main part goes and others stay, the first
+  member left becomes main first (A16.1 refuses a detach of the main part); when every member
+  goes, the assembly is exploded.
+- `Add as sub`: attach the topmost assembly that holds the first pick to the chosen assembly as a
+  sub-assembly; the engine refuses a cycle.
+- `Set main`: name the first pick main, attaching it first when it is not a member.
+
+The panel lists the members by kind, main part first; a row selects its part, and `Select all`
+selects the whole assembly. In assembly selection mode a click on a part selects its topmost
+assembly with every part of its sub-assemblies.
+
+An assembly selected as a whole shows its own properties: the name, the numbering series, the
+parts, the assembly it is nested in, the number of parts and their total mass. The name is edited
+there (`Edit::Rename`, the CLI's `rename-assembly`); the series fields are the settings of the
+Numbering bench, for the whole model. The mass is the sum of the parts' current masses and is not
+shown for more than 100 parts, the limit of one properties reading.
+
 ## Not done
 
-- No rename, move or placement for an assembly; no main part; no numbering, marks or BOM
+- No move or placement for an assembly; no main part; no numbering, marks or BOM
   (A08/E03).
 - No multi-element (assembly) copy; the vocabulary leaves it undefined.
 - Replay is decided from the revision of the accepted operation, as for bolts, levels and welds:

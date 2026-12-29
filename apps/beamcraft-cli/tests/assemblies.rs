@@ -719,3 +719,32 @@ fn numbering_and_bom_count_nested_parts_once() {
     }
     assert!(!csv.contains(FRAME));
 }
+
+/// An assembly is renamed by its identity; its parts stay as they are.
+#[test]
+fn an_assembly_is_renamed_and_keeps_its_parts() {
+    let f = Fixture::new();
+    let plate = f.plate();
+    f.assembly(FRAME, "Frame");
+    f.attach(&plate, FRAME);
+    let op = "019a7bf0-0000-7000-8000-0000000000f1";
+    let rename = ["--id", FRAME, "--name", "Portal", "--op-id", op];
+    let renamed = f.ok("rename-assembly", &rename);
+    assert_eq!(text(&renamed, "outcome"), "assembly_renamed");
+    assert_eq!(text(&renamed, "element_id"), FRAME);
+    let replayed = f.ok("rename-assembly", &rename);
+    assert_eq!(text(&replayed, "outcome"), "assembly_renamed_replayed");
+    let head = f.head();
+    for (id, name, code) in [
+        (FRAME, "Portal", "INVALID_ARGUMENT"),
+        (FRAME, "", "INVALID_ARGUMENT"),
+        (plate.as_str(), "Portal", "INVALID_ARGUMENT"),
+        ("019a7bf0-0000-7000-8000-0000000000fe", "X", "NOT_FOUND"),
+    ] {
+        assert_eq!(
+            f.rejected("rename-assembly", &["--id", id, "--name", name]),
+            code
+        );
+    }
+    assert_eq!(f.head(), head, "a refusal writes no revision");
+}

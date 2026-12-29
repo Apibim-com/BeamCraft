@@ -961,6 +961,7 @@ const RECIPES: &[Recipe] = &[
     r("attach-to-assembly", "attach-to-assembly --id {spare} --assembly-id {assembly}", Bound),
     r("detach-from-assembly", "detach-from-assembly --id {pedestal}", Bound),
     r("set-main-part", "set-main-part --id {base} --assembly-id {assembly}", Bound),
+    r("rename-assembly", "rename-assembly --id {assembly} --name Portal", Bound),
     r("explode-assembly", "explode-assembly --id {assembly}", Bound),
     r("create-weld", "create-weld --name W1 --main {base} --secondary {column} --size 6 --location workshop --side both --new-id 019a7bf0-0000-7000-8000-00000000030a", Bound),
     r("update-weld", "create-weld --name W1 --main {base} --secondary {column} --size 6 --location workshop --side both --new-id 019a7bf0-0000-7000-8000-00000000030a ;; \
@@ -1613,6 +1614,7 @@ const NO_CASE: &[(&str, &str)] = &[
     ("correct-reference-units", "a reference model, which is not a part of the task"),
     ("create-assembly", "an assembly beside the one the task names"),
     ("attach-to-assembly", "a member of an assembly; the memberships the task requires stay"),
+    ("rename-assembly", "the label of an assembly; the task finds it by its identity"),
     ("set-main-part", "the main part of an assembly; the task names no main part"),
     ("update-weld", "a weld that is there already; the task names no weld"),
     ("create-bolt-group", "a bolt group over the spare plates; nothing required depends on bolts"),

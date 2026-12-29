@@ -1445,6 +1445,18 @@ pub const COMMANDS: &[Command] = &[
     entry(
         Route::Assembly,
         "assembly",
+        "rename-assembly",
+        Access::Write,
+        Ids::Common,
+        &[
+            req("--store", "ROOT"),
+            req("--id", "UUID"),
+            req("--name", "TEXT"),
+        ],
+    ),
+    entry(
+        Route::Assembly,
+        "assembly",
         "explode-assembly",
         Access::Write,
         Ids::Common,

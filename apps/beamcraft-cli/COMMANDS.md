@@ -788,6 +788,16 @@ set-main-part --store ROOT --id UUID --assembly-id UUID [--op-id UUID] [--revisi
     [--cancel-after-ms MS]
 ```
 
+### rename-assembly
+
+write.
+
+```text
+rename-assembly --store ROOT --id UUID --name TEXT [--op-id UUID] [--revision-id UUID]
+    [--actor-id UUID] [--project-id UUID] [--workspace-id UUID] [--timeout-ms MS]
+    [--cancel-after-ms MS]
+```
+
 ### explode-assembly
 
 write.

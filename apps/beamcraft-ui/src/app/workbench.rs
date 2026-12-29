@@ -1656,6 +1656,7 @@ impl App {
                     ).clicked()
                     {
                         self.selection.assembly_mode = false;
+                        self.assembly.shown = None;
                         self.selection.set(
                             beamcraft_engine::query::pick::SelectionClass::Parts,
                             true,

@@ -10,8 +10,8 @@
 //! amendment: a workshop weld under the default `assemble = auto` also joins its two parts into
 //! one assembly in the same revision — a new assembly named after the main part, or the second
 //! part attached to the main part's assembly — a conflicting membership refuses the whole
-//! command, one undo unit removes the weld and the assembly work, and deleting the weld keeps
-//! the assembly.
+//! command, one undo unit removes the weld and the assembly work, and deleting the last workshop
+//! weld between a part and the main part takes that part out of the assembly.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -572,7 +572,7 @@ fn a_second_workshop_weld_attaches_the_third_part_to_the_same_assembly() {
 }
 
 #[test]
-fn a_weld_inside_one_assembly_and_a_deleted_weld_change_no_membership() {
+fn deleting_the_last_workshop_weld_takes_the_part_out_of_the_assembly() {
     let f = Fixture::new();
     let main = f.named_plate(PART_A, "Gusset");
     let second = f.named_plate(PART_B, "Flange");
@@ -585,20 +585,28 @@ fn a_weld_inside_one_assembly_and_a_deleted_weld_change_no_membership() {
     assert_eq!(groups(&inside, "writes").len(), 7);
     let after = f.assemblies();
     assert_eq!(after, listed);
-    // Deleting a workshop weld keeps the assembly and its members.
+    // The other weld still joins the two parts, so the first delete changes no membership.
     f.ok("delete-element", &["--id", WELD_B]);
     assert_eq!(f.welds().len(), 1);
     assert_eq!(f.assemblies(), listed);
+    // The last weld takes the second part out; one part alone is no assembly.
     f.ok("delete-element", &["--id", WELD]);
     assert!(f.welds().is_empty());
+    assert!(f.assemblies().is_empty());
+    // One undo brings back the weld and the assembly together.
+    f.ok("undo-revision", &[]);
+    assert_eq!(f.welds().len(), 1);
+    assert_eq!(f.assemblies(), listed);
+    // A part joined by a weld of its own stays with the main part.
+    let third = f.named_plate(PART_C, "Rib");
+    f.amendment_weld(WELD_B, &main, &third);
+    f.ok("delete-element", &["--id", WELD]);
     let kept = f.assemblies();
     assert_eq!(kept.len(), 1);
-    assert_eq!(text(&kept[0], "name"), "Gusset");
     assert_eq!(text(&kept[0], "main"), main);
     let parts = list(&kept[0], "parts");
     assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0].string(), Ok(main.as_str()));
-    assert_eq!(parts[1].string(), Ok(second.as_str()));
+    assert!(!parts.iter().any(|p| p.string() == Ok(second.as_str())));
 }
 
 #[test]

@@ -38,7 +38,7 @@ mod update;
 mod weld;
 pub use annotation::{annotations_at, create_annotation_at};
 pub use array::{ArrayParts, array_parts_at};
-pub use assembly::{EditAssembly, assemblies_at, edit_assembly_at};
+pub use assembly::{EditAssembly, MAX_ASSEMBLY_EDITS, assemblies_at, edit_assembly_at};
 pub use bolt::{
     BoltEdit, BoltGroupListing, CatalogueFastener, EditBoltGroup, LibraryFastener, bolt_groups_at,
     edit_bolt_group_at, fastener_at, fastener_catalogue_at, list_fasteners_at,
@@ -187,7 +187,9 @@ impl Request {
     fn byte_limit(&self) -> usize {
         match self {
             Self::MatchFilter { .. } => MAX_FILTER_REQUEST,
-            Self::DeleteSelection(_) | Self::CopySelection(_) => MAX_SELECTION_REQUEST,
+            Self::DeleteSelection(_) | Self::CopySelection(_) | Self::EditAssembly(_) => {
+                MAX_SELECTION_REQUEST
+            }
             Self::PropertyBatch(_) => MAX_PROPERTY_REQUEST,
             _ => MAX_REQUEST,
         }

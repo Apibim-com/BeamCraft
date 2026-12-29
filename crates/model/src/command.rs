@@ -224,6 +224,33 @@ impl CreateAssembly {
     }
 }
 
+/// `RenameAssembly`: replaces the label of an existing assembly. Its parts and its main part do not
+/// change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenameAssembly {
+    /// The assembly to rename.
+    pub assembly_id: ElementId,
+    /// The new label.
+    pub name: String,
+}
+
+impl RenameAssembly {
+    /// SHA-256 of a versioned, length-prefixed encoding of the request. The label follows the F04
+    /// rule (`DV-BASE-003`); that the target exists and is an assembly is the engine's decision.
+    pub fn content_fingerprint(&self) -> Result<ContentDigest, CommandError> {
+        check_label(&self.name)?;
+        let mut bytes = Vec::with_capacity(64 + self.name.len());
+        bytes.extend_from_slice(b"BeamCraft/A01/RenameAssembly/v1\0");
+        bytes.extend_from_slice(self.assembly_id.as_bytes());
+        bytes.extend_from_slice(&(self.name.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(self.name.as_bytes());
+        Sha256::digest(&bytes).map_err(|_| {
+            CommandError::new(ErrorCode::LimitExceeded, "content", "content is too large")
+                .with_rule("DV-LIM-001")
+        })
+    }
+}
+
 /// A01 `AttachToAssembly`: authors the one `part-of` record of `part_id` (domain vocabulary
 /// section 5.1), so the part becomes a member of `assembly_id`. The record lives with its source,
 /// the part; the assembly is only read.
@@ -335,8 +362,8 @@ impl DetachFromAssembly {
     }
 }
 
-/// The F04 label rule of a level.
-fn check_level_name(name: &str) -> Result<(), CommandError> {
+/// The F04 label rule of a level or a renamed assembly.
+fn check_label(name: &str) -> Result<(), CommandError> {
     if label_is_valid(name) {
         return Ok(());
     }
@@ -398,7 +425,7 @@ impl UpdateLevel {
             ));
         }
         if let Some(name) = &self.name {
-            check_level_name(name)?;
+            check_label(name)?;
         }
         if let Some(elevation_mm) = self.elevation_mm {
             check_level_elevation(elevation_mm)?;
@@ -457,7 +484,7 @@ impl CreateLevel {
     /// finite (`NON_FINITE_NUMBER`) and within the coordinate cap (`LIMIT_EXCEEDED`). Whether the
     /// identity is free (`DUPLICATE_ID`) is the engine's decision.
     pub fn validate_arguments(&self) -> Result<(), CommandError> {
-        check_level_name(&self.name)?;
+        check_label(&self.name)?;
         check_level_elevation(self.elevation_mm)
     }
 
