@@ -19,7 +19,7 @@
 use crate::footprint::Footprint;
 use beamcraft_model::command::{
     AttachToAssembly, CommandError, DetachFromAssembly, ExplodeAssembly, RenameAssembly,
-    SetAssemblyMainPart,
+    SetAssemblyMainPart, SetAssemblySeries,
 };
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::ElementId;
@@ -291,19 +291,52 @@ impl Membership {
 
     /// Decides a rename: the target exists and is an assembly.
     pub fn rename(&self, command: &RenameAssembly) -> Result<Footprint, CommandError> {
-        match self.kind(&command.assembly_id) {
+        self.label_write(command.assembly_id)
+    }
+
+    /// Decides a numbering series: its values are ones the numbering takes, and the target exists
+    /// and is an assembly.
+    pub fn set_series(&self, command: &SetAssemblySeries) -> Result<Footprint, CommandError> {
+        crate::numbering::check_series(
+            &crate::numbering::Series {
+                prefix: command.prefix.clone(),
+                start: u64::from(command.start),
+            },
+            true,
+        )
+        .map_err(|e| error(ErrorCode::InvalidArgument, "series", e.0))?;
+        self.label_write(command.assembly_id)
+    }
+
+    fn label_write(&self, assembly: ElementId) -> Result<Footprint, CommandError> {
+        match self.kind(&assembly) {
             None => Err(error(
                 ErrorCode::NotFound,
                 "assembly_id",
                 "the assembly is not in the head revision",
             )),
-            Some(PartKind::Assembly) => Footprint::for_assembly_rename(command.assembly_id),
+            Some(PartKind::Assembly) => Footprint::for_assembly_rename(assembly),
             Some(_) => Err(error(
                 ErrorCode::InvalidArgument,
                 "assembly_id",
                 "the target is not an assembly",
             )),
         }
+    }
+
+    /// The direct part of `assembly` that is `part` or holds it at any depth; `None` when the
+    /// part is not in that assembly.
+    pub fn member_holding(&self, assembly: &ElementId, part: ElementId) -> Option<ElementId> {
+        let mut member = part;
+        // The stored graph has no cycle; the bound only keeps a damaged one from looping.
+        for _ in 0..=self.kinds.len() {
+            let parent = self.parent(&member)?;
+            if parent == *assembly {
+                return Some(member);
+            }
+            member = parent;
+        }
+        None
     }
 
     /// Decides an explode (A16): the target exists and is an assembly; its direct parts lose

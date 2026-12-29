@@ -567,7 +567,7 @@ impl Footprint {
         Ok(footprint)
     }
 
-    /// The footprint of `RenameAssembly`: only the assembly's label group is written; its
+    /// The footprint of `RenameAssembly` and `SetAssemblySeries`: only the assembly's label group is written; its
     /// lifecycle and its label are read, so a concurrent delete or rename must conflict.
     pub fn for_assembly_rename(assembly: ElementId) -> Result<Self, CommandError> {
         let entry = |group| Entry {

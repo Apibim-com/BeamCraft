@@ -40,6 +40,9 @@ A and C and attaches C to the assembly of A, and so on.
   dissolved, unless it is nested in another one. Members that no weld joins, attached by hand, are
   not touched, except that deleting a weld of such a member counts as for any other. Changing a
   weld from workshop to site does not change the assembly.
+* **Dissolving an assembly deletes its workshop welds**, in the same revision and undo unit: they are
+  what holds it together. The edges that groove welds had cut become whole again. A site weld stays,
+  and so does a weld inside a sub-assembly, which stays an assembly.
 * **Undo** removes the weld and whatever assembly and memberships the same command created, as one
   unit.
 * A refused assembly step (a conflict, a cycle, a missing assembly) refuses the whole command and
@@ -71,6 +74,8 @@ Positive:
 4. A site weld of two free parts creates no assembly.
 5. Deleting the last workshop weld between a part and the main part takes the part out of the
    assembly; another weld that still joins them keeps it. One undo brings back both.
+6. Dissolving an assembly deletes the workshop welds between its parts and keeps a site weld. One undo
+   brings back the assembly and the welds.
 
 Negative (each changes nothing):
 

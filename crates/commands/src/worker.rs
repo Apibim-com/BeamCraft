@@ -51,7 +51,8 @@ pub use drawing::{
 };
 pub use element::{
     ChangedElement, CopyPart, CopySelection, DeleteElement, DeleteSelection, SelectionCopied,
-    copy_part_at, copy_selection_at, delete_element_at, delete_selection_at,
+    TransformParts, copy_part_at, copy_selection_at, delete_element_at, delete_selection_at,
+    transform_parts_at,
 };
 pub use fabrication::{
     CuttingLine, CuttingPlane, CuttingPolygon, EdgeChamfer, FabricatePart, FabricationEdit,
@@ -117,6 +118,7 @@ enum Request {
     DeleteSelection(DeleteSelection),
     CopyPart(CopyPart),
     CopySelection(CopySelection),
+    TransformParts(TransformParts),
     ArrayParts(ArrayParts),
     CreateWeld(Box<NewWeld>),
     UpdateWeld(Box<WeldPatch>),
@@ -187,9 +189,10 @@ impl Request {
     fn byte_limit(&self) -> usize {
         match self {
             Self::MatchFilter { .. } => MAX_FILTER_REQUEST,
-            Self::DeleteSelection(_) | Self::CopySelection(_) | Self::EditAssembly(_) => {
-                MAX_SELECTION_REQUEST
-            }
+            Self::DeleteSelection(_)
+            | Self::CopySelection(_)
+            | Self::TransformParts(_)
+            | Self::EditAssembly(_) => MAX_SELECTION_REQUEST,
             Self::PropertyBatch(_) => MAX_PROPERTY_REQUEST,
             _ => MAX_REQUEST,
         }
@@ -218,6 +221,7 @@ enum Reply {
     SelectionDeleted(ChangedElement),
     CopiedPart(ChangedElement),
     SelectionCopied(SelectionCopied),
+    PartsTransformed(ChangedElement),
     ArrayCreated {
         copies: usize,
     },
@@ -437,6 +441,7 @@ fn exchange(
             | Request::DeleteSelection(_)
             | Request::CopyPart(_)
             | Request::CopySelection(_)
+            | Request::TransformParts(_)
             | Request::ArrayParts(_)
             | Request::CreateWeld(_)
             | Request::UpdateWeld(_)
@@ -950,6 +955,7 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::DeleteSelection(request) => element::delete_selection(&request),
         Request::CopyPart(request) => element::copy_part(&request),
         Request::CopySelection(request) => element::copy_selection(&request),
+        Request::TransformParts(request) => element::transform_parts(request),
         Request::ArrayParts(request) => array::commit(request),
         Request::CreateWeld(request) => weld::commit(*request),
         Request::UpdateWeld(request) => weld::update(*request),

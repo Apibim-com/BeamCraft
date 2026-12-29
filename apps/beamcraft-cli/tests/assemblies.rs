@@ -748,3 +748,59 @@ fn an_assembly_is_renamed_and_keeps_its_parts() {
     }
     assert_eq!(f.head(), head, "a refusal writes no revision");
 }
+
+#[test]
+fn an_assembly_has_a_numbering_series_of_its_own() {
+    let f = Fixture::new();
+    let assembly = |name: &str| {
+        let part = f.plate();
+        let created = f.ok("create-assembly", &["--name", name]);
+        let id = text(
+            at(&created, &["assemblies"])
+                .array()
+                .unwrap()
+                .last()
+                .unwrap(),
+            "id",
+        );
+        f.ok("attach-to-assembly", &["--id", &part, "--assembly-id", &id]);
+        id
+    };
+    let (first, second) = (assembly("One"), assembly("Two"));
+    let marks = || -> Vec<String> {
+        let mut marks: Vec<String> = at(&f.ok("preview-numbering", &[]), &["groups"])
+            .array()
+            .unwrap()
+            .iter()
+            .filter(|g| text(g, "kind") == "assembly")
+            .map(|g| text(g, "position"))
+            .collect();
+        marks.sort();
+        marks
+    };
+    assert_eq!(marks(), ["A-1"], "equal assemblies share a mark");
+    let set = ["--id", second.as_str(), "--series", "FR:10"];
+    let done = f.ok("set-assembly-series", &set);
+    assert_eq!(text(&done, "outcome"), "assembly_series_set");
+    assert_eq!(marks(), ["A-1", "FR-10"]);
+    let listed = f.ok("assemblies", &[]);
+    for row in at(&listed, &["assemblies"]).array().unwrap() {
+        let own = text(row, "id") == second;
+        assert_eq!(
+            row.get("series").unwrap().string().ok(),
+            own.then_some("FR:10")
+        );
+    }
+    for (id, series) in [
+        (first.as_str(), "FR"),
+        (&first, "F R:1"),
+        (&first, "FR:-1"),
+        (&second, "FR:10"),
+    ] {
+        assert_eq!(
+            f.rejected("set-assembly-series", &["--id", id, "--series", series]),
+            "INVALID_ARGUMENT",
+            "{series}"
+        );
+    }
+}
