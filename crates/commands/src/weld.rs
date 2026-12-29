@@ -16,7 +16,7 @@
 //! Under the amendment a workshop weld (`assemble = auto`, the default) also joins its two parts
 //! into one assembly in the same revision: one transaction and one undo unit for the weld and
 //! the assembly work. Deleting the weld takes the parts it alone joined out of the assembly again
-//! ([`without_weld`]); an edit of its location changes no assembly.
+//! (`without_weld`); an edit of its location changes no assembly.
 //!
 //! Replay of an `op_id` is decided from the revision the host ledger recorded for it: a creation
 //! is a replay only when that revision created exactly this weld (present there, absent from the
