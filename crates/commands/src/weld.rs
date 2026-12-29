@@ -583,13 +583,18 @@ fn weld_record(solid: &steel::engine::weld::WeldSolid) -> Result<QuantityRecord,
     })
 }
 
-/// The welds of the verified head (empty for a store without a revision).
+/// The welds of the verified head, with what an open batch has drafted over it (empty for a store
+/// without a revision).
 pub fn welds(store: &RevisionStore) -> Result<Vec<WeldView>, Refusal> {
     let revision = match store.open() {
         Ok(revision) => revision,
         Err(RevisionError::NoRevision) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    if session::draft::is_open() {
+        let base = crate::assembly::drafted_base(store, &revision)?;
+        return Ok(model_of(&open_base(&base)?, &control())?.welds);
+    }
     welds_revision(&revision)
 }
 
@@ -1113,6 +1118,37 @@ pub(crate) fn without_weld(
         }
     }
     Ok(grooved)
+}
+
+/// The deletion of every workshop weld between two parts that come `apart`, with the edges those
+/// welds had cut whole again.
+pub(crate) fn without_welds_between(
+    base_request: &OpenRequest,
+    control: &Control,
+    op_id: OpId,
+    apart: &dyn Fn(ElementId, ElementId) -> bool,
+) -> Result<Grooved, Refusal> {
+    let model = model_of(base_request, control)?;
+    let gone: Vec<Regroove<'_>> = model
+        .welds
+        .iter()
+        .filter(|weld| weld.spec.location == WeldLocation::Workshop)
+        .filter(|weld| apart(weld.main, weld.secondary))
+        .map(|weld| Regroove {
+            id: weld.id,
+            parts: [weld.main, weld.secondary],
+            spec: &weld.spec,
+            runs: &[],
+        })
+        .collect();
+    let mut out = regroove(base_request, control, op_id, &gone, &[], None)?;
+    for weld in &gone {
+        out.changes.push(Change::Delete {
+            id: weld.id.to_string(),
+        });
+        out.footprint = out.footprint.union(Footprint::for_delete(weld.id)?)?;
+    }
+    Ok(out)
 }
 
 /// Adds the solids of the committed welds to the scene of a decoded head.
