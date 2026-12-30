@@ -528,6 +528,7 @@ impl App {
     /// view opened before comes back as the user left it; its render mode, grid guides, hidden
     /// kinds and, for a plan or an elevation, plane (the input frame) come from the view.
     pub(crate) fn activate_view(&mut self, id: Option<Uuid7>) {
+        self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
         let default = self.default_view_id();
         let id = id.or(default);
         if self.views.active_pane().is_some_and(|p| p.view == id) {
@@ -1573,13 +1574,16 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        if self.views.tab != BrowserTab::Views {
-            ui.label(
-                egui::RichText::new("Not listed in this browser yet.")
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-            return;
+        match self.views.tab {
+            BrowserTab::Views => {}
+            BrowserTab::Drawings => {
+                self.drawings_browser_tab(ui);
+                return;
+            }
+            BrowserTab::Schedules => {
+                self.schedules_browser_tab(ui);
+                return;
+            }
         }
         // One row: the search field, then the new-folder button and the filter menu. A filter
         // that is on lights the funnel, so a short list never looks like a missing view.

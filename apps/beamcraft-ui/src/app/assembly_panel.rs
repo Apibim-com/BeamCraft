@@ -29,6 +29,8 @@ pub(crate) struct AssemblyRow {
     pub(crate) parts: Vec<String>,
     /// Its own numbering series, as prefix and start number.
     pub(crate) series: Option<(String, u32)>,
+    /// Approved assembly mark from numbering (A09), when numbered (#846).
+    pub(crate) mark: Option<String>,
 }
 
 impl From<AssemblyView> for AssemblyRow {
@@ -40,6 +42,7 @@ impl From<AssemblyView> for AssemblyRow {
             main: row.main.map(|id| id.to_string()),
             parts: row.parts.into_iter().map(|id| id.to_string()).collect(),
             series: row.series,
+            mark: row.mark,
         }
     }
 }
@@ -916,6 +919,7 @@ impl App {
             kit::section(ui, "assembly", "Identity", true, |ui| {
                 kit::mark_next_changed(ui, typed.name != stored.name);
                 super::field(ui, "Name", &mut typed.name);
+                kit::prop_info(ui, "Assembly mark", row.mark.as_deref(), "Not numbered");
             });
             kit::section(ui, "assembly", "Numbering series", true, |ui| {
                 kit::mark_next_changed(ui, typed.prefix != stored.prefix);
@@ -1026,6 +1030,7 @@ mod tests {
             main: main.map(str::to_owned),
             parts: parts.iter().map(|p| (*p).to_owned()).collect(),
             series: None,
+            mark: None,
         }
     }
 

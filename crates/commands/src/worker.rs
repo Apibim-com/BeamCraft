@@ -34,6 +34,7 @@ mod numbering;
 mod pass;
 mod property_batch;
 mod reference;
+mod tables;
 mod update;
 mod weld;
 pub use annotation::{annotations_at, create_annotation_at};
@@ -46,8 +47,14 @@ pub use bolt::{
 pub use contour::{EditContour, edit_contour_at};
 pub use definition::{NewProfile, define_profile_at};
 pub use drawing::{
-    DrawingChange, DrawingExport, DrawingHead, DrawingVersion, EditDrawing, Paper, PaperView,
-    drawing_at, drawing_versions_at, edit_drawing_at, export_drawing_at,
+    CanvasDimension, CanvasDrafting, CanvasEdge, CanvasLayer, CanvasPartInfo, CanvasView,
+    CanvasViewKind, CreateDrawingRequest, DrawingCanvas, DrawingChange, DrawingExport, DrawingHead,
+    DrawingSheetExport, DrawingSummary, DrawingVersion, EditDrawing, EditableDetail,
+    EditableSection, EditableView, Paper, PaperView, RefreshDrawingRequest, SaveDrawingDrafting,
+    SaveDrawingExtras, SaveDrawingViews, create_drawing_at, delete_drawing_at, drawing_at,
+    drawing_versions_at, edit_drawing_at, export_drawing_at, export_drawing_sheet_at,
+    list_project_drawings_at, open_drawing_at, refresh_drawing_at, save_drawing_drafting_at,
+    save_drawing_extras_at, save_drawing_views_at,
 };
 pub use element::{
     ChangedElement, CopyPart, CopySelection, DeleteElement, DeleteSelection, SelectionCopied,
@@ -75,6 +82,10 @@ pub use property_batch::{PropertyBatch, PropertyChange, property_batch_at};
 pub use reference::{
     EditReference, ReferenceEdit, ReferencePosition, ReferenceUnits, edit_reference_at,
     references_at,
+};
+pub use tables::{
+    SavedScheduleInfo, ScheduleCatalog, ScheduleEdit, TableData, TableExport, TableExportFormat,
+    TablePreset, TableQuery, edit_schedule_at, export_table_at, list_schedules_at, query_table_at,
 };
 pub use update::{Properties, Replace, UpdatePart, update_part_at};
 pub use weld::{
@@ -169,6 +180,29 @@ enum Request {
     },
     EditDrawing(EditDrawing),
     ExportDrawing(DrawingExport),
+    ListProjectDrawings {
+        store: PathBuf,
+    },
+    CreateDrawing(Box<CreateDrawingRequest>),
+    OpenDrawing {
+        directory: PathBuf,
+        model_store: Option<PathBuf>,
+    },
+    RefreshDrawing(RefreshDrawingRequest),
+    SaveDrawingViews(Box<SaveDrawingViews>),
+    SaveDrawingDrafting(Box<SaveDrawingDrafting>),
+    SaveDrawingExtras(Box<SaveDrawingExtras>),
+    ExportDrawingSheet(DrawingSheetExport),
+    DeleteDrawing {
+        store: PathBuf,
+        directory: PathBuf,
+    },
+    QueryTable(TableQuery),
+    ListSchedules {
+        store: PathBuf,
+    },
+    EditSchedule(ScheduleEdit),
+    ExportTable(TableExport),
     MatchFilter {
         store: String,
         rule: String,
@@ -193,7 +227,11 @@ impl Request {
             | Self::CopySelection(_)
             | Self::TransformParts(_)
             | Self::EditAssembly(_) => MAX_SELECTION_REQUEST,
-            Self::PropertyBatch(_) => MAX_PROPERTY_REQUEST,
+            Self::PropertyBatch(_)
+            | Self::SaveDrawingViews(_)
+            | Self::SaveDrawingDrafting(_)
+            | Self::SaveDrawingExtras(_)
+            | Self::EditSchedule(_) => MAX_PROPERTY_REQUEST,
             _ => MAX_REQUEST,
         }
     }
@@ -247,6 +285,13 @@ enum Reply {
     DrawingHead(Box<DrawingHead>),
     DrawingVersions(Vec<DrawingVersion>),
     DrawingExported(usize),
+    ProjectDrawings(Vec<DrawingSummary>),
+    DrawingCanvas(Box<DrawingCanvas>),
+    DrawingDeleted,
+    TableData(Box<TableData>),
+    ScheduleCatalog(ScheduleCatalog),
+    ScheduleEdited(String),
+    TableExported(usize),
     LevelEdited {
         moved: usize,
     },
@@ -461,6 +506,15 @@ fn exchange(
             | Request::PropertyBatch(_)
             | Request::EditDrawing(_)
             | Request::ExportDrawing(_)
+            | Request::CreateDrawing(_)
+            | Request::RefreshDrawing(_)
+            | Request::SaveDrawingViews(_)
+            | Request::SaveDrawingDrafting(_)
+            | Request::SaveDrawingExtras(_)
+            | Request::ExportDrawingSheet(_)
+            | Request::DeleteDrawing { .. }
+            | Request::EditSchedule(_)
+            | Request::ExportTable(_)
     );
     let mut bytes = MAGIC.to_vec();
     serde_json::to_writer(&mut bytes, &request).map_err(|_| malformed())?;
@@ -988,6 +1042,22 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::DrawingVersions { directory } => drawing::versions(&directory),
         Request::EditDrawing(request) => drawing::commit(request),
         Request::ExportDrawing(request) => drawing::export(&request),
+        Request::ListProjectDrawings { store } => drawing::list_project_drawings(&store),
+        Request::CreateDrawing(request) => drawing::create_drawing(*request),
+        Request::OpenDrawing {
+            directory,
+            model_store,
+        } => drawing::open_drawing(&directory, model_store.as_deref()),
+        Request::RefreshDrawing(request) => drawing::refresh_drawing(request),
+        Request::SaveDrawingViews(request) => drawing::save_views(*request),
+        Request::SaveDrawingDrafting(request) => drawing::save_drafting(*request),
+        Request::SaveDrawingExtras(request) => drawing::save_extras(*request),
+        Request::ExportDrawingSheet(request) => drawing::export_sheet(request),
+        Request::DeleteDrawing { store, directory } => drawing::delete_drawing(&store, &directory),
+        Request::QueryTable(request) => tables::query(&request),
+        Request::ListSchedules { store } => tables::list_schedules(&store),
+        Request::EditSchedule(request) => tables::edit_schedule(&request),
+        Request::ExportTable(request) => tables::export(&request),
         Request::MatchFilter {
             store,
             rule,

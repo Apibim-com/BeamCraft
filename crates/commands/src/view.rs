@@ -111,6 +111,16 @@ pub struct ElementClass {
     pub class: i32,
 }
 
+/// An approved numbering mark from the pinned view (#846).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ElementMark {
+    /// Element identity (part or assembly).
+    #[serde(with = "identity")]
+    pub id: ElementId,
+    /// Formatted position mark (for example `B1`, `PL2`, `A1`).
+    pub mark: String,
+}
+
 /// Guides and per-element display inputs of one inspected revision.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ViewGuides {
@@ -122,6 +132,9 @@ pub struct ViewGuides {
     pub classes: Vec<ElementClass>,
     /// Bolt groups whose bolts are too short for the pack they clamp.
     pub short_bolts: Vec<crate::bolt::ShortBolts>,
+    /// Approved numbering marks on parts and assemblies, in identity order.
+    #[serde(default)]
+    pub marks: Vec<ElementMark>,
 }
 
 /// Projects the verified grids into shared display records.
@@ -191,6 +204,26 @@ pub fn guides(inspection: &Inspection) -> Result<ViewGuides, Refusal> {
             })
             .collect(),
         short_bolts: inspection.short_bolts.clone(),
+        marks: inspection
+            .marks
+            .iter()
+            .map(|stored| {
+                use beamcraft_engine::numbering::{GroupKind, PartKind};
+                let kind = if inspection
+                    .elements
+                    .get(&stored.id)
+                    .is_some_and(|meta| meta.kind == "assembly")
+                {
+                    GroupKind::Assembly
+                } else {
+                    GroupKind::Part(PartKind::Beam)
+                };
+                ElementMark {
+                    id: stored.id,
+                    mark: stored.mark.text(kind),
+                }
+            })
+            .collect(),
     })
 }
 

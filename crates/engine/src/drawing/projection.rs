@@ -399,6 +399,107 @@ fn body_edges(
     })
 }
 
+/// Projects any supported steel part (beam, column, or plate) into `view`'s paper space
+/// using its evaluated face boundaries (showing plate contours, holes, and cut members).
+/// Unlike [`resolve_members`], this helper does not enforce the frozen member-only D04
+/// contract and returns an empty edge list when `element` is absent or unsupported.
+pub fn resolve_part_view(
+    element: ElementId,
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<ProjectedEdge>, CommandError> {
+    let Some(world) = any_part_world_edges(element, snapshot) else {
+        return Ok(Vec::new());
+    };
+    let mut edges = Vec::with_capacity(world.len());
+    for (id, ends) in world {
+        let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
+        let [[ax, ay], [bx, by]] = paper_mm;
+        if (ax - bx).hypot(ay - by) >= ABSOLUTE_FLOOR_MM {
+            edges.push(ProjectedEdge {
+                feature: id,
+                paper_mm,
+            });
+        }
+    }
+    Ok(edges)
+}
+
+/// Clips any supported steel part (beam, column, or plate) against `section`'s cut plane,
+/// returning its visible edges and closed cut contour in paper millimetres.
+pub fn resolve_part_section(
+    element: ElementId,
+    section: &SectionSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    let Some(world) = any_part_world_edges(element, snapshot) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (edges, crossings) = section_member(section, world)?;
+    Ok((edges, cut_contour(crossings)))
+}
+
+/// Magnifies any supported steel part from `parent` inside `detail`'s circular region.
+pub fn resolve_part_detail(
+    element: ElementId,
+    parent: &ViewSpec,
+    detail: &DetailSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<ProjectedEdge>, CommandError> {
+    let parent_edges = resolve_part_view(element, parent, snapshot)?;
+    let ratio = parent.scale_denominator / detail.scale_denominator;
+    let [cx, cy] = detail.center_paper_mm;
+    let [ox, oy] = detail.paper_origin_mm;
+    let mut mapped = Vec::new();
+    for edge in parent_edges {
+        let Some([a, b]) = clip_disk_segment(
+            edge.paper_mm[0],
+            edge.paper_mm[1],
+            detail.center_paper_mm,
+            detail.radius_mm,
+        ) else {
+            continue;
+        };
+        let to_detail = |[x, y]: [f64; 2]| bounded([ox + (x - cx) * ratio, oy + (y - cy) * ratio]);
+        mapped.push(ProjectedEdge {
+            feature: edge.feature,
+            paper_mm: [to_detail(a)?, to_detail(b)?],
+        });
+    }
+    Ok(mapped)
+}
+
+fn any_part_world_edges(element: ElementId, snapshot: &ViewSnapshot) -> Option<MemberEdges> {
+    let owner = snapshot.element(&element)?;
+    match BodyKind::of(owner.kind)? {
+        BodyKind::Member => match member_edges(element, snapshot).ok()? {
+            MemberWireframe::Box(edges) | MemberWireframe::Boundary(edges) => Some(edges),
+        },
+        BodyKind::Plate => {
+            if BoxFeatures::world(snapshot, owner).is_none()
+                && let Ok(boundary) = face_boundary_edges(owner, snapshot)
+                && boundary.len() <= BOUNDARY_WIREFRAME_BUDGET
+            {
+                return Some(boundary);
+            }
+            let features = list_features(snapshot, &element).ok()?;
+            let mut edges = Vec::with_capacity(12);
+            for id in features
+                .into_iter()
+                .filter(|id| id.kind() == FeatureKind::Edge)
+            {
+                let found = lookup_feature(snapshot, &id.to_string()).ok()?;
+                let FeatureGeometry::Edge { ends, .. } = found.world else {
+                    continue;
+                };
+                edges.push((id, ends));
+            }
+            (!edges.is_empty()).then_some(edges)
+        }
+        _ => None,
+    }
+}
+
 /// Resolves one placed or primary view of an admitted document from its exact pinned snapshot:
 /// the view shows exactly what its basis shows over the captured source, nothing more. A view
 /// outside the document refuses; a stale snapshot refuses before geometry; missing or

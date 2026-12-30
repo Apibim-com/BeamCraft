@@ -60,6 +60,8 @@ pub(crate) enum Bench {
     Assembly,
     /// Preview and approve part and assembly numbering (#846).
     Numbering,
+    /// Create a Single-part (W), Assembly (A) or General Arrangement (GA) drawing (#847).
+    CreateDrawing,
     /// Attach, move and configure read-only USD reference models (#850).
     Reference,
     /// D06 annotations: place dimensions, marks and leaders, watch their binding states.
@@ -106,6 +108,7 @@ impl Bench {
             | Self::Bolt
             | Self::Assembly
             | Self::Numbering
+            | Self::CreateDrawing
             | Self::Reference
             | Self::Annotations
             | Self::View
@@ -123,6 +126,7 @@ pub(crate) enum RibbonTab {
     Steel,
     Edit,
     View,
+    Drawings,
     Manage,
 }
 
@@ -552,6 +556,7 @@ impl App {
                     self.numbering_preview();
                 }
             }
+            Bench::CreateDrawing => {}
             Bench::Reference => self.reference_load(),
             Bench::Annotations => {}
             Bench::View => {}
@@ -661,6 +666,10 @@ impl App {
 
     /// The ribbon of tools.
     pub(crate) fn ribbon(&mut self, ui: &mut Ui) {
+        if self.drawing_workspace.in_drawing() {
+            self.drawing_ribbon(ui);
+            return;
+        }
         let palette = Palette::current(ui);
         egui::Panel::top("ribbon-families")
             .exact_size(28.0)
@@ -685,6 +694,7 @@ impl App {
                         (RibbonTab::Steel, "Steel"),
                         (RibbonTab::Edit, "Edit"),
                         (RibbonTab::View, "View"),
+                        (RibbonTab::Drawings, "Drawings"),
                         (RibbonTab::Manage, "Manage"),
                     ] {
                         let response = ui.add(
@@ -1061,6 +1071,12 @@ impl App {
                                 self.picked_record = None;
                             }
                         }
+                        if tool_button(ui, Icon::Numbering, "Part marks", self.show_marks, has_pane)
+                            .on_hover_text("Overlay approved part and assembly marks in the 3D view")
+                            .clicked()
+                        {
+                            self.show_marks = !self.show_marks;
+                        }
                     });
                     group(ui, "Colour", &mut |ui| {
                         if tool_button(ui, Icon::Filter, "Filters", self.views.filter_edit.is_some(), true)
@@ -1104,6 +1120,126 @@ impl App {
                             }
                             if tool_button(ui, Icon::Fit, "Fit model", false, has_pane).clicked() {
                                 self.pending_fit = true;
+                            }
+                        });
+                    }
+                    if self.ribbon_tab == RibbonTab::Drawings {
+                        use beamcraft_commands::drawing::extras::DrawingKind;
+                        group(ui, "Numbering", &mut |ui| {
+                            if tool_button(
+                                ui,
+                                Icon::Numbering,
+                                "Number model",
+                                false,
+                                store_free,
+                            )
+                            .on_hover_text("Run numbering preview on all parts and assemblies")
+                            .clicked()
+                            {
+                                pick = Some(Bench::Numbering);
+                                self.numbering_preview();
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::Table,
+                                "Settings",
+                                bench == Bench::Numbering,
+                                store_free,
+                            )
+                            .on_hover_text("Configure numbering prefixes, start numbers and approve")
+                            .clicked()
+                            {
+                                pick = Some(Bench::Numbering);
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::Callout,
+                                "Part marks",
+                                self.show_marks,
+                                has_pane,
+                            )
+                            .on_hover_text("Show or hide part and assembly marks in the 3D view")
+                            .clicked()
+                            {
+                                self.show_marks = !self.show_marks;
+                            }
+                        });
+                        group(ui, "Create drawing", &mut |ui| {
+                            if tool_button(
+                                ui,
+                                Icon::Sheet,
+                                "Single-part",
+                                bench == Bench::CreateDrawing
+                                    && self.drawing_workspace.create.kind
+                                        == DrawingKind::SinglePart,
+                                store_free,
+                            )
+                            .on_hover_text(
+                                "Create a Single-part drawing (W) from the selected member or plate",
+                            )
+                            .clicked()
+                            {
+                                self.start_create_drawing(DrawingKind::SinglePart);
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::Assembly,
+                                "Assembly",
+                                bench == Bench::CreateDrawing
+                                    && self.drawing_workspace.create.kind == DrawingKind::Assembly,
+                                store_free,
+                            )
+                            .on_hover_text(
+                                "Create an Assembly drawing (A) from the selected steel assembly",
+                            )
+                            .clicked()
+                            {
+                                self.start_create_drawing(DrawingKind::Assembly);
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::ViewFrame,
+                                "GA drawing",
+                                bench == Bench::CreateDrawing
+                                    && self.drawing_workspace.create.kind
+                                        == DrawingKind::GeneralArrangement,
+                                store_free,
+                            )
+                            .on_hover_text(
+                                "Create a General Arrangement (GA) drawing of the full model",
+                            )
+                            .clicked()
+                            {
+                                self.start_create_drawing(DrawingKind::GeneralArrangement);
+                            }
+                        });
+                        group(ui, "Browser", &mut |ui| {
+                            if tool_button(
+                                ui,
+                                Icon::Sheet,
+                                "Drawings",
+                                self.views.tab == crate::views::BrowserTab::Drawings,
+                                store_free,
+                            )
+                            .on_hover_text("Show project drawings in Project Browser (Ctrl+L)")
+                            .clicked()
+                            {
+                                self.focus_drawings_browser();
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::Table,
+                                "Schedules",
+                                self.drawing_workspace.in_schedule()
+                                    || self.views.tab == crate::views::BrowserTab::Schedules,
+                                store_free,
+                            )
+                            .on_hover_text(
+                                "Open Part Lists, Material Summaries, Assembly Lists and custom schedules",
+                            )
+                            .clicked()
+                            {
+                                self.open_tables_manager();
                             }
                         });
                     }
@@ -1173,6 +1309,28 @@ impl App {
                             }
                         });
                         group(ui, "Drawings", &mut |ui| {
+                            if tool_button(
+                                ui,
+                                Icon::Sheet,
+                                "Drawings",
+                                self.views.tab == crate::views::BrowserTab::Drawings,
+                                store_free,
+                            )
+                            .clicked()
+                            {
+                                self.focus_drawings_browser();
+                            }
+                            if tool_button(
+                                ui,
+                                Icon::Table,
+                                "Schedules",
+                                self.drawing_workspace.in_schedule(),
+                                store_free,
+                            )
+                            .clicked()
+                            {
+                                self.open_tables_manager();
+                            }
                             if tool_button(ui, Icon::Sheet, "Sheet editor", self.sheet_editor.open, store_free)
                                 .clicked()
                             {
@@ -1296,6 +1454,26 @@ impl App {
                     ],
                     Stroke::new(1.0, palette.rule),
                 );
+                if self.drawing_workspace.in_drawing() {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.set_max_width(ui.available_width());
+                            self.drawing_inspector(ui);
+                        });
+                    return;
+                }
+                if self.drawing_workspace.in_schedule() {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.set_max_width(ui.available_width());
+                            self.schedule_inspector(ui);
+                        });
+                    return;
+                }
                 if self.bench == Bench::Grid
                     || self.bench == Bench::Select && self.grid_edit.is_some()
                 {
@@ -1317,6 +1495,7 @@ impl App {
                         | Bench::Weld
                         | Bench::Assembly
                         | Bench::Numbering
+                        | Bench::CreateDrawing
                         | Bench::Reference
                         | Bench::Array
                         | Bench::Fit
@@ -1351,6 +1530,7 @@ impl App {
                             Bench::Weld => self.weld_actions(ui),
                             Bench::Assembly => self.assembly_actions(ui),
                             Bench::Numbering => self.numbering_actions(ui),
+                            Bench::CreateDrawing => self.create_drawing_actions(ui),
                             Bench::Reference => self.reference_actions(ui),
                             Bench::Array => self.array_actions(ui),
                             Bench::Fit => self.fit_actions(ui),
@@ -1424,6 +1604,7 @@ impl App {
                             Bench::Bolt => self.bolt_panel(ui),
                             Bench::Assembly => self.assembly_panel(ui),
                             Bench::Numbering => self.numbering_panel(ui),
+                            Bench::CreateDrawing => self.create_drawing_panel(ui),
                             Bench::Reference => self.reference_panel(ui),
                             Bench::Annotations => self.annotation_panel(ui),
                             Bench::View => self.view_panel(ui),
@@ -1437,6 +1618,23 @@ impl App {
     /// publication, whose result and refusal must be readable long after the dialog closed
     /// (issue 569 item 16).
     pub(crate) fn status_note(&self) -> Option<Result<&str, &str>> {
+        if self.drawing_workspace.in_drawing() {
+            if let Some(note) = &self.drawing_workspace.note {
+                return Some(note.as_ref().map(String::as_str).map_err(String::as_str));
+            }
+            return Some(Ok(self
+                .drawing_workspace
+                .tool
+                .prompt(&self.drawing_workspace.step)));
+        }
+        if self.drawing_workspace.in_schedule() {
+            if let Some(note) = &self.tables.note {
+                return Some(note.as_ref().map(String::as_str).map_err(String::as_str));
+            }
+            return Some(Ok(
+                "Click a schedule in Project Browser, export CSV/HTML, or insert into an open drawing.",
+            ));
+        }
         let bench_note = match self.bench {
             Bench::View => self.views.note.as_ref(),
             Bench::Bolt => self.tool_note.as_ref().or(self.bolt.note.as_ref()),
@@ -1445,6 +1643,7 @@ impl App {
             Bench::Pass => self.pass.note.as_ref(),
             Bench::Assembly => self.assembly.note.as_ref(),
             Bench::Numbering => self.numbering.note.as_ref(),
+            Bench::CreateDrawing => self.drawing_workspace.note.as_ref(),
             Bench::Reference => self.reference.note.as_ref(),
             Bench::Array => self.array.note.as_ref(),
             Bench::Grid => self.grid_note.as_ref(),

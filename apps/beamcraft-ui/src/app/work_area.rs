@@ -732,6 +732,7 @@ impl App {
     /// Opens view `id` where `drop` says: its open tab moves there, otherwise a new tab opens
     /// there (`None`: in the active group).
     pub(crate) fn open_view_at(&mut self, id: Uuid7, drop: Option<crate::dock::Drop>) {
+        self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
         let existing = self
             .views
             .panes
@@ -1400,6 +1401,40 @@ impl App {
                     Some(Some(_)) => &selected_rows,
                 };
                 annotation_panel::paint(ui, response.rect, &view, l.summary.origin_mm, rows, keep);
+            }
+            if self.show_marks && !self.grid_scene.part_marks.is_empty() {
+                let mut asm_by_part: std::collections::BTreeMap<
+                    beamcraft_model::id::ElementId,
+                    String,
+                > = std::collections::BTreeMap::new();
+                for row in &self.assembly.list {
+                    if let Some(mark) = &row.mark {
+                        for part_id in &row.parts {
+                            if let Ok(pid) = beamcraft_model::id::ElementId::parse(part_id) {
+                                asm_by_part.insert(pid, mark.clone());
+                            }
+                        }
+                    }
+                }
+                let selected_id = (pane.mode == RenderMode::SelectedOnly)
+                    .then(|| self.editor.selected().map(|s| s.id.clone()));
+                let keep_mark = |id: &beamcraft_model::id::ElementId| {
+                    if let Some(sel) = &selected_id {
+                        sel.as_deref() == Some(id.to_string().as_str())
+                    } else {
+                        true
+                    }
+                };
+                super::numbering_panel::paint_marks_3d(
+                    ui,
+                    response.rect,
+                    &view,
+                    l.summary.origin_mm,
+                    &l.snapshot,
+                    &self.grid_scene.part_marks,
+                    &asm_by_part,
+                    &keep_mark,
+                );
             }
             // The rest of an area selection, outlined like the primary element.
             let ids = self.selection_ids();

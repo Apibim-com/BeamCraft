@@ -5,12 +5,28 @@
 //! and apply the reviewed proposal to the model.
 
 use super::App;
+use crate::camera::View;
 use crate::command;
 use crate::tools::ToolError;
 use beamcraft_commands::worker::{self, NumberingApproval, NumberingPreview};
+use beamcraft_engine::ViewSnapshot;
 use beamcraft_engine::numbering::{GroupKind, Series, Settings, Status};
 use beamcraft_host::control::Cancellation;
+use beamcraft_model::id::ElementId;
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// Which rows are displayed in the Numbering preview table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PreviewFilter {
+    /// Both part and assembly groups.
+    #[default]
+    All,
+    /// Only part groups (plates, beams, columns).
+    Parts,
+    /// Only assembly groups.
+    Assemblies,
+}
 
 /// State of the Numbering bench between frames.
 pub(crate) struct Panel {
@@ -34,6 +50,8 @@ pub(crate) struct Panel {
     pub(crate) compare_holes: bool,
     /// Whether the interactive preview table window is open.
     pub(crate) preview_open: bool,
+    /// Which group kinds the preview table currently displays.
+    pub(crate) preview_filter: PreviewFilter,
     /// Row currently highlighted in the preview table.
     pub(crate) selected_group: Option<usize>,
     /// Latest preview report.
@@ -59,6 +77,7 @@ impl Panel {
             compare_name: false,
             compare_holes: true,
             preview_open: false,
+            preview_filter: PreviewFilter::All,
             selected_group: None,
             report: None,
             preview_job: None,
@@ -282,11 +301,13 @@ impl App {
             Ok(msg) => {
                 self.numbering.note = Some(Ok(msg));
                 self.numbering_preview();
+                self.assembly_load();
                 self.reload();
             }
             Err(error) => {
                 if error.code == "OUTCOME_UNKNOWN" {
                     self.numbering_preview();
+                    self.assembly_load();
                     self.reload();
                 }
                 self.numbering.note = Some(Err(error.to_string()));
@@ -378,6 +399,14 @@ impl App {
             );
         });
 
+        kit::section(ui, "num", "Display in 3D", true, |ui| {
+            kit::prop_row(ui, "Part marks", |ui| {
+                ui.checkbox(&mut self.show_marks, "Show marks in 3D view");
+            });
+            let count = self.grid_scene.part_marks.len().to_string();
+            kit::prop_info(ui, "Stored marks", Some(&count), "0");
+        });
+
         if let Some(report) = &self.numbering.report {
             kit::section(ui, "num", "Last preview", true, |ui| {
                 kit::prop_info(ui, "Status", Some(report.state.as_str()), "—");
@@ -462,8 +491,21 @@ impl App {
                     );
                 });
                 ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for (filter, label) in [
+                        (PreviewFilter::All, "All"),
+                        (PreviewFilter::Parts, "Parts"),
+                        (PreviewFilter::Assemblies, "Assemblies"),
+                    ] {
+                        ui.selectable_value(&mut self.numbering.preview_filter, filter, label);
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.show_marks, "Show marks in 3D");
+                });
+                ui.add_space(4.0);
                 ui.separator();
 
+                let filter = self.numbering.preview_filter;
                 egui::ScrollArea::both()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -484,6 +526,14 @@ impl App {
                                 ui.end_row();
 
                                 for (idx, g) in report.groups.iter().enumerate() {
+                                    let visible = match filter {
+                                        PreviewFilter::All => true,
+                                        PreviewFilter::Parts => g.kind != GroupKind::Assembly,
+                                        PreviewFilter::Assemblies => g.kind == GroupKind::Assembly,
+                                    };
+                                    if !visible {
+                                        continue;
+                                    }
                                     let selected = self.numbering.selected_group == Some(idx);
                                     let pos_resp = ui.selectable_label(
                                         selected,
@@ -525,6 +575,85 @@ impl App {
         if apply {
             self.numbering_approve();
         }
+    }
+}
+
+/// Paints approved part and assembly marks as screen-space tags on the 3D viewport (#846).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_marks_3d(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    view: &View,
+    origin: [f64; 3],
+    snapshot: &ViewSnapshot,
+    marks: &BTreeMap<ElementId, String>,
+    assembly_of_part: &BTreeMap<ElementId, String>,
+    keep: &dyn Fn(&ElementId) -> bool,
+) {
+    if marks.is_empty() {
+        return;
+    }
+    let palette = crate::theme::Palette::current(ui);
+    let painter = ui.painter_at(rect);
+    let bg = palette.surface.gamma_multiply(0.90);
+    let stroke = egui::Stroke::new(1.0, crate::theme::BRAND.gamma_multiply(0.8));
+    let mut claimed: Vec<egui::Rect> = Vec::new();
+    let max_labels = 256usize;
+    let mut drawn = 0usize;
+
+    for element in snapshot.elements() {
+        if drawn >= max_labels {
+            break;
+        }
+        if !keep(&element.id) {
+            continue;
+        }
+        let part_mark = marks.get(&element.id);
+        let asm_mark = assembly_of_part.get(&element.id);
+        let label = match (asm_mark, part_mark) {
+            (Some(a), Some(p)) => format!("{a} / {p}"),
+            (None, Some(p)) => p.clone(),
+            (Some(a), None) => a.clone(),
+            (None, None) => continue,
+        };
+        let bounds = element.full.world_bounds;
+        let center = [
+            0.5 * (bounds.min[0] + bounds.max[0]),
+            0.5 * (bounds.min[1] + bounds.max[1]),
+            0.5 * (bounds.min[2] + bounds.max[2]),
+        ];
+        let local = [
+            (center[0] - origin[0]) as f32,
+            (center[1] - origin[1]) as f32,
+            (center[2] - origin[2]) as f32,
+        ];
+        let [x, y, z] = view.project(local);
+        if !(0.0..1.0).contains(&z) || !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        let pos = egui::pos2(
+            rect.min.x + (x * 0.5 + 0.5) * rect.width(),
+            rect.min.y + (0.5 - y * 0.5) * rect.height(),
+        );
+        if !rect.contains(pos) {
+            continue;
+        }
+        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), palette.text);
+        let pad = egui::vec2(4.0, 2.0);
+        let size = galley.size() + pad * 2.0;
+        let mut pill = egui::Rect::from_center_size(pos, size);
+        let mut attempts = 0u8;
+        while claimed.iter().any(|other| other.intersects(pill)) && attempts < 6 {
+            pill = pill.translate(egui::vec2(0.0, -(size.y + 2.0)));
+            attempts = attempts.saturating_add(1);
+        }
+        if !rect.intersects(pill) {
+            continue;
+        }
+        claimed.push(pill);
+        painter.rect(pill, 3.0, bg, stroke, egui::StrokeKind::Inside);
+        painter.galley(pill.min + pad, galley, palette.text);
+        drawn += 1;
     }
 }
 

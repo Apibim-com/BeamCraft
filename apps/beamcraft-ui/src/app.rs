@@ -16,6 +16,7 @@ mod bolt_catalog;
 mod bolt_panel;
 mod contour_grips;
 mod creation_panel;
+mod drawing_workspace;
 mod export_panel;
 mod fit_panel;
 mod grid_panel;
@@ -29,6 +30,7 @@ mod point_selection;
 mod profile_catalog;
 mod reference_panel;
 mod switches;
+mod tables_panel;
 mod turn_panel;
 mod view_panel;
 mod weld_panel;
@@ -234,6 +236,8 @@ pub struct App {
     cut_drag: Option<pick_cycle::CutDrag>,
     /// Whether the views show the cut marks and offer records to Tab (a view setting).
     pub(crate) show_cuts: bool,
+    /// Whether the 3D views overlay approved part and assembly marks (#846).
+    pub(crate) show_marks: bool,
     plate_input: [String; 2],
     plane_form: crate::work_plane::Form,
     plane_pick: bool,
@@ -287,6 +291,10 @@ pub struct App {
     sheet_editor: crate::sheet::SheetEditor,
     /// The D03 drawing document window: freshness, publication and version-bound export.
     drawing_manager: crate::drawing::Manager,
+    /// Tekla-inspired Document Manager & Interactive 2D Drawing Editor (#847).
+    drawing_workspace: drawing_workspace::DrawingWorkspace,
+    /// Tables & Schedules Manager (BOM, Part Lists, I05 schedules) (#847).
+    tables: tables_panel::TablesManager,
     publisher: Publisher,
     publish_job: Option<Receiver<Result<Published, ToolError>>>,
     status_job: Option<Receiver<Result<Status, ToolError>>>,
@@ -1470,6 +1478,7 @@ impl App {
             record_marks: Default::default(),
             cut_drag: None,
             show_cuts: true,
+            show_marks: false,
             plate_input: ["0".into(), "0".into()],
             plane_form: crate::work_plane::Form::default(),
             plane_pick: false,
@@ -1507,6 +1516,8 @@ impl App {
             props: Properties::default(),
             sheet_editor: crate::sheet::SheetEditor::default(),
             drawing_manager: crate::drawing::Manager::default(),
+            drawing_workspace: drawing_workspace::DrawingWorkspace::new(),
+            tables: tables_panel::TablesManager::new(),
             props_job: None,
             props_note: None,
             publisher,
@@ -3439,6 +3450,21 @@ impl App {
                 first.make_ascii_uppercase();
             }
             crate::kit::type_box(ui, icon, &kind);
+            let asm_mark = self
+                .assembly_for_part(&details.id)
+                .and_then(|row| row.mark.clone());
+            crate::kit::section(ui, "part-marks", "Position marks", true, |ui| {
+                crate::kit::prop_info(ui, "Part mark", details.mark.as_deref(), "Not numbered");
+                if let Some(row) = self.assembly_for_part(&details.id) {
+                    crate::kit::prop_info(
+                        ui,
+                        "Assembly mark",
+                        asm_mark.as_deref(),
+                        "Not numbered",
+                    );
+                    crate::kit::prop_info(ui, "Assembly", Some(row.name.as_str()), "—");
+                }
+            });
             let base = self.props.baseline().clone();
             let open_profile = ui
                 .add_enabled_ui(editable && !busy, |ui| {
@@ -4985,6 +5011,8 @@ impl eframe::App for App {
         self.poll_bolt();
         self.poll_assembly();
         self.poll_numbering();
+        self.poll_drawing_workspace();
+        self.poll_tables();
         self.poll_reference();
         self.poll_array();
         self.poll_profile_catalog();
@@ -5004,20 +5032,27 @@ impl eframe::App for App {
         self.refresh_stale_properties();
         self.poll_part_properties();
         self.poll_colour();
-        if !picking {
+        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule() {
             self.selection_shortcuts(ui.ctx());
             self.render_mode_shortcuts(ui.ctx());
             self.view_shortcuts(ui.ctx());
         }
+        if !picking
+            && !wants_text
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
+        {
+            self.focus_drawings_browser();
+        }
         self.poll_view_job();
         self.poll_filter_overlays();
         self.perf_step(ui.ctx(), frame.info().cpu_usage);
-        if !picking {
+        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule() {
             self.construction_keyboard(ui.ctx());
         }
         if self.menu_open {
             // The menu page handles Esc itself (`menu_back`), level by level.
-        } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
+        } else if !self.drawing_workspace.in_drawing()
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
             && !(wants_text
                 || self.other_command_running()
                 || (self.profile_catalog.open || self.bolt_catalog.open)
@@ -5077,7 +5112,18 @@ impl eframe::App for App {
             );
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            self.work_area(ui, zoom_in, zoom_out);
+            self.workspace_tabs_strip(ui);
+            match self.drawing_workspace.mode {
+                drawing_workspace::WorkspaceMode::Model3D => {
+                    self.work_area(ui, zoom_in, zoom_out);
+                }
+                drawing_workspace::WorkspaceMode::Drawing => {
+                    self.drawing_central_panel(ui);
+                }
+                drawing_workspace::WorkspaceMode::Schedule => {
+                    self.schedule_central_panel(ui);
+                }
+            }
         });
         ui.ctx().request_repaint();
     }
@@ -12404,6 +12450,7 @@ pub(crate) mod tests {
         };
         let details = crate::props::Details {
             fabrication: Vec::new(),
+            mark: None,
             id: plate.id.clone(),
             kind: plate.kind.clone(),
             revision: crate::props::RevisionStamp {
