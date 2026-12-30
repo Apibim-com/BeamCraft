@@ -340,6 +340,8 @@ struct RefreshReply {
     snapshot: Result<(), WireRefusal>,
     catalog: Result<crate::catalog::Catalog, WireRefusal>,
     guides: Result<crate::view::ViewGuides, WireRefusal>,
+    #[serde(default)]
+    part_details: Vec<crate::part_view::Part>,
 }
 
 /// A refusal from the operation or from its isolated execution.
@@ -852,6 +854,9 @@ pub struct StoreRefresh {
     pub catalog: Result<crate::catalog::Catalog, Failure>,
     /// Grid guides, member axes and classes of the same inspection.
     pub guides: Result<crate::view::ViewGuides, Failure>,
+    /// Pre-read part details of the same verified inspection (capped at 1024 parts)
+    /// so clicking a part in 3D answers instantaneously without a second USD parse.
+    pub part_details: Vec<crate::part_view::Part>,
 }
 
 /// Reads a complete native viewport in one supervised worker request.
@@ -898,6 +903,7 @@ pub fn refresh_store_at(
         snapshot,
         catalog,
         guides: refresh.guides.map_err(WireRefusal::failure),
+        part_details: refresh.part_details,
     }))
 }
 
@@ -915,10 +921,19 @@ fn build_store_refresh(store: &str) -> Result<(Reply, Vec<u8>), session::Refusal
     };
     let guide_result = crate::view::guides(&inspection).map_err(WireRefusal::from);
     let catalog = crate::catalog::catalog(Path::new(store), &inspection).map_err(WireRefusal::from);
+    let part_details = inspection
+        .plates
+        .iter()
+        .map(|p| p.authored.id)
+        .chain(inspection.members.iter().map(|m| m.authored.id))
+        .take(1024)
+        .filter_map(|id| crate::part_view::read(&inspection, id).ok())
+        .collect();
     let reply = RefreshReply {
         snapshot,
         catalog,
         guides: guide_result,
+        part_details,
     };
     Ok((Reply::StoreRefresh(Box::new(reply)), bundle))
 }

@@ -259,6 +259,8 @@ pub struct App {
     history_group: Option<HistoryGroup>,
     select_job: Option<SelectJob>,
     select_epoch: Epoch,
+    /// Revision-scoped cache of element details so repeated 3D clicks answer immediately.
+    details_cache: (String, BTreeMap<String, crate::props::Details>),
     /// The result of the last select, edit, undo or redo.
     edit_note: Option<Result<String, String>>,
     /// Flips the scroll zoom direction (macOS natural scrolling inverts it); pinch and keys keep theirs.
@@ -1501,6 +1503,7 @@ impl App {
             history_group: None,
             select_job: None,
             select_epoch: Epoch::default(),
+            details_cache: (String::new(), BTreeMap::new()),
             edit_note: None,
             invert_zoom: false,
             rotation_locked: false,
@@ -1748,6 +1751,7 @@ impl App {
             None => {}
         }
         let grids = reloaded.grids;
+        let part_details = reloaded.part_details;
         let result = reloaded.scene.and_then(|refreshed| match refreshed {
             Refreshed::Unchanged => Ok(None),
             Refreshed::New(new) => {
@@ -1779,6 +1783,9 @@ impl App {
                 // item 5), as the changed-scene delivery already does below.
                 self.adopt_views_file();
                 self.apply_grids(grids);
+                if !part_details.is_empty() {
+                    self.seed_details_cache(part_details);
+                }
                 let content = self.loaded.as_ref().is_some_and(|l| l.summary.elements > 0)
                     || !self.grid_scene.lines.is_empty();
                 if let Some((target, extent)) =
@@ -1900,6 +1907,7 @@ impl App {
                     Some(Ok(())) | None => {
                         self.grid_scene = next_grids;
                         self.show(loaded, fitted.is_some());
+                        self.seed_details_cache(part_details);
                     }
                 }
             }
@@ -2138,34 +2146,80 @@ impl App {
             }
             return;
         }
-        let stats = Arc::clone(&self.stats);
-        let forced = self.forced_pick.take();
-        let spawned = std::thread::Builder::new()
-            .name("beamcraft-pick".into())
-            .spawn(move || {
-                let _read = stats.select_reads.track();
-                let picked = command::model_worker().and_then(|worker| {
-                    if let Some(id) = forced {
-                        let details = command::lookup(&worker, &store, &id, &cancel);
-                        return Ok(Some(command::Selected::from_details(id, details)));
-                    }
-                    command::select(
-                        &worker,
-                        &store,
-                        &snapshot,
-                        &ray,
-                        &cancel,
-                        selection,
-                        view.as_ref(),
-                        Some(&hidden),
-                        cut.as_ref(),
-                    )
-                });
-                let _ = tx.send(picked);
-            });
-        if spawned.is_err() {
-            self.select_job = None;
-            self.edit_note = Some(Err("the pick thread could not be started".into()));
+        let picked = if let Some(id) = self.forced_pick.take() {
+            Ok(Some(id))
+        } else {
+            command::pick_id(
+                &snapshot,
+                &ray,
+                selection,
+                view.as_ref(),
+                Some(&hidden),
+                cut.as_ref(),
+                false,
+            )
+        };
+        match picked {
+            Ok(None) => {
+                let _ = tx.send(Ok(None));
+            }
+            Err(err) => {
+                let _ = tx.send(Err(err));
+            }
+            Ok(Some(id)) => {
+                if let Some(cached) = self.cached_details(&id) {
+                    let _ = tx.send(Ok(Some(command::Selected::from_details(id, Ok(cached)))));
+                    return;
+                }
+                let stats = Arc::clone(&self.stats);
+                let spawned = std::thread::Builder::new()
+                    .name("beamcraft-pick".into())
+                    .spawn(move || {
+                        let _read = stats.select_reads.track();
+                        let picked = command::model_worker().map(|worker| {
+                            let details = command::lookup(&worker, &store, &id, &cancel);
+                            Some(command::Selected::from_details(id, details))
+                        });
+                        let _ = tx.send(picked);
+                    });
+                if spawned.is_err() {
+                    self.select_job = None;
+                    self.edit_note = Some(Err("the pick thread could not be started".into()));
+                }
+            }
+        }
+    }
+
+    fn cached_details(&self, id: &str) -> Option<crate::props::Details> {
+        let rev = self.revision_on_screen()?;
+        (self.details_cache.0 == rev)
+            .then(|| self.details_cache.1.get(id).cloned())
+            .flatten()
+    }
+
+    fn cache_details(&mut self, id: &str, details: &crate::props::Details) {
+        let Some(rev) = self.revision_on_screen() else {
+            return;
+        };
+        if self.details_cache.0 != rev {
+            self.details_cache.0 = rev;
+            self.details_cache.1.clear();
+        }
+        if self.details_cache.1.len() < 1024 {
+            self.details_cache.1.insert(id.to_owned(), details.clone());
+        }
+    }
+
+    fn seed_details_cache(&mut self, parts: Vec<crate::props::Details>) {
+        let Some(rev) = self.revision_on_screen() else {
+            return;
+        };
+        if self.details_cache.0 != rev {
+            self.details_cache.0 = rev;
+            self.details_cache.1.clear();
+        }
+        for details in parts.into_iter().take(1024) {
+            self.details_cache.1.insert(details.id.clone(), details);
         }
     }
 
@@ -2237,6 +2291,9 @@ impl App {
                 self.empty_click();
             }
             Ok(Some(Selected { id, info, details })) => {
+                if let Ok(ref cached) = details {
+                    self.cache_details(&id, cached);
+                }
                 if toggle {
                     self.clear_contour_corner();
                     self.reset_part_properties();
@@ -7145,6 +7202,7 @@ pub(crate) mod tests {
             scene,
             definitions: Err(ToolError::local("NOT_FOUND", "no store in this test")),
             grids: Ok(crate::grid::GridScene::default()),
+            part_details: Vec::new(),
             foreign: None,
             timing: RefreshTiming::default(),
         }

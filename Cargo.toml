@@ -77,6 +77,12 @@ beamcraft-kernel = { opt-level = 3 }
 beamcraft-layer-engine = { opt-level = 3 }
 beamcraft-model = { opt-level = 3 }
 beamcraft-ui = { opt-level = 3 }
+beamcraft-usd-worker = { opt-level = 3 }
+logos = { opt-level = 3 }
+openusd = { opt-level = 3 }
+serde = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+sha2 = { opt-level = 3 }
 steel = { opt-level = 3 }
 
 [profile.dist]
