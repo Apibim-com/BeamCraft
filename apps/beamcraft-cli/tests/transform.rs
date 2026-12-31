@@ -802,7 +802,7 @@ fn ids_of(elements: &[Json]) -> Vec<String> {
 
 #[test]
 fn a_linear_array_of_several_sources_is_one_revision_and_one_undo_step() {
-    // axisrow/BeamCraft#854: one array-linear over a group. Two plates of a workspace are arrayed by the same
+    // #854: one array-linear over a group. Two plates of a workspace are arrayed by the same
     // step in one command: the reply names every source, the group is one revision, and one
     // undo step takes every copy back.
     let f = Fixture::new();
@@ -857,7 +857,7 @@ fn a_linear_array_of_several_sources_is_one_revision_and_one_undo_step() {
 
 #[test]
 fn a_group_array_retries_by_its_operation_id_and_refuses_whole() {
-    // axisrow/BeamCraft#854: the group is one operation. The same command under the same `--op-id` replays with
+    // #854: the group is one operation. The same command under the same `--op-id` replays with
     // the same copies and writes nothing; other content under that id is reuse; a source that
     // is not in the store refuses the whole group before anything is written. The polar array
     // keeps one source.
@@ -924,7 +924,7 @@ fn a_group_array_retries_by_its_operation_id_and_refuses_whole() {
 
 #[test]
 fn ten_members_of_an_assembly_array_over_sixteen_axes_in_one_revision() {
-    // axisrow/BeamCraft#854's acceptance line: one command arrays an assembly of ten members over sixteen axes.
+    // #854's acceptance line: one command arrays an assembly of ten members over sixteen axes.
     // The assembly, its ten members and their attachments are one batch; the array names the
     // ten members and makes 160 copies in the next revision, one for the whole group. The
     // copies are independent duplicates and join no assembly (DV-REL-011).

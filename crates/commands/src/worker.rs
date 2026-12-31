@@ -24,6 +24,7 @@ mod contour;
 mod definition;
 mod drawing;
 mod element;
+mod end_plate;
 mod fabrication;
 mod filters;
 mod grid;
@@ -34,6 +35,7 @@ mod numbering;
 mod pass;
 mod property_batch;
 mod reference;
+pub mod review;
 mod update;
 mod weld;
 pub use annotation::{annotations_at, create_annotation_at};
@@ -53,6 +55,10 @@ pub use element::{
     ChangedElement, CopyPart, CopySelection, DeleteElement, DeleteSelection, SelectionCopied,
     TransformParts, copy_part_at, copy_selection_at, delete_element_at, delete_selection_at,
     transform_parts_at,
+};
+pub use end_plate::{
+    EndPlateEdit, EndPlatePreview, EndPlateQuery, EndPlateValues, EndPlateView, SolvedHole,
+    edit_end_plate_at, end_plate_preview_at, end_plates_at,
 };
 pub use fabrication::{
     CuttingLine, CuttingPlane, CuttingPolygon, EdgeChamfer, FabricatePart, FabricationEdit,
@@ -114,6 +120,8 @@ enum Request {
         store: String,
     },
     CreateAnnotation(crate::annotation::CreatePlacement),
+    Reviews(PathBuf),
+    EditReview(PathBuf, Box<review::Edit>),
     DeleteElement(DeleteElement),
     DeleteSelection(DeleteSelection),
     CopyPart(CopyPart),
@@ -154,6 +162,22 @@ enum Request {
     FastenerCatalogue {
         store: PathBuf,
     },
+    EndPlates {
+        store: PathBuf,
+        #[serde(with = "crate::digest_wire")]
+        manifest: beamcraft_model::digest::ContentDigest,
+        query: EndPlateQuery,
+    },
+    /// Decides an end plate owner edit on the displayed revision; reads only.
+    EndPlatePreview {
+        store: PathBuf,
+        #[serde(with = "crate::digest_wire")]
+        manifest: beamcraft_model::digest::ContentDigest,
+        #[serde(with = "crate::view::identity")]
+        owner: ElementId,
+        values: EndPlateValues,
+    },
+    EndPlateEdit(Box<EndPlateEdit>),
     ListBoltGroups {
         store: PathBuf,
     },
@@ -217,6 +241,8 @@ enum Reply {
     PartFabricated(ChangedElement),
     Annotations(crate::annotation::View),
     CreatedAnnotation,
+    Reviews(Vec<review::Row>),
+    ReviewSaved,
     DeletedElement(ChangedElement),
     SelectionDeleted(ChangedElement),
     CopiedPart(ChangedElement),
@@ -240,6 +266,9 @@ enum Reply {
     FastenerNames(Vec<String>),
     FastenerCatalogue(Vec<CatalogueFastener>),
     PinnedFastener(Box<crate::bolt::PinnedFastener>),
+    EndPlates(Vec<EndPlateView>),
+    EndPlatePreview(EndPlatePreview),
+    EndPlateChanged(ChangedElement),
     BoltGroups(bolt::BoltGroupListing),
     BoltGroupChanged(ChangedElement),
     PassCut(PassCut),
@@ -437,6 +466,7 @@ fn exchange(
             | Request::CreateProject(_)
             | Request::CreatePart(_)
             | Request::CreateAnnotation(_)
+            | Request::EditReview(..)
             | Request::DeleteElement(_)
             | Request::DeleteSelection(_)
             | Request::CopyPart(_)
@@ -457,6 +487,7 @@ fn exchange(
             | Request::ApproveNumbering(_)
             | Request::DefineProfile(_)
             | Request::EditBoltGroup(_)
+            | Request::EndPlateEdit(_)
             | Request::CutByPass(_)
             | Request::PropertyBatch(_)
             | Request::EditDrawing(_)
@@ -951,6 +982,8 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::CreatePart(request) => create_part(&request),
         Request::ListAnnotations { store } => annotation::read(&store),
         Request::CreateAnnotation(request) => annotation::create(request),
+        Request::Reviews(path) => review::list(&path),
+        Request::EditReview(path, edit) => review::save(&path, *edit),
         Request::DeleteElement(request) => element::delete(&request),
         Request::DeleteSelection(request) => element::delete_selection(&request),
         Request::CopyPart(request) => element::copy_part(&request),
@@ -977,6 +1010,18 @@ pub fn serve(input: impl Read, mut output: impl Write) -> io::Result<()> {
         Request::ListFasteners { library } => bolt::list_fasteners(&library),
         Request::LibraryFastener(query) => bolt::read_fastener(&query),
         Request::FastenerCatalogue { store } => bolt::fastener_catalogue(&store),
+        Request::EndPlates {
+            store,
+            manifest,
+            query,
+        } => end_plate::read(&store, manifest, query),
+        Request::EndPlatePreview {
+            store,
+            manifest,
+            owner,
+            values,
+        } => end_plate::solve(&store, manifest, owner, values),
+        Request::EndPlateEdit(request) => end_plate::commit(*request),
         Request::ListBoltGroups { store } => bolt::list_groups(&store),
         Request::EditBoltGroup(request) => bolt::commit(*request),
         Request::CutByPass(request) => pass::commit(*request),

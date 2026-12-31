@@ -33,7 +33,7 @@ they never reopen or recompose it, and the upstream stage is released as soon as
 An open reuses the previous composition of the process when the request agrees with it on
 everything a composition depends on: the verified bytes, the layers by name (a stage is composed
 from them by name, whatever order the request lists them in), which of them are owned, the root,
-the backend pin and the budgets (axisrow/BeamCraft#851). A write reads the head, opens it again to author,
+the backend pin and the budgets (#851). A write reads the head, opens it again to author,
 composes the candidate and composes the committed bytes once more, and the reply of a CLI
 command inspects the same head again for its checks summary, so a one-process write composed
 the stage nine times for at most two different results. The bytes are still verified against

@@ -1,4 +1,4 @@
-# Bulk authoring from one document: `import-elements` (issue axisrow/BeamCraft#854, slice 3)
+# Bulk authoring from one document: `import-elements` (issue #854, slice 3)
 
 `import-elements --file FILE --store ROOT` turns one JSON document of plates, holes, bolt groups
 and welds into one revision of a store, and its reply says what became of every entry. It is the

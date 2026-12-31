@@ -47,9 +47,9 @@ pub(crate) enum Bench {
     Weld,
     /// Trim a part's end flush with a plate (A13); the fit-end-to-part command.
     Fit,
-    /// Cut or split a part by another part or by a plane (#851).
+    /// Cut or split a part by another part or by a plane (Apibim-com/BeamCraft#851).
     Cut,
-    /// Add or remove a round or rectangular hole in a part (#851).
+    /// Add or remove a round or rectangular hole in a part (Apibim-com/BeamCraft#851).
     Hole,
     /// Cut a bent plate with a directional pass (A10); the cut-by-pass command.
     Pass,
@@ -1868,6 +1868,18 @@ impl App {
 
     fn command_list(&mut self, ui: &mut Ui, query: &str) -> bool {
         let query = query.trim().to_lowercase();
+        let component = "Component catalog · End plates";
+        if component.to_lowercase().contains(&query)
+            && ui
+                .add_enabled(
+                    self.can_inspect_components(),
+                    egui::Button::new(component).min_size(vec2(ui.available_width(), 30.0)),
+                )
+                .clicked()
+        {
+            self.open_components();
+            return true;
+        }
         let editable = self.editor.selected().is_some() && !self.other_command_running();
         for (label, bench) in [
             ("Select", Bench::Select),
@@ -2468,10 +2480,12 @@ impl App {
                         let enabled = matches!(
                             *label,
                             "Profile catalog" | "Material catalog" | "About BeamCraft"
-                        ) || *label == "IFC"
+                        ) || *label == "Component catalog" && self.can_inspect_components()
+                          || *label == "IFC"
                             && self.menu_section == MenuSection::Export;
                         if menu_command(ui, label, enabled).clicked() {
                             match *label {
+                                "Component catalog" => self.open_components(),
                                 "Profile catalog" => self.menu_section = MenuSection::Profiles,
                                 "Material catalog" => self.menu_section = MenuSection::Materials,
                                 "IFC" => self.open_menu_export(),
@@ -2559,6 +2573,20 @@ impl App {
                     self.command_focus = false;
                 }
                 let query = self.command_query.clone();
+                // Tab over the viewport cycles picks. Enter on an explicit component
+                // query must work without moving the pointer out of the view.
+                if search.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && matches!(
+                        query.trim().to_ascii_lowercase().as_str(),
+                        "component" | "component catalog" | "end plate" | "end plates"
+                    )
+                    && self.can_inspect_components()
+                {
+                    self.command_search = false;
+                    self.open_components();
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .max_height(380.0)
                     .show(ui, |ui| {

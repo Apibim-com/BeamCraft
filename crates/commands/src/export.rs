@@ -13,7 +13,7 @@
 //! omissions, plus the findings of the contract in its deterministic order.
 //!
 //! A straight member whose profile resolves carries a section solid beside its tessellation
-//! (E01 section 6.5, issue axisrow/BeamCraft#857): the profile definition, swept over the axis length from the
+//! (E01 section 6.5, issue #857): the profile definition, swept over the axis length from the
 //! engine's own member frame. It is the section before every cut, hole and chamfer, which the
 //! tessellation alone carries, and a member whose section placement or end offsets move its
 //! section gets none and is listed.

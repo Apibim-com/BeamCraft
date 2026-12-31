@@ -124,29 +124,40 @@ fn every_budget_succeeds_at_its_value_and_fails_one_below_without_a_result() {
     let generic = CutPlane::new([1.3, 0.0, 0.0], [1.0, 0.7, 0.2]);
     let r = plane_cut_with(&cube, &generic, Keep::Negative, 0, &limit(0), never).unwrap();
     assert_eq!(r.stats().exact_predicates, 0);
-    // The certification budget (G06): no pair may be examined, so nothing can be certified.
-    let starved = with(|l| {
-        l.analysis = Limits {
+    // Certification budgets (G06) keep numeric uncertainty at kernel level,
+    // with an explicit limit field for the command layer (F06 section 2).
+    for analysis in [
+        Limits {
             max_candidate_pairs: 0,
             ..Limits::DEFAULT
-        }
-    });
-    let e = plane_cut_with(&cube, &generic, Keep::Negative, 0, &starved, never).unwrap_err();
-    assert_eq!(
-        (e.code, e.defect),
-        (OpCode::NumericUncertain, OpDefect::ResultUncertain)
-    );
+        },
+        Limits {
+            max_index_nodes: 0,
+            ..Limits::DEFAULT
+        },
+        Limits {
+            max_exact_predicates: 0,
+            ..Limits::DEFAULT
+        },
+    ] {
+        let starved = with(|l| l.analysis = analysis);
+        let e = plane_cut_with(&cube, &generic, Keep::Negative, 0, &starved, never).unwrap_err();
+        assert_eq!(
+            (e.code, e.field, e.defect),
+            (
+                OpCode::NumericUncertain,
+                OpField::Limits,
+                OpDefect::ResultUncertain
+            )
+        );
+    }
 }
 
-#[test]
-fn a_body_beyond_the_certification_budget_is_refused_at_admission() {
-    // 16 holes of 120 edges: 12 + 484 * 16 = 7756 triangles, below the F06 cap of 524,288, but
-    // the long cap triangles overlap so many boxes that the default G06 pair budget cannot
-    // certify the shell. It is refused as not certified; it is never treated as exact.
+fn perforated_plate(segments: u32) -> beamcraft_kernel::profile::Extrusion {
     let spec = CurveSpec {
         max_sagitta_mm: 1.0e9,
-        min_segments: 120,
-        max_segments: 120,
+        min_segments: segments,
+        max_segments: segments,
     };
     let cavities: Vec<Cavity> = (0..16)
         .map(|i| {
@@ -154,8 +165,36 @@ fn a_body_beyond_the_certification_budget_is_refused_at_admission() {
             Cavity::circle(p(25.0 + col * 50.0, 25.0 + row * 50.0), 10.0, spec).unwrap()
         })
         .collect();
-    let ex = extrude(&rect(0.0, 0.0, 200.0, 200.0), &cavities, 5.0).unwrap();
-    assert_eq!(ex.mesh().triangles().len(), 12 + 484 * 16);
+    extrude(&rect(0.0, 0.0, 200.0, 200.0), &cavities, 5.0).unwrap()
+}
+
+#[test]
+fn coordinate_plane_contacts_fit_the_default_predicate_budget() {
+    // This plate used to exhaust the exact predicates well below the pair cap.
+    let ex = perforated_plate(120);
+    assert_eq!(ex.mesh().triangles().len(), 7756);
+    let body = Body::from_extrusion(&ex).unwrap();
+    assert!(body.analysis().exact_predicates_used() < Limits::DEFAULT.max_exact_predicates);
+}
+
+#[test]
+fn a_body_beyond_the_certification_budget_is_refused_at_admission() {
+    use beamcraft_kernel::verdict::{ShellStatus, Uncertainty};
+
+    // The same layout with finer circles exhausts the overlapping-box pair
+    // budget even with the exact coordinate-plane filter.
+    let ex = perforated_plate(176);
+    assert_eq!(ex.mesh().triangles().len(), 11340);
+    let mesh = TriMesh::from_blob(ex.mesh().blob()).unwrap();
+    let analysis = beamcraft_kernel::topology::analyze(&mesh).unwrap();
+    assert_eq!(
+        analysis.status(),
+        ShellStatus::Uncertain(Uncertainty::PairBudget)
+    );
+    assert_eq!(
+        analysis.candidate_pairs_examined(),
+        Limits::DEFAULT.max_candidate_pairs
+    );
     let e = Body::from_extrusion(&ex).unwrap_err();
     assert_eq!((e.code, e.field), (OpCode::MeshNotCertified, OpField::Body));
     assert_eq!(e.status(), "unsupported");

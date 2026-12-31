@@ -1863,7 +1863,7 @@ pub enum HoleKind {
     Hole,
     /// A polygon cut authored by `CutByPolygon` (A13).
     PolygonCut,
-    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556 slice
+    /// A part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556 slice
     /// 2); its prism may lean against the plate (an oblique part cut).
     PartCut,
 }
@@ -1916,7 +1916,7 @@ pub struct HoleRecord {
     pub owner: Option<ElementId>,
 }
 
-/// What one member-hole record authors (A04.2 and the A13 member cuts of epic axisrow/BeamCraft#556): a
+/// What one member-hole record authors (A04.2 and the A13 member cuts of epic #556): a
 /// fastener hole, a member polygon cut or a member part cut. All three replay through the
 /// same certified member prism subtraction and share the per-member ordinal counter and
 /// the `cut:f.h<ordinal>` wall ids; the kind keeps the operations distinct for numbering,
@@ -1927,7 +1927,7 @@ pub enum MemberHoleKind {
     Hole,
     /// A member polygon cut authored by `CutByPolygon` (A13); a through cut only.
     PolygonCut,
-    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic axisrow/BeamCraft#556
+    /// A member part cut derived from a tool plate's prism by `CutByPart` (A13, epic #556
     /// slice 2); a through cut whose axis may lean along the member.
     PartCut,
 }
@@ -2711,7 +2711,7 @@ impl FitEndToLine {
 
 /// F04 section 7 `CutByPolygon` (A13): cuts a valid plate with the prism of a closed polygon in
 /// plate-local XY swept through the whole thickness, removing the material inside it — or, since
-/// the member slice of epic axisrow/BeamCraft#556, a valid member with the prism of a closed polygon in the
+/// the member slice of epic #556, a valid member with the prism of a closed polygon in the
 /// member-hole frame swept through the whole body along a section-plane direction. The polygon
 /// admission is the kernel's (clockwise, simple, strictly inside the walls, clear of every other
 /// record), exactly as for a hole; the record is a cut, not a hole. A member cut is a through
@@ -4275,13 +4275,13 @@ pub struct GroupFastener {
 impl BoltGroupInputs {
     /// The hole mode the group follows: `only` for a hole group, else the command's own
     /// setting or the definition's preference (bolt amendment section 5: `generate` is a
-    /// bolt's default, `none` a screw's).
+    /// bolt's or an anchor's default, `none` a screw's).
     pub fn resolved_hole_mode(&self) -> crate::model::fastener::HoleMode {
         use crate::model::fastener::{FastenerKind, HoleMode};
         match &self.fastener {
             None => HoleMode::Only,
             Some(fastener) => self.hole_mode.unwrap_or(match fastener.spec.kind {
-                FastenerKind::Bolt => HoleMode::Generate,
+                FastenerKind::Bolt | FastenerKind::Anchor => HoleMode::Generate,
                 FastenerKind::Screw => HoleMode::None,
             }),
         }
@@ -4573,6 +4573,18 @@ impl BoltGroupInputs {
                     "the fixed length is one of the definition's standard lengths",
                 ));
             }
+        }
+        // An anchor's embedment is a design input: the shortest rod that passes the plate
+        // would hold nothing, so an anchor never takes `auto`.
+        if let (BoltLength::Auto, Some(fastener)) = (self.length, &self.fastener)
+            && fastener.spec.kind == crate::model::fastener::FastenerKind::Anchor
+        {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "length_mm",
+                "an anchor takes a fixed length: its embedment is not derived from the parts it \
+                 crosses",
+            ));
         }
         if let Some(clearance) = self.hole_clearance_mm {
             if !clearance.is_finite() {
@@ -7794,6 +7806,27 @@ mod tests {
             .unwrap(),
             base
         );
+    }
+
+    #[test]
+    fn an_anchor_takes_a_fixed_length_and_generates_its_holes() {
+        use crate::model::fastener::HoleMode;
+        let mut inputs = bolt_group_inputs();
+        let fastener = inputs.fastener.as_mut().expect("a fastener");
+        fastener.spec.kind = crate::model::fastener::FastenerKind::Anchor;
+        // An anchor has no head: its head values are its nut.
+        fastener.spec.head_height_mm = 14.8;
+        assert_eq!(inputs.resolved_hole_mode(), HoleMode::Generate);
+        // `auto` would pick the shortest rod that passes the plate, holding nothing.
+        let refused = inputs
+            .validate_arguments()
+            .expect_err("an automatic length");
+        assert_eq!(
+            (refused.code, refused.field),
+            (ErrorCode::InvalidArgument, "length_mm")
+        );
+        inputs.length = BoltLength::Fixed(80.0);
+        assert_eq!(inputs.validate_arguments().map_err(|e| e.field), Ok(()));
     }
 
     #[test]

@@ -155,7 +155,7 @@ fn session_options(args: &[OsString]) -> Result<SessionOptions, Refusal> {
 
 /// The running session: the store it holds and the operation ids its open batch carried.
 /// The batch guard lives here, so the draft stays open between the bracket lines. Crate
-/// visible: `run-script` runs its script entries through the same struct (`axisrow/BeamCraft#738`).
+/// visible: `run-script` runs its script entries through the same struct (`#738`).
 pub(crate) struct Session<'a> {
     store: &'a RevisionStore,
     root: String,
@@ -260,7 +260,8 @@ impl<'a> Session<'a> {
         }
         let word = tokens.first().map(String::as_str).unwrap_or_default();
         let operation = option_value(tokens, "--op-id").and_then(|op| OpId::parse(op).ok());
-        self.batch.admit(route, word, operation)
+        self.batch
+            .admit_with_kind(route, word, operation, option_value(tokens, "--kind"))
     }
 
     /// `batch-open`: pins the verified head as the base the whole batch builds on and commits
@@ -497,7 +498,7 @@ pub(crate) fn check_batch_options(word: &str, options: &[OsString]) -> Result<()
 }
 
 /// The value of one option in a tokenized line, for the session's own checks.
-fn option_value<'a>(tokens: &'a [String], name: &str) -> Option<&'a str> {
+pub(crate) fn option_value<'a>(tokens: &'a [String], name: &str) -> Option<&'a str> {
     tokens
         .iter()
         .zip(tokens.iter().skip(1))
@@ -506,7 +507,7 @@ fn option_value<'a>(tokens: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// Splits one `--key=value` token into the option and its value, the pair grammar every
-/// adapter parses (`axisrow/BeamCraft#854`): a value may itself hold `=`, so only the first splits. `None`
+/// adapter parses (`#854`): a value may itself hold `=`, so only the first splits. `None`
 /// for anything else — a bare option, a value that merely contains `=`, a `--` with an
 /// empty name — passes through untouched.
 fn split_equals(token: &str) -> Option<(&str, &str)> {
@@ -726,7 +727,7 @@ mod tests {
 
     #[test]
     fn an_inline_value_expands_into_the_option_and_its_value() {
-        // The natural `--key=value` spelling (`axisrow/BeamCraft#854`): the first `=` splits, so a value
+        // The natural `--key=value` spelling (`#854`): the first `=` splits, so a value
         // that itself holds one stays whole.
         assert_eq!(
             expand_equals_tokens(vec![

@@ -16,6 +16,7 @@ mod bolt_catalog;
 mod bolt_panel;
 mod contour_grips;
 mod creation_panel;
+mod end_plates;
 mod export_panel;
 mod fit_panel;
 mod grid_panel;
@@ -28,6 +29,7 @@ mod pick_cycle;
 mod point_selection;
 mod profile_catalog;
 mod reference_panel;
+mod review_panel;
 mod switches;
 mod turn_panel;
 mod view_panel;
@@ -197,7 +199,7 @@ pub struct App {
     panel_problem: Option<String>,
     /// The result of the last Preview, Cancel or Commit.
     tool_note: Option<Result<String, String>>,
-    /// The two-click 3D placement of the member tool (issue axisrow/BeamCraft#134).
+    /// The two-click 3D placement of the member tool (issue #134).
     beam: BeamPlace,
     /// Whether viewport clicks place the beam instead of selecting.
     beam_mode: bool,
@@ -214,7 +216,7 @@ pub struct App {
     /// Which of the snap candidates under the cursor applies: Tab steps to the next one, a
     /// pointer move returns to the first (the strongest).
     pub(crate) snap_cycle: usize,
-    /// Tab over a resting pointer on the Select bench: what a click takes (#851).
+    /// Tab over a resting pointer on the Select bench: what a click takes (Apibim-com/BeamCraft#851).
     pick_cycle: Option<pick_cycle::PickCycle>,
     /// The part Tab offered, while the armed tool handles the click that took it.
     tool_offer: Option<beamcraft_engine::ElementId>,
@@ -370,6 +372,7 @@ pub struct App {
     /// What the Project page shows: the project read from the store's head, or why it could not
     /// be read; `None` while the read runs or before the page was opened.
     project_facts: Option<Result<crate::library::ProjectFacts, String>>,
+    components: Option<end_plates::Catalog>,
     command_search: bool,
     command_focus: bool,
     command_query: String,
@@ -1438,6 +1441,7 @@ impl App {
             open_source_request: None,
             project_job: None,
             project_facts: None,
+            components: None,
             command_search: false,
             command_focus: false,
             command_query: String::new(),
@@ -4947,7 +4951,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.picker.show_folder(ui.ctx());
         self.poll_picker();
-        let picking = self.picker.pending();
+        let picking = self.picker.pending() || self.components.is_some();
         if picking {
             ui.disable();
         }
@@ -5015,8 +5019,8 @@ impl eframe::App for App {
         if !picking {
             self.construction_keyboard(ui.ctx());
         }
-        if self.menu_open {
-            // The menu page handles Esc itself (`menu_back`), level by level.
+        if self.menu_open || self.command_search {
+            // The search dialog and menu consume Esc before it can clear the selection.
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
             && !(wants_text
                 || self.other_command_running()
@@ -5047,7 +5051,11 @@ impl eframe::App for App {
             // The inspector wraps long values within the width chosen by the user.
             self.header(ui);
             let ctx = ui.ctx().clone();
-            self.command_dialog(&ctx);
+            if self.components.is_none() {
+                self.command_dialog(&ctx);
+            } else {
+                self.component_dialog(&ctx);
+            }
             if self.menu_open {
                 self.menu_page(ui);
                 if !ctx.embed_viewports() {
@@ -6480,7 +6488,7 @@ pub(crate) mod tests {
     }
 
     /// One real `App::ui` frame with `events`; the centre of every text drawn.
-    fn app_frame(
+    pub(super) fn app_frame(
         app: &mut App,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
@@ -6919,6 +6927,35 @@ pub(crate) mod tests {
             assert!(!app.menu_open);
             app.menu_open = true;
         }
+    }
+
+    #[test]
+    fn command_search_escape_preserves_the_selected_member() {
+        let Some(mut app) = headless() else { return };
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        assert!(crate::app::inter(&ctx));
+        app.text = true;
+        let id = "019a7bf0-0000-7000-8000-000000946102";
+        app.editor.select(crate::edit::ElementInfo {
+            id: id.into(),
+            kind: "beam".into(),
+            name: "Beam".into(),
+            translation_mm: [0.0; 3],
+            contour: None,
+        });
+        app.command_search = true;
+        app.command_focus = true;
+        app_frame(&mut app, &ctx, vec![]);
+        app_frame(&mut app, &ctx, vec![]);
+        app_frame(&mut app, &ctx, vec![egui::Event::Text("component".into())]);
+        app_frame(&mut app, &ctx, escape());
+        assert!(!app.command_search);
+        assert_eq!(app.editor.selected().map(|s| s.id.as_str()), Some(id));
+
+        app_frame(&mut app, &ctx, vec![]);
+        app_frame(&mut app, &ctx, escape());
+        assert!(app.editor.selected().is_none());
     }
 
     #[test]
@@ -9132,6 +9169,40 @@ pub(crate) mod tests {
         assert!(app.two_point.is_none());
         app.arm_two_point(crate::edit::EditKind::Move);
         assert!(app.two_point.is_none());
+
+        // The properties footer gates its actions: on an untouched form Apply must stay inert,
+        // and Cancel must restore the stored values without a write or a model move.
+        let idle_labels = frame(&mut app, vec![]);
+        let apply_idle = idle_labels
+            .iter()
+            .find(|(text, _)| text == "Apply")
+            .map(|(_, pos)| *pos)
+            .unwrap_or_else(|| panic!("bolt properties show Apply, got {:?}", idle_labels));
+        frame(&mut app, click(apply_idle));
+        assert!(
+            app.bolt.commit_job.is_none(),
+            "Apply on an untouched form must not start a commit"
+        );
+        let stored_head = app.props.head_stamp().cloned();
+        app.bolt.spacings = "120,130".into();
+        let cancel_labels = frame(&mut app, vec![]);
+        let cancel_pos = cancel_labels
+            .iter()
+            .find(|(text, _)| text == "Cancel")
+            .map(|(_, pos)| *pos)
+            .unwrap_or_else(|| panic!("bolt properties show Cancel, got {:?}", cancel_labels));
+        frame(&mut app, click(cancel_pos));
+        assert_eq!(
+            app.bolt.spacings, "150",
+            "Cancel restores the stored spacing"
+        );
+        assert_eq!(app.bolt.offset_start, "50");
+        assert!(app.bolt.commit_job.is_none(), "Cancel writes nothing");
+        assert_eq!(
+            app.props.head_stamp().cloned(),
+            stored_head,
+            "Cancel keeps the head stamp"
+        );
 
         // Editing in Properties and clicking Apply runs the same `update-bolt-group` a user types.
         app.bolt.offset_start = "70".into();
@@ -11619,7 +11690,7 @@ pub(crate) mod tests {
         output.drop_without_applying_deltas();
     }
 
-    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+    pub(super) fn click(pos: egui::Pos2) -> Vec<egui::Event> {
         vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {

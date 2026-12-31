@@ -244,7 +244,7 @@ const fn entry(
 impl Command {
     /// Whether the command takes [`CONTROL_OPTIONS`]: every command the binary dispatches
     /// through its command seam, so a command that reads or writes a large model can be given a
-    /// larger budget (`axisrow/BeamCraft#852`). Not the store-level commands, which list them as ordinary
+    /// larger budget (`#852`). Not the store-level commands, which list them as ordinary
     /// parameters with the same bounds; not the coordinator and IFC study commands, which run
     /// under their own deadlines; not the modes and words that never reach the seam (`session`,
     /// `run-script`, the batch words, the exports, `commands`) and not `id-new`, which runs no
@@ -1502,7 +1502,11 @@ pub const COMMANDS: &[Command] = &[
         "assemblies",
         Access::Read,
         Ids::None,
-        &[req("--store", "ROOT")],
+        &[
+            req("--store", "ROOT"),
+            opt("--offset", "N"),
+            opt("--limit", "N"),
+        ],
     ),
     entry(
         Route::Weld,
@@ -1649,6 +1653,32 @@ pub const COMMANDS: &[Command] = &[
     entry(
         Route::Bolt,
         "bolt",
+        "preview-end-plate",
+        Access::Read,
+        Ids::Common,
+        &[
+            req("--store", "ROOT"),
+            req("--target", "UUID"),
+            req("--extension-above", "MM"),
+            req("--extension-below", "MM"),
+        ],
+    ),
+    entry(
+        Route::Bolt,
+        "bolt",
+        "update-end-plate",
+        Access::Write,
+        Ids::Common,
+        &[
+            req("--store", "ROOT"),
+            req("--target", "UUID"),
+            req("--extension-above", "MM"),
+            req("--extension-below", "MM"),
+        ],
+    ),
+    entry(
+        Route::Bolt,
+        "bolt",
         "bolts",
         Access::Read,
         Ids::None,
@@ -1719,7 +1749,11 @@ pub const COMMANDS: &[Command] = &[
         "levels",
         Access::Read,
         Ids::None,
-        &[req("--store", "ROOT")],
+        &[
+            req("--store", "ROOT"),
+            opt("--offset", "N"),
+            opt("--limit", "N"),
+        ],
     ),
     entry(
         Route::Coordination,
@@ -2642,7 +2676,7 @@ pub const COMMANDS: &[Command] = &[
             req("--name", "TEXT"),
             req(
                 "--kind",
-                "joint_intent|gap_requirement|corner_cut|derived_requirement",
+                "end_plate_v1|base_plate_v1|rib_v1|end_plate_sides_v1|joint_intent|gap_requirement|corner_cut|derived_requirement|review_note|missing_input|review_status",
             ),
             req("--new-id", "UUID"),
             opt("--scope", "UUID,UUID,..."),
@@ -2665,6 +2699,17 @@ pub const COMMANDS: &[Command] = &[
             opt("--input", "NAME=VALUE"),
             opt("--result", "NAME"),
             opt("--read-from", "TEXT"),
+            opt("--point", "X,Y,Z"),
+            opt("--views-file", "PATH"),
+            opt("--view", "NAME_OR_ID"),
+            opt("--missing", "TEXT"),
+            opt("--source", "TEXT"),
+            opt("--reason", "TEXT"),
+            opt("--elements", "UUID,UUID,..."),
+            opt("--thread", "UUID"),
+            opt("--previous", "UUID"),
+            opt("--status", "open|approved|rejected|resolved"),
+            opt("--evidence", "TEXT"),
         ],
     ),
     entry(
@@ -2673,7 +2718,25 @@ pub const COMMANDS: &[Command] = &[
         "record-list",
         Access::Read,
         Ids::None,
-        &[req("--store", "ROOT")],
+        &[
+            req("--store", "ROOT"),
+            opt("--scope", "TEXT"),
+            opt("--elements", "UUID,UUID,..."),
+        ],
+    ),
+    entry(
+        Route::Record,
+        "record",
+        "edit-rib",
+        Access::Write,
+        Ids::Common,
+        &[
+            req("--store", "ROOT"),
+            req("--target", "UUID"),
+            opt("--length", "MM"),
+            opt("--depth", "MM"),
+            opt("--shape", "triangle|rectangle"),
+        ],
     ),
     entry(
         Route::History,
@@ -3045,6 +3108,7 @@ pub const COMMANDS: &[Command] = &[
             req("--op-id", "UUID"),
             req("--revision-id", "UUID"),
             req("--actor-id", "UUID"),
+            opt("--layer", "UUID:name:on|off"),
             opt("--drafting", "UUID:kind:X,Y,..."),
         ],
     ),

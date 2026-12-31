@@ -1648,6 +1648,64 @@ pub fn update_bolt_group(
         .collect();
     let base_request = open_base(&base)?;
     let model = model_of(&base_request, &control)?;
+    // Resolve the owner again on the pinned base. Only the station pattern
+    // and gauge may change. Keep the request fingerprint bound to the owner.
+    let fingerprint = command.content_fingerprint()?;
+    let mut authorized = None;
+    let mut layout = command.clone();
+    let mut bound = None;
+    let mut anchored = None;
+    let mut dependencies = Footprint::default();
+    if !model.groups.iter().any(|g| g.id == command.target_id) {
+        let mut reader = Reader::default();
+        let opened = reader.open(base_request.clone(), &control)?;
+        let prims = read_prims(&reader, &opened.context, &control)?;
+        for record in beamcraft_layer_engine::authored::record::read_records(&prims)? {
+            if record.id == command.target_id
+                && let beamcraft_model::record::RecordPayload::EndPlate(ep) = record.payload
+            {
+                let OwnerLayout {
+                    layout: narrowed,
+                    owner,
+                    end_plate,
+                    prims,
+                } = owner_layout(&model, command, (ep, prims))?;
+                authorized = Some(owner);
+                bound = Some((end_plate, prims));
+                layout = narrowed;
+                break;
+            }
+            if record.id == command.target_id
+                && let beamcraft_model::record::RecordPayload::BasePlate(bp) = record.payload
+            {
+                let group = model
+                    .groups
+                    .iter()
+                    .find(|g| g.id == bp.anchors)
+                    .ok_or_else(|| integrity("base plate lost its anchor group"))?;
+                let mut allowed = group
+                    .spec
+                    .stored_inputs(group.parts.clone(), &model.definitions)?;
+                allowed.spacing = command.inputs.spacing.clone();
+                allowed.row_spacings_mm = command.inputs.row_spacings_mm.clone();
+                if command.name.is_some()
+                    || allowed != command.inputs
+                    || allowed.row_spacings_mm.len() != 1
+                {
+                    return Err(Refusal::new(
+                        ErrorCode::InvalidArgument,
+                        "a base plate edit accepts only anchor station spacing and one gauge",
+                    ));
+                }
+                anchored = Some((bp, prims));
+                authorized = Some(record.id);
+                layout.target_id = bp.anchors;
+                layout.validate_arguments()?;
+                break;
+            }
+        }
+    }
+    let command = &layout;
     // The target is a placed group of this slice or a stored A05 annotation group (the
     // upgrade of the amendment section 6); either way the identity must exist.
     if !model.groups.iter().any(|g| g.id == command.target_id)
@@ -1664,6 +1722,14 @@ pub fn update_bolt_group(
     let (prior, recorded) = prior_op_with(store, &op_host, || {
         digest_of(b"the accepted request is decided from the operation's revision")
     })?;
+    // The recorded answer is the original request, not this one: the owner target is
+    // part of the request fingerprint, so a retry that names another target reuses
+    // the id and must refuse instead of replaying the owner's edit.
+    let recorded_request = match &prior {
+        PriorOp::Accepted { .. } => crate::command_evidence::accepted(store, &op_host)?
+            .map(|(evidence, _)| evidence.fingerprint),
+        PriorOp::Unseen => None,
+    };
     // A request that no longer places is not a replay of anything (see the create).
     let expected = || {
         steel::engine::bolt::place_bolt_group_with_members(
@@ -1681,17 +1747,18 @@ pub fn update_bolt_group(
         }
         _ => None,
     };
-    let same = accepted.is_some_and(|(existed_before, group)| {
-        existed_before
-            && expected().is_some_and(|expected| {
-                group.parts == command.inputs.parts
-                    && group.spec == expected
-                    && command
-                        .name
-                        .as_deref()
-                        .is_none_or(|name| group.name == name)
-            })
-    });
+    let same = recorded_request.is_some_and(|recorded| recorded == fingerprint)
+        && accepted.is_some_and(|(existed_before, group)| {
+            existed_before
+                && expected().is_some_and(|expected| {
+                    group.parts == command.inputs.parts
+                        && group.spec == expected
+                        && command
+                            .name
+                            .as_deref()
+                            .is_none_or(|name| group.name == name)
+                })
+        });
     match prior {
         PriorOp::Accepted { .. } if same => {
             return Ok(GroupChange {
@@ -1711,6 +1778,15 @@ pub fn update_bolt_group(
             .into());
         }
         PriorOp::Unseen => {}
+    }
+    // The role-state check runs after the replay decision, so an accepted operation
+    // stays idempotent: an approval that arrived after the fact cannot turn a retry
+    // of that operation into a refusal.
+    if let Some((owner, (ep, prims))) = authorized.as_ref().zip(bound.as_ref()) {
+        dependencies = crate::record::end_plate_reads(prims, *ep, *owner)?;
+    }
+    if let Some((owner, (bp, prims))) = authorized.as_ref().zip(anchored.as_ref()) {
+        dependencies = crate::record::base_plate_reads(prims, *bp, *owner)?;
     }
     let (placed, footprint) = model.parts.update_bolt_group_with_members(
         command,
@@ -1778,7 +1854,8 @@ pub fn update_bolt_group(
         });
     }
     changes.extend(hole_writes);
-    let prepared = author.prepare(
+    let footprint = footprint.union(dependencies)?;
+    let prepared = author.prepare_layout(
         Prepare {
             context: opened.context.clone(),
             op_id: context.op_id.to_string(),
@@ -1788,6 +1865,7 @@ pub fn update_bolt_group(
             changes,
         },
         &control,
+        authorized,
     )?;
     check_footprint(&prepared, &footprint)?;
     let changed_layers = changed_layers(&prepared, &before);
@@ -1795,7 +1873,7 @@ pub fn update_bolt_group(
         store,
         &PublishRequest {
             footprint: &footprint,
-            fingerprint: command.content_fingerprint()?,
+            fingerprint,
             prepared: &prepared,
             schema,
             project: &base.project,
@@ -1816,6 +1894,219 @@ pub fn update_bolt_group(
         footprint: Some(footprint),
         changed_layers,
         groups: bolt_groups(store)?,
+    })
+}
+
+/// An `end_plate_v1` record read on the pinned base, with the prims of its roles.
+pub(crate) type BoundEndPlate = (
+    beamcraft_model::record::EndPlate,
+    Vec<beamcraft_layer_engine::Prim>,
+);
+
+/// An `end_plate_v1` owner edit resolved on the pinned base: the layout the owned group
+/// re-places with, the owner and the bound record with the prims its roles were read from.
+struct OwnerLayout {
+    /// Aimed at the owned group; only its station pattern and gauge differ from the stored ones.
+    layout: UpdateBoltGroup,
+    /// The persistent record that authorizes the layout write.
+    owner: ElementId,
+    /// The bound record.
+    end_plate: beamcraft_model::record::EndPlate,
+    /// The prims of the pinned base the role state is read from.
+    prims: Vec<beamcraft_layer_engine::Prim>,
+}
+
+/// Reads the `end_plate_v1` record `target` names on the pinned base, with the prims of its
+/// roles; `None` when no record of that kind carries the identity.
+pub(crate) fn end_plate_owner(
+    base_request: &OpenRequest,
+    control: &Control,
+    target: ElementId,
+) -> Result<Option<BoundEndPlate>, Refusal> {
+    let mut reader = Reader::default();
+    let opened = reader.open(base_request.clone(), control)?;
+    let prims = read_prims(&reader, &opened.context, control)?;
+    for record in beamcraft_layer_engine::authored::record::read_records(&prims)? {
+        if record.id == target
+            && let beamcraft_model::record::RecordPayload::EndPlate(end_plate) = record.payload
+        {
+            return Ok(Some((end_plate, prims)));
+        }
+    }
+    Ok(None)
+}
+
+/// Narrows an edit that targets an `end_plate_v1` owner to the owned group's layout. Only the
+/// station pattern and the single gauge may differ from the group's stored inputs.
+fn owner_layout(
+    model: &Model,
+    command: &UpdateBoltGroup,
+    bound: BoundEndPlate,
+) -> Result<OwnerLayout, Refusal> {
+    let (end_plate, prims) = bound;
+    let group = model
+        .groups
+        .iter()
+        .find(|g| g.id == end_plate.group)
+        .ok_or_else(|| integrity("end plate lost its bolt group"))?;
+    let mut allowed = group
+        .spec
+        .stored_inputs(group.parts.clone(), &model.definitions)?;
+    allowed.spacing = command.inputs.spacing.clone();
+    allowed.row_spacings_mm = command.inputs.row_spacings_mm.clone();
+    if command.name.is_some() || allowed != command.inputs || allowed.row_spacings_mm.len() != 1 {
+        return Err(Refusal::new(
+            ErrorCode::InvalidArgument,
+            "an end plate edit accepts only station spacing and one gauge",
+        ));
+    }
+    let mut layout = command.clone();
+    layout.target_id = end_plate.group;
+    layout.validate_arguments()?;
+    Ok(OwnerLayout {
+        layout,
+        owner: command.target_id,
+        end_plate,
+        prims,
+    })
+}
+
+/// The complete inputs of an end plate owner's group with only the station intervals and the
+/// single gauge replaced: what the supported owner edit re-places.
+fn owned_inputs(
+    group: &BoltGroupView,
+    definitions: &BTreeMap<ContentDigest, crate::definition::DefinitionRecord>,
+    spacings_mm: Vec<f64>,
+    gauge_mm: f64,
+) -> Result<BoltGroupInputs, Refusal> {
+    let mut inputs = group.spec.stored_inputs(group.parts.clone(), definitions)?;
+    inputs.spacing = BoltSpacing::Spacings(spacings_mm);
+    inputs.row_spacings_mm = vec![gauge_mm];
+    Ok(inputs)
+}
+
+/// Applies one end plate owner edit: the longitudinal station intervals and the single
+/// transverse gauge of its drilling, in one revision through [`update_bolt_group`] or as that
+/// operation's replay. Every other stored value of the owned group is kept.
+pub fn edit_end_plate(
+    store: &RevisionStore,
+    context: &BoltContext,
+    owner: ElementId,
+    spacings_mm: Vec<f64>,
+    gauge_mm: f64,
+    hook: &mut dyn CommitHook,
+) -> Result<GroupChange, Refusal> {
+    let end_plate = crate::record::records(store)?
+        .into_iter()
+        .find_map(|record| {
+            let beamcraft_model::record::RecordPayload::EndPlate(end_plate) = record.payload else {
+                return None;
+            };
+            (record.id == owner).then_some(end_plate)
+        })
+        .ok_or_else(|| {
+            Refusal::new(ErrorCode::NotFound, "no end plate record has this identity")
+        })?;
+    let group = bolt_groups(store)?
+        .into_iter()
+        .find(|g| g.id == end_plate.group)
+        .ok_or_else(|| integrity("end plate lost its bolt group"))?;
+    let definition = pinned_fastener(store, &group.spec)?;
+    let command = UpdateBoltGroup {
+        target_id: owner,
+        name: None,
+        inputs: owned_inputs(
+            &group,
+            &crate::definition::head_definitions(store)?,
+            spacings_mm,
+            gauge_mm,
+        )?,
+    };
+    update_bolt_group(store, context, &command, definition.as_ref(), hook)
+}
+
+/// What an end plate owner edit would drill, decided on one verified head and not written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndPlateSolved {
+    /// Stations along the row, one more than the stored intervals.
+    pub stations: usize,
+    /// Columns across the row, one more than the single gauge.
+    pub columns: usize,
+    /// The expanded longitudinal intervals the edit stores, in millimetres.
+    pub spacings_mm: Vec<f64>,
+    /// The resolved shank length, in millimetres.
+    pub length_mm: f64,
+    /// The holes the connected plates own: each plate and its clockwise local polygon.
+    pub plate_holes: Vec<steel::engine::bolt::GeneratedHole>,
+    /// The holes the connected members own: each member and its record in the member frame.
+    pub member_holes: Vec<GeneratedMemberHole>,
+}
+
+/// Decides one end plate owner edit against the verified head without writing anything: the
+/// owner resolution, role state, placement and hole decisions [`update_bolt_group`] commits
+/// with. The commit decides again on its own base, so a solve is a preview, never a promise.
+pub fn solve_end_plate(
+    store: &RevisionStore,
+    context: &BoltContext,
+    owner: ElementId,
+    spacings_mm: Vec<f64>,
+    gauge_mm: f64,
+) -> Result<EndPlateSolved, Refusal> {
+    let control = control();
+    let (_, base) = load_base(store, &context.project, &context.workspace)?;
+    let base_request = open_base(&base)?;
+    let model = model_of(&base_request, &control)?;
+    let bound = end_plate_owner(&base_request, &control, owner)?.ok_or_else(|| {
+        Refusal::new(ErrorCode::NotFound, "no end plate record has this identity")
+    })?;
+    let group = model
+        .groups
+        .iter()
+        .find(|g| g.id == bound.0.group)
+        .ok_or_else(|| integrity("end plate lost its bolt group"))?;
+    let command = UpdateBoltGroup {
+        target_id: owner,
+        name: None,
+        inputs: owned_inputs(group, &model.definitions, spacings_mm, gauge_mm)?,
+    };
+    command.validate_arguments()?;
+    let OwnerLayout {
+        layout,
+        owner,
+        end_plate,
+        prims,
+    } = owner_layout(&model, &command, bound)?;
+    // The joint's role state refuses exactly as the commit does.
+    crate::record::end_plate_reads(&prims, end_plate, owner)?;
+    let (placed, _) = model.parts.update_bolt_group_with_members(
+        &layout,
+        &model.bounds,
+        &model.faces,
+        &model.member_inputs,
+    )?;
+    admit_drilled(&model.folded, &layout.inputs)?;
+    let plate_holes = steel::engine::bolt::generate_holes(
+        &layout.inputs,
+        &placed.row(),
+        &model.slabs,
+        &model.placements,
+        &model.members,
+    )?;
+    let member_holes = steel::engine::bolt::generate_member_holes(
+        &layout.inputs,
+        &placed.row(),
+        &placed.seats_mm,
+        &model.member_inputs,
+    )?;
+    // The bearings are in group order, station by station and column by column.
+    let stations = placed.spacings_mm.len().saturating_add(1);
+    Ok(EndPlateSolved {
+        stations,
+        columns: placed.bearings_mm.len() / stations,
+        spacings_mm: placed.spacings_mm,
+        length_mm: placed.length_mm,
+        plate_holes,
+        member_holes,
     })
 }
 
@@ -2131,5 +2422,98 @@ pub(crate) fn follow_moved_part(
         changes,
         footprint,
         parts,
+    })
+}
+
+/// Re-places one bolt group with `inputs` over a plate the same command reshapes, and
+/// regenerates the group's holes on the plate's new outline: the drilling an owner edit of an
+/// end plate's extensions writes (issue 965). `reshaped` is the plate as that command rewrites
+/// it; the group's own records are dropped and every other record of the plate is kept. The
+/// placement and hole decisions read the reshaped plate before its holes, as a member is
+/// measured, so a station beyond the old outline finds the plate.
+pub(crate) fn redrill_reshaped(
+    base_request: &OpenRequest,
+    control: &Control,
+    op_id: OpId,
+    group: ElementId,
+    inputs: BoltGroupInputs,
+    reshaped: &steel::engine::command::AuthoredPlate,
+) -> Result<Followed, Refusal> {
+    let mut model = model_of(base_request, control)?;
+    let mesh = crate::plate::kernel_mesh(&steel::engine::command::evaluate_plate(reshaped)?.solid)?;
+    let mut geometry = Geometry {
+        bounds: std::mem::take(&mut model.bounds),
+        faces: std::mem::take(&mut model.faces),
+        placements: std::mem::take(&mut model.placements),
+        members: std::mem::take(&mut model.members),
+        slabs: std::mem::take(&mut model.slabs),
+        folded: std::mem::take(&mut model.folded),
+        member_inputs: std::mem::take(&mut model.member_inputs),
+    };
+    stage_plate(&mut geometry, reshaped, &Some(mesh), Framed::Refuse)?;
+    let Geometry {
+        bounds,
+        faces,
+        placements,
+        members,
+        slabs,
+        folded,
+        member_inputs,
+    } = geometry;
+    model.bounds = bounds;
+    model.faces = faces;
+    model.placements = placements;
+    model.members = members;
+    model.slabs = slabs;
+    model.folded = folded;
+    model.member_inputs = member_inputs;
+    let command = UpdateBoltGroup {
+        target_id: group,
+        name: None,
+        inputs,
+    };
+    let (placed, footprint) = model.parts.update_bolt_group_with_members(
+        &command,
+        &model.bounds,
+        &model.faces,
+        &model.member_inputs,
+    )?;
+    admit_drilled(&model.folded, &command.inputs)?;
+    let holes = steel::engine::bolt::generate_holes(
+        &command.inputs,
+        &placed.row(),
+        &model.slabs,
+        &model.placements,
+        &model.members,
+    )?;
+    let member_holes = steel::engine::bolt::generate_member_holes(
+        &command.inputs,
+        &placed.row(),
+        &placed.seats_mm,
+        &model.member_inputs,
+    )?;
+    let owned: Vec<_> = holes.iter().map(|hole| (group, hole)).collect();
+    let member_owned: Vec<_> = member_holes.iter().map(|hole| (group, hole)).collect();
+    let written = regenerated_holes(
+        op_id,
+        &owned,
+        &member_owned,
+        &BTreeSet::from([group]),
+        &|record: &HoleRecord| record.owner != Some(group),
+        &|record: &MemberHoleRecord| record.owner != Some(group),
+        base_request,
+        control,
+        footprint,
+        Some(reshaped),
+    )?;
+    let mut changes = vec![steel_layer::replace_bolt_group(
+        group.to_string(),
+        layer_group(&command.inputs, &placed),
+    )];
+    changes.extend(written.changes);
+    Ok(Followed {
+        changes,
+        footprint: written.footprint,
+        parts: written.parts,
     })
 }

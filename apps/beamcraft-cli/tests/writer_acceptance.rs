@@ -216,7 +216,7 @@ struct Seed {
     digest: String,
 }
 
-/// The base joint of the axisrow/BeamCraft#559 sample, far parts and a second project, with the approved
+/// The base joint of the #559 sample, far parts and a second project, with the approved
 /// task bound to it. The red is the sample's: two ribs without their corner cut and
 /// without the records of the requirement.
 fn seed(shared: &StoreFixture) -> Seed {
@@ -973,6 +973,17 @@ const RECIPES: &[Recipe] = &[
          --fastener-library {lib} --designation SYN-BOLT-12x50 --point1 0,50,10000 --point2 600,50,10000 \
          --plane-normal 0,0,1 --offset-start 100 --spacings 150", Bound),
     r("update-bolt-group", "update-bolt-group --target {bolts} --name G1b", Bound),
+    // An end plate of its own owner on a column of its own, clear of the seeded joint: the plate
+    // reaches 90 beyond a 420 beam on both sides, with seven stations at 60. The edit takes both
+    // extensions to 150, which is eight intervals.
+    r("update-end-plate",
+      "create-member --new-id 019a7bf0-0000-7000-8000-000000000c01 --name EColumn --kind column --start 40000,0,0 --end 40000,0,2000 --profile-digest {profile} --material-digest {steel} ;; \
+       create-member --new-id 019a7bf0-0000-7000-8000-000000000c02 --name EBeam --kind beam --start 40000,226,1000 --end 40000,1226,1000 --profile-digest {profile} --material-digest {steel} ;; \
+       create-plate --new-id 019a7bf0-0000-7000-8000-000000000c03 --name EPlate --width 210 --length 600 --thickness 16 --plane 39895,226,700,1,0,0,0,0,1 --material-digest {steel} ;; \
+       create-weld --new-id 019a7bf0-0000-7000-8000-000000000c04 --name W9 --main 019a7bf0-0000-7000-8000-000000000c02 --secondary 019a7bf0-0000-7000-8000-000000000c03 --size 5 --location workshop --side arrow --path contact --all-around true --assemble auto ;; \
+       create-bolt-group --new-id 019a7bf0-0000-7000-8000-000000000c05 --name G9 --parts 019a7bf0-0000-7000-8000-000000000c01,019a7bf0-0000-7000-8000-000000000c03 --fastener-library {lib} --designation SYN-BOLT-12x50 --point1 40000,226,700 --point2 40000,226,1300 --plane-normal 0,1,0 --offset-start 120 --count 7 --offset-end 120 --row-spacings 100 --cut-depth 80 ;; \
+       record-create --new-id 019a7bf0-0000-7000-8000-000000000c06 --kind end_plate_v1 --name EP9 --scope 019a7bf0-0000-7000-8000-000000000c01,019a7bf0-0000-7000-8000-000000000c02,019a7bf0-0000-7000-8000-000000000c03,019a7bf0-0000-7000-8000-000000000c04,019a7bf0-0000-7000-8000-000000000c05 ;; \
+       update-end-plate --target 019a7bf0-0000-7000-8000-000000000c06 --extension-above 150 --extension-below 150", Bound),
     // Levels, project descriptor, registries and connections.
     r("create-level", "create-level --name L2 --elevation 6000 --new-id 019a7bf0-0000-7000-8000-00000000020c", Bound),
     r("create-levels", "create-levels --elevations 9000,12000", Bound),
@@ -1052,6 +1063,18 @@ const RECIPES: &[Recipe] = &[
     // by a second call that follows a dry run.
     r("annotation-create", "annotation-create --name M1 --kind leader --new-id 019a7bf0-0000-7000-8000-00000000060a --anchor fid1:{base}:plate:v.x1.y1.z1 --text Note --end 100,100,100", Bound),
     r("record-create", "record-create --new-id 019a7bf0-0000-7000-8000-00000000060c --kind joint_intent --name Intent --scope {base},{column}", Bound),
+    // An owned rib of its own, far from the seeded parts: an end plate bound to its owner, its
+    // haunch bound to the owner as a rib, then the owner edit of the haunch.
+    r("edit-rib", "create-member --new-id 019a7bf0-0000-7000-8000-000000966d01 --name C9 --kind column --start 60000,0,0 --end 60000,0,3000 --profile-digest {profile} --material-digest {steel} ;; \
+         create-member --new-id 019a7bf0-0000-7000-8000-000000966d02 --name B9 --kind beam --start 60000,222,1500 --end 60000,4000,1500 --profile-digest {profile} --material-digest {steel} ;; \
+         create-plate --new-id 019a7bf0-0000-7000-8000-000000966d03 --name EP9 --width 180 --length 300 --thickness 12 --plane 59910,222,1350,1,0,0,0,0,1 --material-digest {steel} ;; \
+         create-weld --name W9 --main 019a7bf0-0000-7000-8000-000000966d02 --secondary 019a7bf0-0000-7000-8000-000000966d03 --size 5 --location workshop --side arrow --type fillet --path contact --all-around true --new-id 019a7bf0-0000-7000-8000-000000966d04 ;; \
+         create-bolt-group --name G9 --new-id 019a7bf0-0000-7000-8000-000000966d05 --parts 019a7bf0-0000-7000-8000-000000966d01,019a7bf0-0000-7000-8000-000000966d03 --fastener-library {lib} --designation SYN-BOLT-12x50 --point1 60000,222,1350 --point2 60000,222,1650 --plane-normal 0,1,0 --offset-start 40 --count 2 --pitch 220 --row-spacings 130 --cut-depth 80 ;; \
+         record-create --name EP9 --kind end_plate_v1 --scope 019a7bf0-0000-7000-8000-000000966d01,019a7bf0-0000-7000-8000-000000966d02,019a7bf0-0000-7000-8000-000000966d03,019a7bf0-0000-7000-8000-000000966d04,019a7bf0-0000-7000-8000-000000966d05 --new-id 019a7bf0-0000-7000-8000-000000966d06 ;; \
+         create-plate --new-id 019a7bf0-0000-7000-8000-000000966d07 --name H9 --contour 0,0;650,0;0,300 --thickness 12 --plane 60006,222,1290,0,1,0,0,0,-1 --material-digest {steel} ;; \
+         create-weld --name HW9 --main 019a7bf0-0000-7000-8000-000000966d02 --secondary 019a7bf0-0000-7000-8000-000000966d07 --size 5 --location workshop --side arrow --type fillet --path contact --all-around true --new-id 019a7bf0-0000-7000-8000-000000966d08 ;; \
+         record-create --name H9 --kind rib_v1 --scope 019a7bf0-0000-7000-8000-000000966d06,019a7bf0-0000-7000-8000-000000966d07,019a7bf0-0000-7000-8000-000000966d08 --new-id 019a7bf0-0000-7000-8000-000000966d09 ;; \
+         edit-rib --target 019a7bf0-0000-7000-8000-000000966d09 --length 700", Bound),
     r("compact-history", "compact-history --keep-head --dry-run ;; compact-history --keep-head --yes --no-backup --no-workspaces", NO_REVISION),
     // View exports, BOM, schedules and drawings. The window program renders the PNG, and
     // a drawing's revision belongs to its document. Every drawing anchors the section of
@@ -1551,6 +1574,12 @@ const BREACHES: &[Breach] = &[
     b("redo-workspace", Omission, "create-workspace --store {store} --workspace-dir {tmp}/w ;; \
         delete-element --store {tmp}/w --id {rib_b} ;; undo-workspace --workspace-dir {tmp}/w ;; redo-workspace --workspace-dir {tmp}/w",
         &["TASK_MODEL_MISMATCH:106"]),
+    // A draft that deleted a rib carries the deletion over a moved head (issue 913).
+    b("rebase-workspace", Omission, "create-workspace --store {store} --workspace-dir {tmp}/w ;; \
+        delete-element --store {tmp}/w --id {rib_b} ;; update-element --id {spare} --name Remote ;; \
+        rebase-workspace --store {store} --workspace-dir {tmp}/w --op-id 019a7bf0-0000-7000-8000-000000000901 --expected-head {3:revision.revision_id} \
+        --expected-draft {2:revision.revision_id}",
+        &["TASK_MODEL_MISMATCH:106"]),
     // The record of the first rib's cut says 20 mm where 10 mm is approved.
     b("record-create", WrongValue, "record-create --new-id 019a7bf0-0000-7000-8000-00000000060d \
         --kind corner_cut --name Cut --target {rib_a} --neighbours {base},{column} --required-mm 20 --tolerance-mm 1 --purpose clearance",
@@ -1611,7 +1640,6 @@ const NO_CASE: &[(&str, &str)] = &[
     ("array-linear", "copies, which are parts nothing requires"),
     ("array-polar", "copies, which are parts nothing requires"),
     ("create-workspace", "a fork of the store; until a write changes the draft it equals the base"),
-    ("rebase-workspace", "blocked: a rebase of a draft that deleted a part is refused with INTEGRITY_ERROR once the published head has moved (issue 913)"),
     ("attach-reference", "a reference model, which is not a part of the task"),
     ("move-reference", "a reference model, which is not a part of the task"),
     ("update-reference", "a reference model, which is not a part of the task"),
@@ -1624,6 +1652,7 @@ const NO_CASE: &[(&str, &str)] = &[
     ("update-weld", "a weld that is there already; the task names no weld"),
     ("create-bolt-group", "a bolt group over the spare plates; nothing required depends on bolts"),
     ("update-bolt-group", "a bolt group over the spare plates; nothing required depends on bolts"),
+    ("update-end-plate", "a plate its own owner binds as an end plate; nothing required depends on it"),
     ("create-level", "a level, which is not a part of the task"),
     ("create-levels", "levels, which are not parts of the task"),
     ("update-level", "a level, which is not a part of the task"),
@@ -1659,6 +1688,7 @@ const NO_CASE: &[(&str, &str)] = &[
     ("remove-preset", "a preset file; the store does not change"),
     ("apply-preset", "a view file; the store does not change"),
     ("annotation-create", "an annotation, which is not a part of the task"),
+    ("edit-rib", "the contour of a haunch of a joint of its own, far from the sample; no case is exercised against a part of the sample"),
     ("compact-history", "the history; the head and its content stay"),
     ("export-view", "a byte stream; the store does not change"),
     ("screenshot-view", "a picture; the store does not change"),

@@ -361,7 +361,7 @@ pub fn array_elements(
     })
 }
 
-/// Inputs of one `array-linear` call over several source parts (axisrow/BeamCraft#854): one array per source
+/// Inputs of one `array-linear` call over several source parts (#854): one array per source
 /// at the shared step, published together as one revision.
 #[derive(Debug, Clone)]
 pub struct ArraySelectionRequest {
