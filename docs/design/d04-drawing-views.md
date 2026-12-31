@@ -1,6 +1,6 @@
 # D04: drawing views — slice 1, view placement core; slice 2, section and detail views
 
-Scope: fork axisrow/BeamCraft#228 (epic axisrow/BeamCraft#224, roadmap M4). The issue splits D04 into 2–3 slice PRs:
+Scope: fork #228 (epic #224, roadmap M4). The issue splits D04 into 2–3 slice PRs:
 view placement core → section/detail views → titles and scales. This note records
 slice 1 only. Sheets, frames and title blocks are D05; rendering several views onto
 one output stays with D05.
@@ -16,7 +16,9 @@ its own basis (front/top/right), scale denominator and paper origin, admitted by
 same bounds as the primary view. Nothing is placed automatically: a created or
 refreshed document carries exactly the views its caller named, and placement changes
 only through a whole-document intent operation (`Drawing::with_views`, the CLI
-`edit-views`), never as a side effect of model or drafting edits.
+`edit-views`), never as a side effect of model or drafting edits. An explicit refresh
+keeps the placed views the document has, at their positions, as it keeps the drawn
+objects.
 
 Identity discipline mirrors the drawn objects: view UUIDs are pairwise distinct and
 distinct from the document objects and drawn objects, checked in both replacement
@@ -55,7 +57,7 @@ placement surface is a later slice of this issue.
 
 ## Slice 2: section and detail views
 
-Baseline: verified fork `master` `587e2812` (2026-10-31), i.e. after D07 slice 3 (axisrow/BeamCraft#347)
+Baseline: verified fork `master` `587e2812` (2026-10-31), i.e. after D07 slice 3 (#347)
 already owned the layers and line types in this same document model; slice 2 rebased onto it
 and keeps the placement discipline, adding two hand-placed derived views beside it.
 
@@ -84,7 +86,7 @@ both replacement directions. The one-page intent budget counts all five collecti
 their optional scopes; the caps stay 16/16/16/60/16 and the page (64 prims) arbitrates. The
 wire format gains optional `/Drawing/Sections` (`S1..Sn`) and `/Drawing/Details`
 (`D1..Dn`) scopes beside `/Drawing/Views` and `/Drawing/Layers`; the slice extends the
-drawing schema descriptor that axisrow/BeamCraft#347 carries (`beamcraft-drawing-usd/4`) with the
+drawing schema descriptor that #347 carries (`beamcraft-drawing-usd/4`) with the
 `sections=`/`details=` entries rather than bumping it again. `edit-views` replaces all
 three view collections in one fingerprinted document operation via
 `--placed-section UUID:plane:cut:side:scale:x,y` and
@@ -100,8 +102,8 @@ headless scope and is tracked in issue #333.
 ## Slice 3: the subject resolved from a model view's filter
 
 Baseline: verified fork `master` `3042e173` (2026-12-21), after the assembly-subject slices
-(axisrow/BeamCraft#830: the subject in the engine, drawn by every view beside the primary member with its
-position mark; axisrow/BeamCraft#839: the CLI authoring with repeatable `--subject`). This slice is delivery
+(#830: the subject in the engine, drawn by every view beside the primary member with its
+position mark; #839: the CLI authoring with repeatable `--subject`). This slice is delivery
 item 1 of the upstream drawings epic (#899) as this issue frames it: create a drawing from a
 model view through its view filter. Fork issue 825.
 

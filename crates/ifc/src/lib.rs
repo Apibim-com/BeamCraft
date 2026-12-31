@@ -12,7 +12,7 @@
 //! * [`step`]: REAL numbers, strings, the UTC time stamp and the bounded hashing sink.
 //! * [`model`]: the plain input structures and the bounds.
 //! * [`write_ifc`]: the fixed entity templates in the order of section 11.2. A member may carry
-//!   a section solid beside its tessellation (issue axisrow/BeamCraft#857): a second representation, type
+//!   a section solid beside its tessellation (issue #857): a second representation, type
 //!   `SweptSolid`, with one `IfcExtrudedAreaSolid` over a profile definition, so the crate's
 //!   own [`members`] reader and other tools read the member's section back.
 //! * [`read`]: a bounded scanner of a received IFC file (the E04 study input contract). It
@@ -22,7 +22,7 @@
 //! * [`shapes`]: a bounded reader of the placed triangle bodies of a received file: products,
 //!   placement chains, tessellations, units — in millimetres, with explicit losses. It also
 //!   builds no elements; what a converter admits stays an owner decision.
-//! * [`members`]: a bounded reader of the steel members of a received file (fork issue axisrow/BeamCraft#857): the
+//! * [`members`]: a bounded reader of the steel members of a received file (issue #857): the
 //!   `IfcBeam`/`IfcColumn` products whose body is an `IfcExtrudedAreaSolid` over an admitted
 //!   profile definition, with their placement chains, profile dimensions and designations, in
 //!   millimetres and with explicit losses. It reads candidates only; the mapping into an

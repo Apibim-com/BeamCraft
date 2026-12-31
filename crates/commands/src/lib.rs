@@ -35,6 +35,7 @@ pub mod delete;
 mod digest_wire;
 pub mod drawing;
 pub mod edit;
+pub mod end_plate;
 pub mod export;
 /// Shared rule parsing and the admitted head dataset of element filters (V14).
 pub mod filters;
@@ -64,6 +65,7 @@ pub mod record;
 pub mod reference;
 mod reference_view;
 pub mod registry;
+pub mod rib;
 pub mod scope;
 pub mod source_file;
 pub mod store_schema;

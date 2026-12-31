@@ -17,7 +17,9 @@ use crate::assembly::read_prims;
 use crate::plate::{check_footprint, prior_op_with, replay_summary};
 use crate::publication::{PublishRequest, changed_layers, publish_revision};
 use beamcraft_engine::footprint::Footprint;
+use beamcraft_engine::record::{Thread, body_pin, reviews};
 use beamcraft_host::revision::{CommitHook, CommitOutcome, RevisionError, RevisionStore};
+use beamcraft_json::{Json, Limits};
 use beamcraft_layer_engine::authored::{
     Change, Element, Prepare, Shape, schema_identity, validate_layers,
 };
@@ -26,6 +28,7 @@ use beamcraft_model::command::CommandError;
 use beamcraft_model::digest::ContentDigest;
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::ElementId;
+use beamcraft_model::record::review::Review;
 use beamcraft_model::record::{CreateRecord, DerivedMeasure, Record, RecordPayload};
 use session::Refusal;
 use session::pipeline::{
@@ -74,9 +77,134 @@ pub fn records(store: &RevisionStore) -> Result<Vec<Record>, Refusal> {
 pub fn records_revision(
     revision: &beamcraft_host::revision::Revision,
 ) -> Result<Vec<Record>, Refusal> {
-    Ok(beamcraft_layer_engine::authored::record::read_records(
-        &snapshot(open_base(&base_of(revision)?)?, &control())?,
-    )?)
+    records_and_prims(revision).map(|(records, _)| records)
+}
+
+/// Keep role references and their authoritative properties on the same validated layer read.
+pub(crate) fn records_and_prims(
+    revision: &beamcraft_host::revision::Revision,
+) -> Result<(Vec<Record>, Vec<Prim>), Refusal> {
+    let prims = snapshot(open_base(&base_of(revision)?)?, &control())?;
+    let records = beamcraft_layer_engine::authored::record::read_records(&prims)?;
+    Ok((records, prims))
+}
+
+/// Verified records and their current review states, derived from one revision.
+#[derive(Debug, Default)]
+pub struct ReviewReport {
+    /// All declarations and events.
+    pub records: Vec<Record>,
+    /// Current decisions by stable root id.
+    pub threads: BTreeMap<ElementId, Thread>,
+}
+
+impl ReviewReport {
+    /// Only missing inputs for this exact scope prevent proceeding.
+    pub fn blocked(&self, scope: &str) -> bool {
+        self.threads
+            .values()
+            .any(|t| t.blocked_scope.as_deref() == Some(scope))
+    }
+    /// Stage keys with an open missing input, each once, in order.
+    pub fn blocked_scopes(&self) -> Vec<&str> {
+        let mut scopes: Vec<&str> = self
+            .threads
+            .values()
+            .filter_map(|t| t.blocked_scope.as_deref())
+            .collect();
+        scopes.sort_unstable();
+        scopes.dedup();
+        scopes
+    }
+    /// Elements with an open missing input, each once.
+    pub fn blocked_elements(&self) -> BTreeSet<ElementId> {
+        self.threads
+            .values()
+            .flat_map(|t| t.blocked_elements.iter().copied())
+            .collect()
+    }
+    /// Only an open missing input that names this element prevents proceeding.
+    pub fn blocks_element(&self, element: &ElementId) -> bool {
+        self.threads
+            .values()
+            .any(|t| t.blocked_elements.contains(element))
+    }
+}
+
+/// Read the same review query for native and command-line clients.
+pub fn review_report(store: &RevisionStore) -> Result<ReviewReport, Refusal> {
+    let revision = match store.open() {
+        Ok(r) => r,
+        Err(RevisionError::NoRevision) => return Ok(ReviewReport::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let records = records_revision(&revision)?;
+    let mut snapshot = None;
+    for r in &records {
+        if let RecordPayload::Review(Review::Note { camera, .. }) = &r.payload {
+            camera_json(camera)?;
+            if snapshot.is_none() {
+                snapshot = Some(crate::plate::inspect_revision(&revision)?.snapshot);
+            }
+        }
+    }
+    let threads = reviews(&records, snapshot.as_ref())?;
+    Ok(ReviewReport { records, threads })
+}
+
+/// Decode and verify the W01 snapshot independently of the original views file.
+pub fn camera_json(camera: &str) -> Result<Json, Refusal> {
+    let json = beamcraft_json::decode(camera.as_bytes(), &Limits::DEFAULT)
+        .map_err(|_| integrity("invalid review camera"))?;
+    beamcraft_host::views::view_from_json(&json)?.validate()?;
+    Ok(json)
+}
+
+/// Pin the selected camera, world point and body in the observed revision.
+/// Publication rechecks this pin against the actual transaction base.
+pub fn note(
+    store: &RevisionStore,
+    id: ElementId,
+    target: ElementId,
+    point: [f64; 3],
+    view: &beamcraft_engine::views::ModelView,
+) -> Result<Review, Refusal> {
+    view.validate()?;
+    let bytes = beamcraft_host::views::view_to_json(view)?
+        .encode(&Limits::DEFAULT)
+        .map_err(|_| integrity("cannot encode review camera"))?;
+    let camera =
+        String::from_utf8(bytes).map_err(|_| integrity("invalid review camera encoding"))?;
+    // A retry under the original operation id must fingerprint the original
+    // placement, even after the target moved. create_record still checks the
+    // entire request and refuses a different operation reusing the same id.
+    if let Some(Record {
+        payload: RecordPayload::Review(Review::Note { revision, mesh, .. }),
+        ..
+    }) = records(store)?.into_iter().find(|r| r.id == id)
+    {
+        return Ok(Review::Note {
+            target,
+            revision,
+            mesh,
+            point,
+            camera,
+        });
+    }
+    let inspection = crate::plate::inspect(store)?;
+    let revision = beamcraft_model::id::RevisionId::parse(&inspection.revision.revision_id)
+        .map_err(|_| integrity("invalid review revision"))?;
+    let mesh = body_pin(&inspection.snapshot, &target)
+        .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "review target is missing"))?;
+    let review = Review::Note {
+        target,
+        revision,
+        mesh,
+        point,
+        camera,
+    };
+    review.validate()?;
+    Ok(review)
 }
 
 /// Whether a verified snapshot has this owned record identity (for `delete-element`).
@@ -85,9 +213,15 @@ pub(crate) fn is_record(
     id: &ElementId,
     c: &Control,
 ) -> Result<bool, Refusal> {
-    Ok(read_records(&snapshot(request.clone(), c)?)?
-        .iter()
-        .any(|r| r.id == *id))
+    let records = read_records(&snapshot(request.clone(), c)?)?;
+    let found = records.iter().find(|r| r.id == *id);
+    if found.is_some_and(|r| matches!(r.payload, RecordPayload::Review(_))) {
+        return Err(Refusal::new(
+            ErrorCode::DependencyConflict,
+            "review history is immutable",
+        ));
+    }
+    Ok(found.is_some())
 }
 
 fn read_records(prims: &[Prim]) -> Result<Vec<Record>, Refusal> {
@@ -103,11 +237,7 @@ fn replay(
     let op = host_uuid(&context.op_id.to_string())?;
     let (prior, recorded) = prior_op_with(store, &op, || Ok(fingerprint))?;
     if let PriorOp::Accepted { .. } = prior {
-        let Some((_, sequence, _)) = &recorded else {
-            return Err(integrity("accepted record operation has no revision"));
-        };
-        let revision = store.open_at(*sequence)?;
-        let evidence = crate::command_evidence::read(&revision)?
+        let (evidence, _) = crate::command_evidence::accepted(store, &op)?
             .ok_or_else(|| integrity("record operation has no request evidence"))?;
         if evidence.fingerprint != fingerprint {
             return Err(CommandError::new(
@@ -176,13 +306,48 @@ pub fn create_record(
     hook: &mut dyn CommitHook,
 ) -> Result<RecordChange, Refusal> {
     command.validate_arguments()?;
+    if session::draft::is_open()
+        && !matches!(
+            command.record.payload,
+            RecordPayload::EndPlate(_)
+                | RecordPayload::Rib(_)
+                | RecordPayload::Sides(_)
+                | RecordPayload::BasePlate(_)
+        )
+    {
+        return Err(Refusal::new(
+            ErrorCode::InvalidArgument,
+            "only end plate, base plate, rib and sides bindings can be created in a draft",
+        ));
+    }
     derivation(&command.record).map_err(derivation_refused)?;
     let fingerprint = command.content_fingerprint()?;
     if let Some(replayed) = replay(store, context, fingerprint)? {
         return Ok(replayed);
     }
     let c = control();
-    let (_, base) = load_base(store, &context.project, &context.workspace)?;
+    let (head, base) = load_base(store, &context.project, &context.workspace)?;
+    if let RecordPayload::Review(Review::Note {
+        target,
+        revision,
+        mesh,
+        camera,
+        ..
+    }) = &command.record.payload
+    {
+        camera_json(camera)?;
+        let current = head
+            .as_ref()
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "review requires a committed head"))?;
+        if summarize(current.info()).revision_id != revision.to_string()
+            || body_pin(&crate::plate::inspect_revision(current)?.snapshot, target) != Some(*mesh)
+        {
+            return Err(Refusal::new(
+                ErrorCode::DependencyConflict,
+                "review target or revision changed",
+            ));
+        }
+    }
     let before: BTreeMap<String, _> = base
         .assets
         .iter()
@@ -206,6 +371,47 @@ pub fn create_record(
         .collect::<Result<BTreeSet<_>, _>>()
         .map_err(|_| integrity("invalid element identity"))?;
     let footprint = beamcraft_engine::record::create(command, &listed, &elements)?;
+    let footprint = match command.record.payload {
+        RecordPayload::EndPlate(ep) => {
+            // A column hosts the drilling of its two faces: a second end plate is the side
+            // opposite the first, or it is refused (issue 947.4). A binding that repeats the
+            // outputs of an owner is left to the ownership rules below.
+            let hosted = listed.iter().find_map(|record| match record.payload {
+                RecordPayload::EndPlate(other)
+                    if other.column == ep.column && other.plate != ep.plate =>
+                {
+                    Some(other)
+                }
+                _ => None,
+            });
+            if let Some(other) = hosted
+                && !crate::rib::opposite_faces(&request, other, ep)?
+            {
+                return Err(Refusal::new(
+                    ErrorCode::InvalidArgument,
+                    "a second end plate of a column sits on the face opposite the first",
+                ));
+            }
+            footprint.union(end_plate_reads(&prims, ep, command.record.id)?)?
+        }
+        RecordPayload::Rib(rib) => footprint.union(crate::rib::rib_reads(
+            &request,
+            &prims,
+            rib,
+            command.record.id,
+        )?)?,
+        RecordPayload::Sides(sides) => footprint.union(crate::rib::sides_reads(
+            &request,
+            &prims,
+            &listed,
+            sides,
+            command.record.id,
+        )?)?,
+        RecordPayload::BasePlate(bp) => {
+            footprint.union(base_plate_reads(&prims, bp, command.record.id)?)?
+        }
+        _ => footprint,
+    };
     let schema = schema_identity()?;
     let (mut author, opened) = crate::scope::open_author(store, request, false, schema, &c)?;
     let prepared = author.prepare(
@@ -254,10 +460,144 @@ pub fn create_record(
         revision: summarize(&committed.info),
         footprint: Some(footprint),
         changed_layers,
-        records: records(store)?,
+        records: if session::draft::is_open() {
+            let mut result = listed;
+            result.push(command.record.clone());
+            result.sort_by_key(|record| record.id);
+            result
+        } else {
+            records(store)?
+        },
     })
 }
 
+/// Validate the fixed end plate against the same pinned snapshot that will be
+/// edited, including the workshop assembly and approval state.
+pub(crate) fn end_plate_reads(
+    prims: &[Prim],
+    ep: beamcraft_model::record::EndPlate,
+    owner: ElementId,
+) -> Result<Footprint, Refusal> {
+    use crate::plate::{property, text};
+    use beamcraft_engine::footprint::{Entry, Group, Target};
+    let conflict = || {
+        Refusal::new(
+            ErrorCode::DependencyConflict,
+            "end plate requires an unapproved workshop joint and two-column drilling on the specified hosts",
+        )
+    };
+    let find = |id: ElementId| {
+        let id = id.to_string();
+        prims
+            .iter()
+            .find(|p| p.element_id.as_deref() == Some(&id))
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "end plate role does not exist"))
+    };
+    let column = find(ep.column)?;
+    let beam = find(ep.beam)?;
+    let plate = find(ep.plate)?;
+    let weld = find(ep.weld)?;
+    let group = find(ep.group)?;
+    fn link<'a>(p: &'a Prim, key: &str) -> &'a [String] {
+        p.relationships
+            .iter()
+            .find(|r| r.name == key)
+            .map_or(&[], |r| r.targets.as_slice())
+    }
+    let [parent] = link(beam, "bim:partOf") else {
+        return Err(conflict());
+    };
+    let assembly = prims
+        .iter()
+        .find(|p| p.path == *parent)
+        .ok_or_else(conflict)?;
+    let assembly_id = ElementId::parse(assembly.element_id.as_deref().ok_or_else(conflict)?)
+        .map_err(|_| conflict())?;
+    if link(beam, "bim:partOf") != link(plate, "bim:partOf")
+        || link(assembly, "bim:mainPart") != std::slice::from_ref(&beam.path)
+        || property(weld, "steel:weld:location").and_then(text) != Some("workshop")
+        || property(weld, "steel:weld:pathSource").and_then(text) != Some("contact")
+        || property(group, "steel:bolt:holeMode").and_then(text) != Some("generate")
+        || property(group, "steel:bolt:fastener").is_none()
+        || !matches!(property(group,"steel:bolt:rowSpacingsMm"), Some(beamcraft_layer_engine::Value::Array(v)) if v.len()==1)
+        || !matches!(link(weld,"bim:connects"),[a,b] if *a==beam.path && *b==plate.path)
+        || !matches!(link(group,"bim:connects"),[a,b] if *a==column.path && *b==plate.path)
+        || [column, beam, plate, assembly]
+            .iter()
+            .any(|p| property(p, beamcraft_layer_engine::authored::MARK_BASIS).is_some())
+    {
+        return Err(conflict());
+    }
+    let mut reads = Vec::new();
+    for id in ep.roles().into_iter().chain([owner, assembly_id]) {
+        for group in [
+            Group::Lifecycle,
+            Group::ShapeInputs,
+            Group::Placement,
+            Group::Relationship,
+            Group::Mark,
+        ] {
+            reads.push(Entry {
+                target: Target::Element(id),
+                group,
+            });
+        }
+    }
+    Footprint::from_entries(&reads, &[]).map_err(Into::into)
+}
+
+/// Validate the fixed base plate against the same pinned snapshot that will be edited.
+/// The role links and the anchor kind of the group are the layer's own check, on this
+/// snapshot as on every reopen; here the pattern must drill and no role may be approved.
+pub(crate) fn base_plate_reads(
+    prims: &[Prim],
+    bp: beamcraft_model::record::BasePlate,
+    owner: ElementId,
+) -> Result<Footprint, Refusal> {
+    use crate::plate::{property, text};
+    use beamcraft_engine::footprint::{Entry, Group, Target};
+    let conflict = || {
+        Refusal::new(
+            ErrorCode::DependencyConflict,
+            "base plate requires an unapproved plate and a drilling anchor pattern of one gauge",
+        )
+    };
+    let find = |id: ElementId| {
+        let id = id.to_string();
+        prims
+            .iter()
+            .find(|p| p.element_id.as_deref() == Some(&id))
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "base plate role does not exist"))
+    };
+    let column = find(bp.column)?;
+    let plate = find(bp.plate)?;
+    let group = find(bp.anchors)?;
+    if property(group, "steel:bolt:holeMode").and_then(text) != Some("generate")
+        || property(group, "steel:bolt:fastener").is_none()
+        || !matches!(property(group,"steel:bolt:rowSpacingsMm"), Some(beamcraft_layer_engine::Value::Array(v)) if v.len()==1)
+        || [column, plate]
+            .iter()
+            .any(|p| property(p, beamcraft_layer_engine::authored::MARK_BASIS).is_some())
+    {
+        return Err(conflict());
+    }
+    let mut reads = Vec::new();
+    for id in bp.roles().into_iter().chain([owner]) {
+        for group in [
+            Group::Lifecycle,
+            Group::ShapeInputs,
+            Group::Placement,
+            Group::Relationship,
+            Group::Mark,
+        ] {
+            reads.push(Entry {
+                target: Target::Element(id),
+                group,
+            });
+        }
+    }
+    Footprint::from_entries(&reads, &[]).map_err(Into::into)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

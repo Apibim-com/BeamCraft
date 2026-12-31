@@ -28,7 +28,7 @@ beamcraft array-polar    --store ROOT --id UUID --count N --point P --axis V --a
 | `beamcraft_engine::transform` | `rotate_placement` (world-axis rotation composed on the placement side), `mirror_placement` (`R' = A·R·L`, `t' = A·t + c` through a local body symmetry `L`), `mirror_plate_local` (side flip + reflected cuts), `mirror_member_local` (reflected two-point path + cuts + re-encoded section position and roll), `array_placements` and the array copy builders over the P05 copy rules. |
 | `beamcraft_engine::update` | The patch applies the relative fields: a rotate or a move stays placement-only; a mirror is a shape effect (the side, the cuts and a straight member's path are re-encoded, so the body is rebuilt). |
 | `beamcraft_commands::edit` | A mirror authors `Change::ThicknessSide` (plates) and `Change::Cuts` (either kind) beside the mesh. A relative transform replays exactly when the head is still the revision the operation itself committed; any later edit is `OP_ID_REUSE`. |
-| `beamcraft_commands::array` | One batch: every copy is an independent P05-style duplicate with fresh identities, freshly minted records and the source's level, authored and verified in a single revision (one undo step). The declared footprint is the union of the per-copy footprints and is checked against the layer engine's write set; unsupported source links refuse with `DEPENDENCY_CONFLICT` (DV-REL-011). A group of sources is `array_selection`: one array per source inside one batch, so the group is one revision too (axisrow/BeamCraft#854). |
+| `beamcraft_commands::array` | One batch: every copy is an independent P05-style duplicate with fresh identities, freshly minted records and the source's level, authored and verified in a single revision (one undo step). The declared footprint is the union of the per-copy footprints and is checked against the layer engine's write set; unsupported source links refuse with `DEPENDENCY_CONFLICT` (DV-REL-011). A group of sources is `array_selection`: one array per source inside one batch, so the group is one revision too (#854). |
 
 ## Decisions
 
@@ -75,7 +75,7 @@ beamcraft array-polar    --store ROOT --id UUID --count N --point P --axis V --a
   (its element links do not carry over, DV-REL-011), as for a copy.
 - An array is one revision: the batch authors every copy at once and the strict verifier
   checks the whole write set, so one undo step takes every copy back (tested).
-- A group of sources is one command (axisrow/BeamCraft#854, 2026-12-25): `array-linear --id UUID,UUID` arrays
+- A group of sources is one command (#854, 2026-12-25): `array-linear --id UUID,UUID` arrays
   every source by the same step inside one batch and publishes the whole group as one revision,
   the way `copy-element` copies a selection. The per-source operation and revision identities
   derive from the caller's operation id, so a retry rebuilds the same request; one source stays
@@ -117,7 +117,7 @@ leaves the published base untouched by the draft; a member mirror reflects the p
 polybeam refuses; a linear array of a level-assigned plate creates the copies at the stepped
 placements with the level link on each, shares the body, and one undo removes them all; a
 polar array rotates each copy about the axis and refuses a zero angle or direction; the
-two-point move and copy equal the vector forms and are exclusive with them; since axisrow/BeamCraft#854, a
+two-point move and copy equal the vector forms and are exclusive with them; since #854, a
 linear array of several sources names the group, is one revision and one undo step; a group
 retries by its operation id and refuses whole; ten members of an assembly array over sixteen
 axes into 160 copies of one revision, and `session.rs` carries the group line inside a batch.
@@ -131,5 +131,5 @@ patch-level side flip and the polybeam refusal.
   above).
 - Arrays that instance a shared definition (P11 follow-up).
 - A group `array-polar`, and naming an assembly by its own id:
-  the command names the parts, and `assemblies` lists them (axisrow/BeamCraft#854).
+  the command names the parts, and `assemblies` lists them (#854).
 - Several sources in the window's Array tool, and bolt groups or welds in an array.

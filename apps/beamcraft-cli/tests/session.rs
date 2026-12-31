@@ -311,7 +311,7 @@ fn a_session_runs_commands_batches_and_refusals_like_the_design_says() {
 
 #[test]
 fn an_interactive_batch_resolves_a_part_created_in_the_same_session() {
-    // axisrow/BeamCraft#767's parity case: the identical sequence run interactively — one process carrying
+    // #767's parity case: the identical sequence run interactively — one process carrying
     // the same lines, the plate and its attachment riding one batch — succeeds, and the
     // batched script must answer exactly like it. The attach resolves its part from the
     // session's working state, never against the committed head.
@@ -454,7 +454,7 @@ fn a_session_refuses_screenshot_view_with_the_typed_word() {
 
 #[test]
 fn a_session_line_takes_the_control_options_like_a_one_process_command() {
-    // axisrow/BeamCraft#852: the budget of the layer-engine operations is an option of the command itself, so
+    // #852: the budget of the layer-engine operations is an option of the command itself, so
     // a session on a large model asks for more than the default minute, between the batch
     // brackets as well, and a deadline names itself exactly as in the one-process CLI.
     let (_root, store) = fresh();
@@ -511,7 +511,7 @@ fn a_session_line_takes_the_control_options_like_a_one_process_command() {
 
 #[test]
 fn a_session_line_takes_inline_options_and_a_definition_operation_id() {
-    // axisrow/BeamCraft#854: the natural `--key=value` spelling answers exactly as the separated pairs,
+    // #854: the natural `--key=value` spelling answers exactly as the separated pairs,
     // and a definition's given --op-id is its replay key outside a batch and is deduped
     // inside one like any carried command's operation.
     let (_root, store) = fresh();
@@ -567,7 +567,7 @@ fn a_session_line_takes_inline_options_and_a_definition_operation_id() {
 
 #[test]
 fn a_group_array_line_carries_one_array_per_source_in_one_batch_revision() {
-    // axisrow/BeamCraft#854: one `array-linear` line over two sources inside a batch. The line is one intent:
+    // #854: one `array-linear` line over two sources inside a batch. The line is one intent:
     // it answers `element_arrayed` naming both sources, the batch carries it as one array per
     // source, and the commit publishes one revision for the whole group.
     let (_root, store) = fresh();

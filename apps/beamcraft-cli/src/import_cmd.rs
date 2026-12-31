@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 Apibim
 
-//! The `import-ifc` command (fork issue axisrow/BeamCraft#857, slice 1): one received steel IFC file becomes
+//! The `import-ifc` command (issue #857, slice 1): one received steel IFC file becomes
 //! native members of an editable project, or a typed refusal. The command takes exactly one
 //! destination: an existing store (`--store`), or a new project created beside the source
 //! (`--parent` with `--name`; the folder is created like `create-project` creates it, and a
@@ -10,7 +10,7 @@
 //! `create-member` names it (`--library` or `--environment`, with an optional
 //! `--user-library`), so an import is never answered from a hidden global.
 //!
-//! `import-elements` (issue axisrow/BeamCraft#854, slice 3) takes one JSON document of plates, holes, bolt groups
+//! `import-elements` (issue #854, slice 3) takes one JSON document of plates, holes, bolt groups
 //! and welds with `--file` and lands it in the store named by `--store` as one revision: the
 //! bulk path of the batch authoring. Its reply says what became of every entry; a document
 //! whose every entry was refused is a rejection whose `diagnostics` carry that report.

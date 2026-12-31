@@ -426,6 +426,12 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
             create_options.leak()
         }
         "bolts" => &["--store", "--offset", "--limit"],
+        "update-end-plate" | "preview-end-plate" => &[
+            "--store",
+            "--target",
+            "--extension-above",
+            "--extension-below",
+        ],
         _ => return Err(invalid("unknown command")),
     };
     if !tail.len().is_multiple_of(2) || tail.len() > 64 {
@@ -522,6 +528,10 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
         })
     };
     let given = |key: &str| options.get(key).copied();
+    // The end plate commands share this adapter and parse their own two extensions.
+    if matches!(*command, "update-end-plate" | "preview-end-plate") {
+        return crate::end_plate_cmd::run(&store, command, &options, &mut fresh);
+    }
     let required = |key: &str, missing: &'static str| given(key).ok_or_else(|| invalid(missing));
     let number = |key: &'static str, missing: &'static str| -> Run<f64> {
         required(key, missing)?
@@ -713,7 +723,21 @@ fn run(args: &[OsString], candidates: &mut Vec<Json>) -> Run<Json> {
     // update-bolt: the complete new inputs replace the stored ones; an absent input keeps the
     // stored value, and a stored A05 group is upgraded from its parts plus the given inputs.
     let target = element("--target", "--target is required")?;
-    let current = bolt_groups(&store)?.into_iter().find(|g| g.id == target);
+    let groups = bolt_groups(&store)?;
+    let mut current = groups.iter().find(|g| g.id == target).cloned();
+    if current.is_none() {
+        for record in beamcraft_commands::record::records(&store)? {
+            if record.id == target {
+                let group = match record.payload {
+                    beamcraft_model::record::RecordPayload::EndPlate(ep) => ep.group,
+                    beamcraft_model::record::RecordPayload::BasePlate(bp) => bp.anchors,
+                    _ => continue,
+                };
+                current = groups.into_iter().find(|g| g.id == group);
+                break;
+            }
+        }
+    }
     let annotation = if current.is_none() {
         bolts(&store)?.into_iter().find(|b| b.id == target)
     } else {

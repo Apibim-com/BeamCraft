@@ -834,7 +834,7 @@ explode-assembly --store ROOT --id UUID [--op-id UUID] [--revision-id UUID] [--a
 read.
 
 ```text
-assemblies --store ROOT [--timeout-ms MS] [--cancel-after-ms MS]
+assemblies --store ROOT [--offset N] [--limit N] [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
 ## weld
@@ -910,6 +910,26 @@ update-bolt-group --store ROOT --target UUID [--name TEXT] [--parts UUID[,UUID..
     [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
+### preview-end-plate
+
+read.
+
+```text
+preview-end-plate --store ROOT --target UUID --extension-above MM --extension-below MM
+    [--op-id UUID] [--revision-id UUID] [--actor-id UUID] [--project-id UUID]
+    [--workspace-id UUID] [--timeout-ms MS] [--cancel-after-ms MS]
+```
+
+### update-end-plate
+
+write.
+
+```text
+update-end-plate --store ROOT --target UUID --extension-above MM --extension-below MM
+    [--op-id UUID] [--revision-id UUID] [--actor-id UUID] [--project-id UUID]
+    [--workspace-id UUID] [--timeout-ms MS] [--cancel-after-ms MS]
+```
+
 ### bolts
 
 read.
@@ -965,7 +985,7 @@ update-level --store ROOT --id UUID [--name TEXT] [--elevation MM] [--move-eleme
 read.
 
 ```text
-levels --store ROOT [--timeout-ms MS] [--cancel-after-ms MS]
+levels --store ROOT [--offset N] [--limit N] [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
 ## coordination
@@ -1613,14 +1633,17 @@ write.
 
 ```text
 record-create --store ROOT --name TEXT
-    --kind joint_intent|gap_requirement|corner_cut|derived_requirement --new-id UUID
-    [--scope UUID,UUID,...] [--connection UUID:WELD|CONTACT:UUID] [--gap-a UUID] [--gap-b UUID]
-    [--gap-min MM] [--gap-max MM] [--gap-tolerance MM] [--target UUID] [--neighbours UUID,UUID]
-    [--required-mm MM|X,Y,Z] [--tolerance-mm MM] [--upper-bound-mm MM]
+    --kind end_plate_v1|base_plate_v1|rib_v1|end_plate_sides_v1|joint_intent|gap_requirement|corner_cut|derived_requirement|review_note|missing_input|review_status
+    --new-id UUID [--scope UUID,UUID,...] [--connection UUID:WELD|CONTACT:UUID] [--gap-a UUID]
+    [--gap-b UUID] [--gap-min MM] [--gap-max MM] [--gap-tolerance MM] [--target UUID]
+    [--neighbours UUID,UUID] [--required-mm MM|X,Y,Z] [--tolerance-mm MM] [--upper-bound-mm MM]
     [--upper-bound-tolerance-mm MM] [--purpose clearance|access] [--axis x|y|z]
     [--measure axis-start|axis-end|top|underside] [--rule ID] [--input NAME=VALUE] [--result NAME]
-    [--read-from TEXT] [--op-id UUID] [--revision-id UUID] [--actor-id UUID] [--project-id UUID]
-    [--workspace-id UUID] [--timeout-ms MS] [--cancel-after-ms MS]
+    [--read-from TEXT] [--point X,Y,Z] [--views-file PATH] [--view NAME_OR_ID] [--missing TEXT]
+    [--source TEXT] [--reason TEXT] [--elements UUID,UUID,...] [--thread UUID] [--previous UUID]
+    [--status open|approved|rejected|resolved] [--evidence TEXT] [--op-id UUID]
+    [--revision-id UUID] [--actor-id UUID] [--project-id UUID] [--workspace-id UUID]
+    [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
 ### record-list
@@ -1628,7 +1651,18 @@ record-create --store ROOT --name TEXT
 read.
 
 ```text
-record-list --store ROOT [--timeout-ms MS] [--cancel-after-ms MS]
+record-list --store ROOT [--scope TEXT] [--elements UUID,UUID,...] [--timeout-ms MS]
+    [--cancel-after-ms MS]
+```
+
+### edit-rib
+
+write.
+
+```text
+edit-rib --store ROOT --target UUID [--length MM] [--depth MM] [--shape triangle|rectangle]
+    [--op-id UUID] [--revision-id UUID] [--actor-id UUID] [--project-id UUID]
+    [--workspace-id UUID] [--timeout-ms MS] [--cancel-after-ms MS]
 ```
 
 ## history
@@ -1863,7 +1897,8 @@ write.
 
 ```text
 edit-drafting --document-dir DIR --expected-head UUID --op-id UUID --revision-id UUID
-    --actor-id UUID [--drafting UUID:kind:X,Y,...] [--timeout-ms MS] [--cancel-after-ms MS]
+    --actor-id UUID [--layer UUID:name:on|off] [--drafting UUID:kind:X,Y,...] [--timeout-ms MS]
+    [--cancel-after-ms MS]
 ```
 
 ### edit-views

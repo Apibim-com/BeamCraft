@@ -4,7 +4,10 @@
 //! Q03 recorded inputs: joint intent and gap requirements as authored model data
 //! (contract sections 4 and 5 of `docs/contracts/q03-model-checks-draft-v0.1.md`).
 //!
-//! A record is an authored element of kind `record` with no engineering body, no material
+//! W02 adds review notes, missing inputs and decisions. They are separate from geometric
+//! checks and preserve their history as immutable records.
+//!
+//! A Q03 record is an authored element of kind `record` with no engineering body, no material
 //! and the identity placement. Its payload is either the declared joint intent — the scope
 //! of the joint and the connections the owner declares must join its parts — or the gap
 //! requirement of one declared weld connection: the permitted gap range with the tolerance
@@ -15,6 +18,7 @@
 //! create them. A record never blocks export or publication, and deleting it is an explicit
 //! `delete-element`.
 
+pub mod review;
 use crate::command::{CommandError, label_is_valid};
 use crate::digest::{ContentDigest, Sha256};
 use crate::error::ErrorCode;
@@ -41,6 +45,13 @@ pub const MAX_DERIVED_INPUT_BYTES: usize = 128;
 
 /// The longest result name of one derived requirement, in bytes.
 pub const MAX_RESULT_BYTES: usize = 32;
+
+/// A derived requirement is created with a tolerance strictly above this value, in millimetres:
+/// half the contact tolerance of the model check (contract sections 7.3 and 15.5). No
+/// measurement the check judges is finer, so under a tolerance at or below the floor a body
+/// that meets the value exactly stays `indeterminate`. The creation refuses such a tolerance
+/// ([`CreateRecord::validate_arguments`]); a stored record that carries one still reads.
+pub const DERIVED_TOLERANCE_FLOOR_MM: f64 = 0.25;
 
 /// The declared kind of one connection (contract section 5). Bolted kinds are refused in
 /// v0.1 and arrive with the fastener slices, so no variant exists for them.
@@ -300,9 +311,100 @@ pub struct DerivedRequirement {
     pub read_from: String,
 }
 
+/// The fixed role order of the built-in end plate. Geometry and parameters are
+/// authoritative on the bound elements, never duplicated as editable metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndPlate {
+    /// Supporting column.
+    pub column: ElementId,
+    /// Beam at the workshop joint.
+    pub beam: ElementId,
+    /// Owned plate.
+    pub plate: ElementId,
+    /// Owned workshop weld.
+    pub weld: ElementId,
+    /// Owned drilling pattern.
+    pub group: ElementId,
+}
+
+impl EndPlate {
+    /// Stable v1 wire order.
+    pub fn roles(self) -> [ElementId; 5] {
+        [self.column, self.beam, self.plate, self.weld, self.group]
+    }
+}
+
+/// One plate a bound end plate owns and drives (issue 947.4): the haunch under the beam, or a
+/// stiffener plate. The owner is an [`EndPlate`] record. No size lives here: the plate keeps its
+/// own contour, a right triangle or a rectangle with its right angle at the plate's origin, and
+/// the weld keeps its contact line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rib {
+    /// The end plate record that owns the rib.
+    pub owner: ElementId,
+    /// The driven plate.
+    pub plate: ElementId,
+    /// The driven workshop weld from the owner's beam to the plate.
+    pub weld: ElementId,
+}
+
+impl Rib {
+    /// Stable v1 wire order.
+    pub fn roles(self) -> [ElementId; 3] {
+        [self.owner, self.plate, self.weld]
+    }
+}
+
+/// The two end plates of one column declared the two sides of one joint (issue 947.4). An edit
+/// through this record reaches the rib of each side in the same revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sides {
+    /// The end plate record of the first side.
+    pub first: ElementId,
+    /// The end plate record of the second side.
+    pub second: ElementId,
+}
+
+impl Sides {
+    /// Stable v1 wire order.
+    pub fn roles(self) -> [ElementId; 2] {
+        [self.first, self.second]
+    }
+}
+
+/// The fixed role order of the built-in base plate: a column standing on an owned plate that
+/// an owned anchor group holds down. Geometry and parameters are authoritative on the bound
+/// elements, never duplicated as editable metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BasePlate {
+    /// Supported column.
+    pub column: ElementId,
+    /// Owned plate.
+    pub plate: ElementId,
+    /// Owned anchor group.
+    pub anchors: ElementId,
+}
+
+impl BasePlate {
+    /// Stable v1 wire order.
+    pub fn roles(self) -> [ElementId; 3] {
+        [self.column, self.plate, self.anchors]
+    }
+}
+
 /// What one record stores.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordPayload {
+    /// Explicit ownership of a built-in end plate.
+    EndPlate(EndPlate),
+    /// One plate a bound end plate drives.
+    Rib(Rib),
+    /// The two sides of one joint.
+    Sides(Sides),
+    /// Explicit ownership of a built-in base plate.
+    BasePlate(BasePlate),
+    /// A review thread or status event, never a geometric requirement.
+    Review(review::Review),
     /// The declared joint intent.
     JointIntent(JointIntent),
     /// The gap requirement of one declared weld connection.
@@ -545,18 +647,20 @@ fn admit_derived(derived: &DerivedRequirement) -> Result<(), CommandError> {
         ));
     }
     for input in &derived.inputs {
-        // A rule names its inputs itself, `T` among them, so a name is a word of letters and
-        // digits; the calculator judges whether the rule takes it.
+        // A rule names its inputs itself, `T` among them, so a name is a word of letters,
+        // digits and underscores (`plate-outline` names `edge_along`); the calculator judges
+        // whether the rule takes it.
         let admitted = input.split_once('=').is_some_and(|(name, value)| {
             input.len() <= MAX_DERIVED_INPUT_BYTES
                 && !name.is_empty()
-                && name.bytes().all(|b| b.is_ascii_alphanumeric())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && plain(value)
         });
         if !admitted {
             return Err(invalid(
                 "inputs",
-                "an input is a NAME=VALUE of at most 128 bytes, its name letters and digits",
+                "an input is a NAME=VALUE of at most 128 bytes, its name letters, digits and \
+                 underscores",
             ));
         }
     }
@@ -605,6 +709,12 @@ fn admit_derived(derived: &DerivedRequirement) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Whether the record and its roles name each identity once.
+fn distinct(record: ElementId, roles: impl IntoIterator<Item = ElementId>) -> bool {
+    let mut ids = std::collections::BTreeSet::from([record]);
+    roles.into_iter().all(|id| ids.insert(id))
+}
+
 impl Record {
     /// Admits the label and the payload, in that order.
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -617,6 +727,49 @@ impl Record {
             .with_rule("DV-BASE-003"));
         }
         match &self.payload {
+            RecordPayload::EndPlate(ep) => {
+                let mut ids = std::collections::BTreeSet::from([self.id]);
+                if !ep.roles().into_iter().all(|id| ids.insert(id)) {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        "scope",
+                        "end plate roles and owner must be distinct",
+                    ));
+                }
+                Ok(())
+            }
+            RecordPayload::Rib(rib) => {
+                if !distinct(self.id, rib.roles()) {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        "scope",
+                        "rib roles and owner must be distinct",
+                    ));
+                }
+                Ok(())
+            }
+            RecordPayload::Sides(sides) => {
+                if !distinct(self.id, sides.roles()) {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        "scope",
+                        "the sides of a joint and their record must be distinct",
+                    ));
+                }
+                Ok(())
+            }
+            RecordPayload::BasePlate(bp) => {
+                let mut ids = std::collections::BTreeSet::from([self.id]);
+                if !bp.roles().into_iter().all(|id| ids.insert(id)) {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        "scope",
+                        "base plate roles and owner must be distinct",
+                    ));
+                }
+                Ok(())
+            }
+            RecordPayload::Review(r) => r.validate(),
             RecordPayload::JointIntent(intent) => admit_intent(intent),
             RecordPayload::GapRequirement(gap) => admit_gap(gap),
             RecordPayload::CornerCut(corner) => admit_corner_cut(corner),
@@ -626,7 +779,12 @@ impl Record {
 
     /// The stored token of the payload's kind, the `steel:record:type` value.
     pub const fn payload_token(&self) -> &'static str {
-        match self.payload {
+        match &self.payload {
+            RecordPayload::EndPlate(_) => "end_plate_v1",
+            RecordPayload::Rib(_) => "rib_v1",
+            RecordPayload::Sides(_) => "end_plate_sides_v1",
+            RecordPayload::BasePlate(_) => "base_plate_v1",
+            RecordPayload::Review(r) => r.kind(),
             RecordPayload::JointIntent(_) => "joint_intent",
             RecordPayload::GapRequirement(_) => "gap_requirement",
             RecordPayload::CornerCut(_) => "corner_cut",
@@ -645,7 +803,24 @@ pub struct CreateRecord {
 impl CreateRecord {
     /// Admits all model arguments before consulting project state.
     pub fn validate_arguments(&self) -> Result<(), CommandError> {
-        self.record.validate()
+        self.record.validate()?;
+        // The floor of a derived requirement's tolerance is the creation's alone: `validate` is
+        // also the reader's validator, and a record that is already stored keeps reading.
+        match &self.record.payload {
+            RecordPayload::DerivedRequirement(derived)
+                if derived.tolerance_mm <= DERIVED_TOLERANCE_FLOOR_MM =>
+            {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "tolerance_mm",
+                    "a derived requirement takes a tolerance above 0.25 mm, half the contact \
+                     tolerance: no measurement of the model check is finer, so a body that \
+                     meets the value exactly could never pass",
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Versioned, length-prefixed fingerprint of all authored input, as [`crate::command`]
@@ -656,6 +831,38 @@ impl CreateRecord {
         bytes.extend_from_slice(&self.record.id.to_string().into_bytes());
         bytes.extend_from_slice(self.record.name.as_bytes());
         match &self.record.payload {
+            RecordPayload::EndPlate(ep) => {
+                bytes.extend_from_slice(b"end_plate_v1:");
+                for id in ep.roles() {
+                    bytes.extend_from_slice(id.to_string().as_bytes());
+                }
+            }
+            RecordPayload::Rib(rib) => {
+                bytes.extend_from_slice(b"rib_v1:");
+                for id in rib.roles() {
+                    bytes.extend_from_slice(id.to_string().as_bytes());
+                }
+            }
+            RecordPayload::Sides(sides) => {
+                bytes.extend_from_slice(b"end_plate_sides_v1:");
+                for id in sides.roles() {
+                    bytes.extend_from_slice(id.to_string().as_bytes());
+                }
+            }
+            RecordPayload::BasePlate(bp) => {
+                bytes.extend_from_slice(b"base_plate_v1:");
+                for id in bp.roles() {
+                    bytes.extend_from_slice(id.to_string().as_bytes());
+                }
+            }
+            RecordPayload::Review(r) => {
+                bytes.push(0);
+                bytes.extend_from_slice(r.kind().as_bytes());
+                for field in r.fields() {
+                    bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
+                    bytes.extend_from_slice(field.as_bytes());
+                }
+            }
             RecordPayload::JointIntent(intent) => {
                 bytes.extend_from_slice(b"intent:");
                 for id in &intent.scope {
@@ -736,5 +943,160 @@ impl CreateRecord {
                 "the content fingerprint could not be computed",
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(text: &str) -> ElementId {
+        ElementId::parse(text).unwrap()
+    }
+
+    /// The bolt rows of a 600 by 400 plate as `calc` takes them. `plate-outline` is the rule
+    /// whose inputs carry an underscore.
+    const INPUTS: [&str; 6] = [
+        "edge_along=55",
+        "edge_across=30",
+        "pitch=70",
+        "count=8",
+        "rows=2",
+        "gauge=340",
+    ];
+
+    /// The creation of a derived requirement: the outline of the plate, 600 along Y.
+    fn derived(inputs: &[&str], tolerance_mm: f64) -> CreateRecord {
+        CreateRecord {
+            record: Record {
+                id: id("019a7bf0-0000-7000-8000-0000000000f2"),
+                name: "plate_length".to_owned(),
+                payload: RecordPayload::DerivedRequirement(DerivedRequirement {
+                    target: id("019a7bf0-0000-7000-8000-0000000000f1"),
+                    rule: "plate-outline".to_owned(),
+                    inputs: inputs.iter().map(|input| (*input).to_owned()).collect(),
+                    result: "length_mm".to_owned(),
+                    measure: DerivedMeasure::Extent {
+                        axis: ExtentAxis::Y,
+                        required_mm: 600.0,
+                    },
+                    tolerance_mm,
+                    read_from: "drawing_sheet_5".to_owned(),
+                }),
+            },
+        }
+    }
+
+    #[test]
+    fn an_input_name_is_letters_digits_and_underscores() {
+        assert!(derived(&INPUTS, 1.0).record.validate().is_ok());
+        // The calculator judges whether the rule takes the name; the shape admits no other
+        // character, and a name is never empty.
+        for input in ["edge-along=55", "edge along=55", "edge.along=55", "=55"] {
+            let mut inputs = INPUTS;
+            inputs[0] = input;
+            assert!(
+                derived(&inputs, 1.0).record.validate().is_err(),
+                "{input} is admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_plate_binds_three_distinct_roles_and_fingerprints_them() {
+        const OWNER: &str = "019a7bf0-0000-7000-8000-0000000000a1";
+        const COLUMN: &str = "019a7bf0-0000-7000-8000-0000000000a2";
+        const PLATE: &str = "019a7bf0-0000-7000-8000-0000000000a3";
+        const ANCHORS: &str = "019a7bf0-0000-7000-8000-0000000000a4";
+        const OTHER: &str = "019a7bf0-0000-7000-8000-0000000000a5";
+        let base_plate = |anchors: &str| CreateRecord {
+            record: Record {
+                id: id(OWNER),
+                name: "BP1".to_owned(),
+                payload: RecordPayload::BasePlate(BasePlate {
+                    column: id(COLUMN),
+                    plate: id(PLATE),
+                    anchors: id(anchors),
+                }),
+            },
+        };
+        let bound = base_plate(ANCHORS);
+        assert!(bound.validate_arguments().is_ok());
+        assert_eq!(bound.record.payload_token(), "base_plate_v1");
+        assert_eq!(
+            bound.record.payload,
+            RecordPayload::BasePlate(BasePlate {
+                column: id(COLUMN),
+                plate: id(PLATE),
+                anchors: id(ANCHORS),
+            })
+        );
+        // A role that repeats the owner or another role is refused.
+        for repeated in [OWNER, COLUMN, PLATE] {
+            assert!(
+                base_plate(repeated).validate_arguments().is_err(),
+                "{repeated}"
+            );
+        }
+        // The fingerprint follows the roles: another anchor group is another request.
+        assert_ne!(
+            bound.content_fingerprint().unwrap(),
+            base_plate(OTHER).content_fingerprint().unwrap()
+        );
+        // And it is not the fingerprint of an end plate binding the same owner.
+        let end_plate = CreateRecord {
+            record: Record {
+                payload: RecordPayload::EndPlate(EndPlate {
+                    column: id(COLUMN),
+                    beam: id(PLATE),
+                    plate: id(ANCHORS),
+                    weld: id(OTHER),
+                    group: id(OWNER),
+                }),
+                ..bound.record.clone()
+            },
+        };
+        assert_ne!(
+            bound.content_fingerprint().unwrap(),
+            end_plate.content_fingerprint().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_creation_refuses_a_tolerance_at_the_floor_and_the_reader_admits_it() {
+        for tolerance_mm in [DERIVED_TOLERANCE_FLOOR_MM, 0.2, 0.0] {
+            let command = derived(&INPUTS, tolerance_mm);
+            let refused = command
+                .validate_arguments()
+                .expect_err("a tolerance at or below the floor");
+            assert_eq!(
+                (refused.code, refused.field),
+                (ErrorCode::InvalidArgument, "tolerance_mm")
+            );
+            assert!(refused.message.contains("0.25 mm"), "{}", refused.message);
+            // The floor is the creation's alone: a stored record is model data, and the
+            // reader's validator is this one.
+            assert!(command.record.validate().is_ok(), "{tolerance_mm}");
+        }
+        assert!(derived(&INPUTS, 0.3).validate_arguments().is_ok());
+        // The floor is a derived requirement's alone; the other kinds keep their tolerance.
+        let corner = CreateRecord {
+            record: Record {
+                id: id("019a7bf0-0000-7000-8000-0000000000f3"),
+                name: "rib".to_owned(),
+                payload: RecordPayload::CornerCut(CornerCutRequirement {
+                    target: id("019a7bf0-0000-7000-8000-0000000000f1"),
+                    neighbours: [
+                        id("019a7bf0-0000-7000-8000-0000000000f4"),
+                        id("019a7bf0-0000-7000-8000-0000000000f5"),
+                    ],
+                    required_mm: 10.0,
+                    tolerance_mm: 0.0,
+                    upper_bound: None,
+                    purpose: CutPurpose::Clearance,
+                }),
+            },
+        };
+        assert!(corner.validate_arguments().is_ok());
     }
 }
