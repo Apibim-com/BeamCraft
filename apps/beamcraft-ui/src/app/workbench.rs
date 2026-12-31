@@ -666,10 +666,6 @@ impl App {
 
     /// The ribbon of tools.
     pub(crate) fn ribbon(&mut self, ui: &mut Ui) {
-        if self.drawing_workspace.in_drawing() {
-            self.drawing_ribbon(ui);
-            return;
-        }
         let palette = Palette::current(ui);
         egui::Panel::top("ribbon-families")
             .exact_size(28.0)
@@ -1130,6 +1126,9 @@ impl App {
                         });
                     }
                     if self.ribbon_tab == RibbonTab::Drawings {
+                        if self.drawing_workspace.in_drawing() {
+                            self.drawing_ribbon_groups(ui);
+                        } else {
                         use beamcraft_commands::drawing::extras::DrawingKind;
                         group(ui, "Numbering", &mut |ui| {
                             if tool_button(
@@ -1237,6 +1236,7 @@ impl App {
                                 self.open_tables_manager();
                             }
                         });
+                        }
                     }
                     if self.ribbon_tab == RibbonTab::Manage {
                         // The catalogues the Steel tools draw on.

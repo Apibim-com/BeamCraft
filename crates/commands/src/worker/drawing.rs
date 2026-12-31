@@ -6,9 +6,10 @@ use crate::assembly::assemblies;
 use crate::bom;
 use crate::drawing::document::{DocumentRevision, DocumentStore, State};
 use crate::drawing::extras::{
-    AutoDimSettings, AutoMarkSettings, DimArrowStyle, DrawingExtras, DrawingKind, DrawingTable,
-    DrawingTableScope, DrawingTableSource, GridBubbleMode, MarkElement, MarkFrame,
-    ViewDisplaySettings, push_circle_strokes, push_dim_terminators, witness_segment,
+    AutoDimSettings, AutoMarkSettings, DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits,
+    DrawingExtras, DrawingKind, DrawingTable, DrawingTableScope, DrawingTableSource,
+    GridBubbleMode, MarkElement, MarkFrame, PartRepresentation, ViewDimension, ViewDisplaySettings,
+    push_circle_strokes,
 };
 use crate::drawing::operations::{
     DocumentContext, DocumentEdit, Format, ViewOrigin, capture_drawing, edit_drawing,
@@ -424,6 +425,9 @@ pub struct CanvasEdge {
     pub element_id: ElementId,
     /// Endpoints in paper millimetres (Y-up).
     pub paper_mm: [[f64; 2]; 2],
+    /// Whether this edge is an internal / occluded hidden line behind a nearer solid face.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// One projected structural grid line on a 2D drawing view.
@@ -536,6 +540,114 @@ pub fn format_part_mark_elements(part: &CanvasPartInfo, elements: &[MarkElement]
         }
     }
     tokens.join(" - ")
+}
+
+/// Generates real, draggable and editable `ViewDimension` items for a drawing view:
+/// grid-to-grid chains (`auto-grid-*`) and/or overall bounding dimensions (`auto-overall-*`).
+pub fn generate_auto_dimensions(
+    view: &CanvasView,
+    cfg: &ViewDisplaySettings,
+    include_grids: bool,
+    include_overall: bool,
+) -> Vec<ViewDimension> {
+    let mut out = Vec::new();
+    let vtag = view.id.to_string();
+    let short = vtag.get(..8).unwrap_or(&vtag);
+    let make_dim = |id: String,
+                    orientation: DimOrientation,
+                    a_paper: [f64; 2],
+                    b_paper: [f64; 2],
+                    offset_mm: f64| ViewDimension {
+        id,
+        view_id: view.id,
+        orientation,
+        from_rel_mm: [a_paper[0] - view.origin[0], a_paper[1] - view.origin[1]],
+        to_rel_mm: [b_paper[0] - view.origin[0], b_paper[1] - view.origin[1]],
+        offset_mm,
+        decimal_places: 0,
+        prefix: String::new(),
+        suffix: String::new(),
+        units: DimUnits::Millimetres,
+        arrow_style: cfg.auto_dims.arrow_style,
+        text_height_mm: 2.6,
+        text_placement: DimTextPlacement::Above,
+        show_value: true,
+        override_text: String::new(),
+        fixed: false,
+    };
+
+    if include_grids && cfg.show_grids {
+        let mut v_axes: Vec<&CanvasGridLine> = view
+            .grid_lines
+            .iter()
+            .filter(|g| g.axis == "vertical")
+            .collect();
+        v_axes.sort_by(|a, b| a.a_paper_mm[0].total_cmp(&b.a_paper_mm[0]));
+        for (i, pair) in v_axes.windows(2).enumerate() {
+            if let [g0, g1] = pair {
+                let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
+                if span_mm >= 1.0 {
+                    out.push(make_dim(
+                        format!("auto-grid-h-{short}-{i}"),
+                        DimOrientation::Horizontal,
+                        g0.b_paper_mm,
+                        g1.b_paper_mm,
+                        cfg.auto_dims.offset_mm.max(8.0),
+                    ));
+                }
+            }
+        }
+        let mut h_axes: Vec<&CanvasGridLine> = view
+            .grid_lines
+            .iter()
+            .filter(|g| g.axis == "horizontal")
+            .collect();
+        h_axes.sort_by(|a, b| a.a_paper_mm[1].total_cmp(&b.a_paper_mm[1]));
+        for (i, pair) in h_axes.windows(2).enumerate() {
+            if let [g0, g1] = pair {
+                let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
+                if span_mm >= 1.0 {
+                    out.push(make_dim(
+                        format!("auto-grid-v-{short}-{i}"),
+                        DimOrientation::Vertical,
+                        g0.a_paper_mm,
+                        g1.a_paper_mm,
+                        -cfg.auto_dims.offset_mm.max(8.0),
+                    ));
+                }
+            }
+        }
+    }
+
+    if include_overall && let Some([bx0, by0, bx1, by1]) = view.bounds_mm {
+        let span_x = (bx1 - bx0) * view.scale_denominator;
+        let span_y = (by1 - by0) * view.scale_denominator;
+        let off = cfg.auto_dims.offset_mm.max(8.0)
+            + if cfg.show_grids {
+                cfg.grid_extension_mm + 4.0
+            } else {
+                0.0
+            };
+        if span_x >= 10.0 {
+            out.push(make_dim(
+                format!("auto-overall-h-{short}"),
+                DimOrientation::Horizontal,
+                [bx0, by0],
+                [bx1, by0],
+                -off,
+            ));
+        }
+        if span_y >= 10.0 {
+            out.push(make_dim(
+                format!("auto-overall-v-{short}"),
+                DimOrientation::Vertical,
+                [bx1, by0],
+                [bx1, by1],
+                off,
+            ));
+        }
+    }
+    out
 }
 
 /// One drafting layer exposed to the 2D Drawing Editor.
@@ -1479,11 +1591,12 @@ pub(super) fn create_drawing(request: CreateDrawingRequest) -> Result<(Reply, Ve
     })?;
 
     let default_view_settings = ViewDisplaySettings {
-        show_grids: true,
+        show_grids: request.kind == DrawingKind::GeneralArrangement,
         grid_bubbles: GridBubbleMode::Both,
         grid_extension_mm: 10.0,
+        show_hidden_lines: request.kind != DrawingKind::GeneralArrangement,
         auto_marks: AutoMarkSettings {
-            enabled: true,
+            enabled: request.kind != DrawingKind::SinglePart,
             elements: if request.kind == DrawingKind::GeneralArrangement {
                 vec![MarkElement::Position]
             } else {
@@ -1507,9 +1620,9 @@ pub(super) fn create_drawing(request: CreateDrawingRequest) -> Result<(Reply, Ve
         extra_part_ids,
         plate_only,
         landscape,
-        hide_primary_dim: request.kind != DrawingKind::SinglePart,
+        hide_primary_dim: true,
         default_view_settings,
-        show_auto_marks: true,
+        show_auto_marks: request.kind != DrawingKind::SinglePart,
         ..DrawingExtras::default()
     };
     if request.include_part_list {
@@ -1546,7 +1659,25 @@ pub(super) fn create_drawing(request: CreateDrawingRequest) -> Result<(Reply, Ve
         }
     }
     extras.save(&document_dir)?;
-    build_canvas(&document_dir, Some(&request.store))
+    // Materialize automatic grid & overall dimensions as real draggable/editable ViewDimension objects.
+    let (mut reply, tail) = build_canvas(&document_dir, Some(&request.store))?;
+    if let Reply::DrawingCanvas(ref mut canvas) = reply {
+        let mut generated = Vec::new();
+        for view in &canvas.views {
+            let cfg = canvas.extras.settings_for_view(view.id);
+            generated.extend(generate_auto_dimensions(
+                view,
+                &cfg,
+                cfg.auto_dims.grid_dimensions,
+                cfg.auto_dims.overall_dimensions,
+            ));
+        }
+        if !generated.is_empty() {
+            canvas.extras.dimensions.extend(generated);
+            canvas.extras.save(&document_dir)?;
+        }
+    }
+    Ok((reply, tail))
 }
 
 fn bounds_of_edges(edges: &[CanvasEdge], contours: &[Vec<[f64; 2]>]) -> Option<[f64; 4]> {
@@ -1640,11 +1771,12 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
     let project_view_edges = |view: &ViewSpec| -> Vec<CanvasEdge> {
         let mut edges = Vec::new();
         for id in elements_for_view(view.id) {
-            if let Ok(part_edges) = projection::resolve_part_view(id, view, snapshot) {
-                for e in part_edges {
+            if let Ok(part_edges) = projection::resolve_part_view_classified(id, view, snapshot) {
+                for (e, hidden) in part_edges {
                     edges.push(CanvasEdge {
                         element_id: id,
                         paper_mm: e.paper_mm,
+                        hidden,
                     });
                 }
             }
@@ -1842,6 +1974,7 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
                     edges.push(CanvasEdge {
                         element_id: id,
                         paper_mm: e.paper_mm,
+                        hidden: false,
                     });
                 }
                 if contour.len() >= 3 {
@@ -1904,6 +2037,7 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
                         edges.push(CanvasEdge {
                             element_id: id,
                             paper_mm: e.paper_mm,
+                            hidden: false,
                         });
                     }
                 }
@@ -2287,9 +2421,8 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
     let mut grid_strokes = Vec::new();
     let mut grid_bubble_strokes = Vec::new();
     let mut grid_texts = Vec::new();
-    let mut auto_dim_strokes = Vec::new();
-    let mut auto_dim_texts = Vec::new();
     let mut body_strokes = Vec::new();
+    let mut hidden_strokes = Vec::new();
     let mut view_titles = Vec::new();
     let mut auto_mark_strokes = Vec::new();
     let mut auto_mark_texts = Vec::new();
@@ -2297,7 +2430,13 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
     for view in &canvas.views {
         let cfg = canvas.extras.settings_for_view(view.id);
         for edge in &view.edges {
-            body_strokes.push(edge.paper_mm);
+            if edge.hidden {
+                if cfg.show_hidden_lines && cfg.representation == PartRepresentation::Exact {
+                    hidden_strokes.push(edge.paper_mm);
+                }
+            } else {
+                body_strokes.push(edge.paper_mm);
+            }
         }
         for contour in &view.cut_contours {
             for (a, b) in contour.iter().zip(contour.iter().skip(1)) {
@@ -2378,128 +2517,24 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
             }
         }
 
-        // Automatic grid-to-grid dimensions and overall dimensions.
-        if cfg.auto_dims.grid_dimensions && cfg.show_grids {
-            let mut v_axes: Vec<&CanvasGridLine> = view
-                .grid_lines
-                .iter()
-                .filter(|g| g.axis == "vertical")
-                .collect();
-            v_axes.sort_by(|a, b| a.a_paper_mm[0].total_cmp(&b.a_paper_mm[0]));
-            for pair in v_axes.windows(2) {
-                if let [g0, g1] = pair {
-                    let y =
-                        g0.b_paper_mm[1].max(g1.b_paper_mm[1]) + cfg.auto_dims.offset_mm.max(6.0);
-                    let la = [g0.a_paper_mm[0], y];
-                    let lb = [g1.a_paper_mm[0], y];
-                    let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
-                    if span_mm >= 1.0 {
-                        auto_dim_strokes.push(witness_segment(g0.b_paper_mm, la));
-                        auto_dim_strokes.push(witness_segment(g1.b_paper_mm, lb));
-                        auto_dim_strokes.push([la, lb]);
-                        push_dim_terminators(
-                            &mut auto_dim_strokes,
-                            la,
-                            lb,
-                            cfg.auto_dims.arrow_style,
-                        );
-                        let lbl = format!("{span_mm:.0}");
-                        auto_dim_texts.push(SheetOverlayText {
-                            text: lbl.clone(),
-                            origin_mm: [0.5 * (la[0] + lb[0]) - lbl.len() as f64 * 0.9, y + 1.5],
-                            height_mm: 2.6,
-                        });
-                    }
-                }
-            }
-            let mut h_axes: Vec<&CanvasGridLine> = view
-                .grid_lines
-                .iter()
-                .filter(|g| g.axis == "horizontal")
-                .collect();
-            h_axes.sort_by(|a, b| a.a_paper_mm[1].total_cmp(&b.a_paper_mm[1]));
-            for pair in h_axes.windows(2) {
-                if let [g0, g1] = pair {
-                    let x =
-                        g0.a_paper_mm[0].min(g1.a_paper_mm[0]) - cfg.auto_dims.offset_mm.max(6.0);
-                    let la = [x, g0.a_paper_mm[1]];
-                    let lb = [x, g1.a_paper_mm[1]];
-                    let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
-                    if span_mm >= 1.0 {
-                        auto_dim_strokes.push(witness_segment(g0.a_paper_mm, la));
-                        auto_dim_strokes.push(witness_segment(g1.a_paper_mm, lb));
-                        auto_dim_strokes.push([la, lb]);
-                        push_dim_terminators(
-                            &mut auto_dim_strokes,
-                            la,
-                            lb,
-                            cfg.auto_dims.arrow_style,
-                        );
-                        let lbl = format!("{span_mm:.0}");
-                        auto_dim_texts.push(SheetOverlayText {
-                            text: lbl.clone(),
-                            origin_mm: [
-                                x - lbl.len() as f64 * 1.9 - 1.5,
-                                0.5 * (la[1] + lb[1]) - 1.2,
-                            ],
-                            height_mm: 2.6,
-                        });
-                    }
-                }
-            }
-        }
-        if cfg.auto_dims.overall_dimensions
-            && let Some([bx0, by0, bx1, by1]) = view.bounds_mm
-        {
-            let span_x = (bx1 - bx0) * view.scale_denominator;
-            let span_y = (by1 - by0) * view.scale_denominator;
-            let off = cfg.auto_dims.offset_mm.max(6.0)
+        let title_text = match &view.title {
+            Some(t) => format!("{t} 1:{}", view.scale_denominator),
+            None => format!("1:{}", view.scale_denominator),
+        };
+        let mut title_drop = if cfg.show_grids {
+            cfg.grid_extension_mm + 9.0
+        } else {
+            8.0
+        };
+        if cfg.auto_dims.overall_dimensions {
+            let dim_off = cfg.auto_dims.offset_mm.max(6.0)
                 + if cfg.show_grids {
                     cfg.grid_extension_mm + 4.0
                 } else {
                     0.0
                 };
-            if span_x >= 10.0 {
-                let y = by0 - off;
-                let la = [bx0, y];
-                let lb = [bx1, y];
-                auto_dim_strokes.push(witness_segment([bx0, by0], la));
-                auto_dim_strokes.push(witness_segment([bx1, by0], lb));
-                auto_dim_strokes.push([la, lb]);
-                push_dim_terminators(&mut auto_dim_strokes, la, lb, cfg.auto_dims.arrow_style);
-                let lbl = format!("{span_x:.0}");
-                auto_dim_texts.push(SheetOverlayText {
-                    text: lbl.clone(),
-                    origin_mm: [0.5 * (bx0 + bx1) - lbl.len() as f64 * 0.9, y + 1.5],
-                    height_mm: 2.6,
-                });
-            }
-            if span_y >= 10.0 {
-                let x = bx1 + off;
-                let la = [x, by0];
-                let lb = [x, by1];
-                auto_dim_strokes.push(witness_segment([bx1, by0], la));
-                auto_dim_strokes.push(witness_segment([bx1, by1], lb));
-                auto_dim_strokes.push([la, lb]);
-                push_dim_terminators(&mut auto_dim_strokes, la, lb, cfg.auto_dims.arrow_style);
-                let lbl = format!("{span_y:.0}");
-                auto_dim_texts.push(SheetOverlayText {
-                    text: lbl.clone(),
-                    origin_mm: [x + 1.8, 0.5 * (by0 + by1) - 1.2],
-                    height_mm: 2.6,
-                });
-            }
+            title_drop = title_drop.max(dim_off + 6.5);
         }
-
-        let title_text = match &view.title {
-            Some(t) => format!("{t} 1:{}", view.scale_denominator),
-            None => format!("1:{}", view.scale_denominator),
-        };
-        let title_drop = if cfg.show_grids {
-            cfg.grid_extension_mm + 12.0
-        } else {
-            8.0
-        };
         let title_pos = match view.bounds_mm {
             Some([lx, ly, hx, _]) => [
                 0.5 * (lx + hx) - title_text.len() as f64 * 1.1,
@@ -2575,12 +2610,12 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
             texts: Vec::new(),
         });
     }
-    if !auto_dim_strokes.is_empty() || !auto_dim_texts.is_empty() {
+    if !hidden_strokes.is_empty() {
         overlays.push(SheetOverlayLayer {
-            class: "autodim",
-            dash: None,
-            strokes: auto_dim_strokes,
-            texts: auto_dim_texts,
+            class: "hidden",
+            dash: Some(&[2.5, 1.5]),
+            strokes: hidden_strokes,
+            texts: Vec::new(),
         });
     }
     if !view_titles.is_empty() {
@@ -2951,7 +2986,14 @@ mod tests {
             panic!("expected DrawingCanvas");
         };
         assert_eq!(updated.views.len(), 3);
-        assert_eq!(updated.extras.dimensions.len(), 1);
+        assert!(updated.extras.dimensions.iter().any(|d| d.id == "dim-1"));
+        assert!(
+            updated
+                .extras
+                .dimensions
+                .iter()
+                .any(|d| d.id.starts_with("auto-overall-"))
+        );
         assert_eq!(updated.extras.marks.len(), 1);
 
         // 6. Export extended SVG & PDF including views, section, dim, mark & table!

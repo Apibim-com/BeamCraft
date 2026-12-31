@@ -21,10 +21,11 @@ use beamcraft_commands::drawing::extras::{
 };
 use beamcraft_commands::drawing::operations::{Format, ViewOrigin};
 use beamcraft_commands::worker::{
-    self, CanvasDrafting, CanvasGridLine, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
+    self, CanvasDrafting, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
     CreateDrawingRequest, DrawingCanvas, DrawingChange, DrawingSheetExport, DrawingSummary,
     EditDrawing, EditableDetail, EditableSection, EditableView, Paper, RefreshDrawingRequest,
     SaveDrawingDrafting, SaveDrawingExtras, SaveDrawingViews, format_part_mark_elements,
+    generate_auto_dimensions,
 };
 use beamcraft_engine::drawing::sheet::{TITLE_BLOCK_HEIGHT_MM, TITLE_BLOCK_WIDTH_MM};
 use beamcraft_host::control::Cancellation;
@@ -49,15 +50,6 @@ pub(crate) enum WorkspaceMode {
     Drawing,
     /// Full-screen Schedule / BOM table view.
     Schedule,
-}
-
-/// Active ribbon tab while in `WorkspaceMode::Drawing`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum DrawingRibbonTab {
-    #[default]
-    Drawing,
-    Views,
-    Annotate,
 }
 
 /// Active interactive tool in the 2D Drawing Sheet canvas.
@@ -265,6 +257,9 @@ pub(crate) struct CreateForm {
     pub(crate) author: String,
     pub(crate) include_second_view: bool,
     pub(crate) include_part_list: bool,
+    /// When creating Single-part drawings from multiple selected parts, create one drawing per
+    /// unique part position mark (Tekla standard) instead of duplicating identical parts.
+    pub(crate) deduplicate_marks: bool,
 }
 
 impl Default for CreateForm {
@@ -282,6 +277,7 @@ impl Default for CreateForm {
             author: "ENGINEER".into(),
             include_second_view: false,
             include_part_list: false,
+            deduplicate_marks: true,
         }
     }
 }
@@ -324,8 +320,6 @@ enum CanvasDrag {
 pub(crate) struct DrawingWorkspace {
     /// Active full-screen mode (`Model3D`, `Drawing`, `Schedule`).
     pub(crate) mode: WorkspaceMode,
-    /// Active ribbon tab while in `WorkspaceMode::Drawing`.
-    pub(crate) ribbon_tab: DrawingRibbonTab,
     /// Search query in the left Project Browser `Drawings` tab.
     pub(crate) browser_search: String,
     /// Whether the project drawing list has been loaded at least once.
@@ -442,7 +436,6 @@ impl DrawingWorkspace {
     pub(crate) fn new() -> Self {
         Self {
             mode: WorkspaceMode::Model3D,
-            ribbon_tab: DrawingRibbonTab::Drawing,
             browser_search: String::new(),
             list_loaded: false,
             list: Vec::new(),
@@ -788,6 +781,7 @@ impl App {
             author: author_name,
             include_second_view: kind != DrawingKind::GeneralArrangement,
             include_part_list: false,
+            deduplicate_marks: true,
         };
         self.set_bench(super::workbench::Bench::CreateDrawing);
     }
@@ -903,12 +897,36 @@ impl App {
                     });
                 }
                 DrawingKind::SinglePart => {
-                    let info = if form.element_ids.is_empty() {
-                        "Select a part in 3D".to_owned()
+                    let total = form.element_ids.len();
+                    let info = if total == 0 {
+                        "Select one or more parts in 3D".to_owned()
+                    } else if total == 1 {
+                        "1 selected part (1 drawing)".to_owned()
                     } else {
-                        format!("{} selected part(s)", form.element_ids.len())
+                        let unique = if form.deduplicate_marks {
+                            let mut seen = std::collections::BTreeSet::new();
+                            let mut count = 0usize;
+                            for id in &form.element_ids {
+                                if let Some(m) = self.grid_scene.part_marks.get(id) {
+                                    if seen.insert(m.clone()) {
+                                        count += 1;
+                                    }
+                                } else {
+                                    count += 1;
+                                }
+                            }
+                            count
+                        } else {
+                            total
+                        };
+                        format!("{total} selected → {unique} separate drawing(s)")
                     };
-                    kit::prop_info(ui, "Part", Some(&info), "—");
+                    kit::prop_info(ui, "Parts", Some(&info), "—");
+                    if total > 1 {
+                        kit::prop_row(ui, "Batch", |ui| {
+                            ui.checkbox(&mut form.deduplicate_marks, "One per unique mark");
+                        });
+                    }
                 }
                 DrawingKind::Assembly => {
                     let info = if let Some(asm) = &form.assembly_name {
@@ -1226,6 +1244,60 @@ impl App {
                     }
                 }
             };
+        // Single-part drawings (W) ALWAYS draw one part per drawing (never cram 9 parts onto 1 sheet!).
+        if form.kind == DrawingKind::SinglePart && form.element_ids.len() > 1 {
+            let mut seen_marks = std::collections::BTreeSet::new();
+            let mut batch: Vec<CreateDrawingRequest> = Vec::new();
+            for (idx, &part_id) in form.element_ids.iter().enumerate() {
+                let mark = self.grid_scene.part_marks.get(&part_id).cloned();
+                if form.deduplicate_marks
+                    && let Some(ref m) = mark
+                    && !seen_marks.insert(m.clone())
+                {
+                    continue;
+                }
+                let draw_name = match mark {
+                    Some(m) if !m.is_empty() => format!("PART {m}"),
+                    _ => format!("{} {}", form.name.trim(), idx + 1),
+                };
+                batch.push(CreateDrawingRequest {
+                    store: self.source.store.clone(),
+                    actor: self.source.actor.clone(),
+                    name: draw_name,
+                    kind: DrawingKind::SinglePart,
+                    assembly_name: None,
+                    element_ids: vec![part_id],
+                    plane: form.plane.clone(),
+                    sheet_size: form.sheet_size,
+                    scale_denominator,
+                    project: form.project.clone(),
+                    author: form.author.clone(),
+                    include_second_view: form.include_second_view,
+                    include_part_list: form.include_part_list,
+                });
+            }
+            let count = batch.len();
+            let mut iter = batch.into_iter();
+            let Some(first_req) = iter.next() else {
+                self.drawing_workspace.note =
+                    Some(Err("Select at least one steel part in 3D.".into()));
+                return;
+            };
+            let rest: Vec<CreateDrawingRequest> = iter.collect();
+            self.set_bench(super::workbench::Bench::Select);
+            self.spawn_drawing_edit(move |worker, control| {
+                let first_canvas = worker::create_drawing_at(worker, first_req, control)?;
+                for req in rest {
+                    let _ = worker::create_drawing_at(worker, req, control)?;
+                }
+                Ok(WorkspaceReply::Canvas(
+                    Box::new(first_canvas),
+                    Some(format!("Created {count} single-part drawing(s).")),
+                ))
+            });
+            return;
+        }
+
         let request = CreateDrawingRequest {
             store: self.source.store.clone(),
             actor: self.source.actor.clone(),
@@ -1254,6 +1326,7 @@ impl App {
     pub(crate) fn open_drawing_dir(&mut self, directory: PathBuf) {
         let model_store = Some(self.source.store.clone());
         self.drawing_workspace.mode = WorkspaceMode::Drawing;
+        self.ribbon_tab = super::workbench::RibbonTab::Drawings;
         self.drawing_workspace.fit_next = true;
         self.drawing_workspace.selected = None;
         self.drawing_workspace.tool = DrawTool::Select;
@@ -1516,6 +1589,7 @@ impl App {
                     self.drawing_workspace.sync_from_canvas(&canvas);
                     self.drawing_workspace.canvas = Some(*canvas);
                     self.drawing_workspace.mode = WorkspaceMode::Drawing;
+                    self.ribbon_tab = super::workbench::RibbonTab::Drawings;
                     if is_new_doc {
                         self.drawing_workspace.fit_next = true;
                     }
@@ -1639,8 +1713,9 @@ impl App {
         }
     }
 
-    /// Contextual Drawing Ribbon (shown in place of the 3D ribbon while in Drawing Mode).
-    pub(crate) fn drawing_ribbon(&mut self, ui: &mut Ui) {
+    /// Drawing sheet tool groups rendered inside the permanent `Drawings` ribbon tab
+    /// (Revit-style: top ribbon tabs never change when switching between 3D and Drawings).
+    pub(crate) fn drawing_ribbon_groups(&mut self, ui: &mut Ui) {
         let palette = Palette::current(ui);
         let busy = self.drawing_workspace.busy();
         let mut action: Option<EditorAction> = None;
@@ -1669,562 +1744,306 @@ impl App {
             .canvas
             .as_ref()
             .is_some_and(|c| c.extras.default_view_settings.show_grids);
+        let show_hidden = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.default_view_settings.show_hidden_lines);
         let show_frames = self
             .drawing_workspace
             .canvas
             .as_ref()
             .is_some_and(|c| c.extras.show_view_frames);
-        let grid_dims = self
-            .drawing_workspace
-            .canvas
-            .as_ref()
-            .is_some_and(|c| c.extras.default_view_settings.auto_dims.grid_dimensions);
-        let overall_dims = self
-            .drawing_workspace
-            .canvas
-            .as_ref()
-            .is_some_and(|c| c.extras.default_view_settings.auto_dims.overall_dimensions);
+        let grid_dims = self.drawing_workspace.canvas.as_ref().is_some_and(|c| {
+            c.extras
+                .dimensions
+                .iter()
+                .any(|d| d.id.starts_with("auto-grid-"))
+        });
+        let overall_dims = self.drawing_workspace.canvas.as_ref().is_some_and(|c| {
+            c.extras
+                .dimensions
+                .iter()
+                .any(|d| d.id.starts_with("auto-overall-"))
+        });
         let has_sel = self.drawing_workspace.selected.is_some();
+        let tool = self.drawing_workspace.tool;
+        let mut set_tool: Option<DrawTool> = None;
 
-        egui::Panel::top("ribbon-families")
-            .exact_size(28.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.surface)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new("Menu")
-                                .frame(false)
-                                .min_size(vec2(56.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        self.menu_open = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("← 3D Model").color(theme::BRAND).strong(),
-                            )
-                            .frame(false)
-                            .min_size(vec2(84.0, 26.0)),
-                        )
-                        .on_hover_text("Return to the 3D model workspace")
-                        .clicked()
-                    {
-                        self.drawing_workspace.mode = WorkspaceMode::Model3D;
-                    }
-                    ui.separator();
-                    for (tab, label) in [
-                        (DrawingRibbonTab::Drawing, "Drawing"),
-                        (DrawingRibbonTab::Views, "Views"),
-                        (DrawingRibbonTab::Annotate, "Annotate"),
-                    ] {
-                        let response = ui.add(
-                            egui::Button::new(label)
-                                .frame(false)
-                                .min_size(vec2(64.0, 26.0)),
-                        );
-                        if self.drawing_workspace.ribbon_tab == tab {
-                            ui.painter().line_segment(
-                                [response.rect.left_bottom(), response.rect.right_bottom()],
-                                Stroke::new(2.0, theme::BRAND),
-                            );
-                        }
-                        if response.clicked() {
-                            self.drawing_workspace.ribbon_tab = tab;
-                        }
-                    }
-                });
-            });
-
-        egui::Panel::top("model-ribbon")
-            .exact_size(64.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.surface)
-                    .inner_margin(egui::Margin::symmetric(12, 4)),
-            )
-            .show(ui, |ui| {
-                let bottom = ui.max_rect().bottom() + 2.0;
-                let tool = self.drawing_workspace.tool;
-                let mut set_tool: Option<DrawTool> = None;
-
-                egui::ScrollArea::horizontal()
-                    .id_salt("drw-ribbon-tools")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let group = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
-                                    let row = ui.horizontal(|ui| add(ui));
-                                    ui.allocate_ui_with_layout(
-                                        vec2(row.response.rect.width(), 11.0),
-                                        egui::Layout::top_down(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(name)
-                                                    .size(9.5)
-                                                    .color(palette.muted),
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.separator();
-                            };
-
-                            match self.drawing_workspace.ribbon_tab {
-                                DrawingRibbonTab::Drawing => {
-                                    group(ui, "Workspace", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Back,
-                                            "3D Model",
-                                            false,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.drawing_workspace.mode = WorkspaceMode::Model3D;
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Select,
-                                            "Select",
-                                            tool == DrawTool::Select,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::Select);
-                                        }
-                                        if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true)
-                                            .clicked()
-                                        {
-                                            self.drawing_workspace.fit_next = true;
-                                        }
-                                    });
-                                    group(ui, "Sheet & Layout", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Sheet,
-                                            if landscape { "Landscape" } else { "Portrait" },
-                                            landscape,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle sheet orientation (Landscape / Portrait)")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleLandscape(!landscape));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Arrange,
-                                            "Arrange",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Auto-arrange non-fixed views inside the free sheet area")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ArrangeViews);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Wire,
-                                            color_mode.label(),
-                                            color_mode != DrawingColorMode::Color,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Cycle drawing colour mode: Color / Grayscale / Black & white (shortcut: B)")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::CycleColorMode);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Refresh,
-                                            if stale { "Update (!)" } else { "Update" },
-                                            stale,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Refresh drawing views and tables from the live 3D model")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::Refresh);
-                                        }
-                                    });
-                                    group(ui, "Layout tables", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Table,
-                                            "Part list",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Insert a Part List table on the sheet")
-                                        .clicked()
-                                        {
-                                            self.drawing_workspace.table_source =
-                                                DrawingTableSource::PartList;
-                                            action = Some(EditorAction::PlaceTableTopRight);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Table,
-                                            "Material BOM",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Insert a Material Summary (BOM) table on the sheet")
-                                        .clicked()
-                                        {
-                                            self.drawing_workspace.table_source =
-                                                DrawingTableSource::MaterialSummary;
-                                            action = Some(EditorAction::PlaceTableTopRight);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Assembly,
-                                            "Assemblies",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Insert an Assembly List table on the sheet")
-                                        .clicked()
-                                        {
-                                            self.drawing_workspace.table_source =
-                                                DrawingTableSource::AssemblyList;
-                                            action = Some(EditorAction::PlaceTableTopRight);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Callout,
-                                            "Place table",
-                                            tool == DrawTool::InsertTable,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Choose a table or custom schedule in the right inspector and click to place")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::InsertTable);
-                                        }
-                                    });
-                                    group(ui, "Output", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Shared,
-                                            "Publish",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Publish an immutable document version")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::Publish);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Sheet,
-                                            "Export PDF",
-                                            false,
-                                            !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::Export(Format::Pdf));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Sheet,
-                                            "Export SVG",
-                                            false,
-                                            !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::Export(Format::Svg));
-                                        }
-                                    });
-                                }
-                                DrawingRibbonTab::Views => {
-                                    group(ui, "Create", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Select,
-                                            "Select",
-                                            tool == DrawTool::Select,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::Select);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::NewView,
-                                            "Add view",
-                                            tool == DrawTool::AddView,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Place a Front, Top or Side orthographic view")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::AddView);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::CutPlane,
-                                            "Section view",
-                                            tool == DrawTool::AddSection,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Draw a cut line across a view and place a section view")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::AddSection);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Search,
-                                            "Detail view",
-                                            tool == DrawTool::AddDetail,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Draw a detail circle on a view and place a magnified detail")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::AddDetail);
-                                        }
-                                    });
-                                    group(ui, "Display", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Grid,
-                                            "Grids",
-                                            show_grids,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle structural grid axes and bubbles in drawing views")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleDefaultGrids(!show_grids));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::ViewFrame,
-                                            "Frames",
-                                            show_frames,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle view boundary frames on screen")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleViewFrames(!show_frames));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Numbering,
-                                            "Auto marks",
-                                            auto_marks,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle automatic part position marks on all views")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleAutoMarks(!auto_marks));
-                                        }
-                                        if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true)
-                                            .clicked()
-                                        {
-                                            self.drawing_workspace.fit_next = true;
-                                        }
-                                    });
-                                    group(ui, "Modify", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Arrange,
-                                            "Arrange",
-                                            false,
-                                            !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ArrangeViews);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Delete,
-                                            "Delete",
-                                            false,
-                                            has_sel && !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::DeleteSelected);
-                                        }
-                                    });
-                                }
-                                DrawingRibbonTab::Annotate => {
-                                    group(ui, "Dimensions", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Select,
-                                            "Select",
-                                            tool == DrawTool::Select,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::Select);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Move,
-                                            "Horizontal",
-                                            tool == DrawTool::DimHorizontal,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Horizontal model-scale dimension (snaps to steel vertices)")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::DimHorizontal);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Column,
-                                            "Vertical",
-                                            tool == DrawTool::DimVertical,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Vertical model-scale dimension (snaps to steel vertices)")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::DimVertical);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Brace,
-                                            "Aligned",
-                                            tool == DrawTool::DimAligned,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Aligned free model-scale dimension")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::DimAligned);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Grid,
-                                            "Grid dims",
-                                            grid_dims,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle automatic grid-to-grid dimension chains")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleDefaultGridDims(!grid_dims));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Fit,
-                                            "Overall",
-                                            overall_dims,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Toggle automatic overall horizontal & vertical dimensions")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleDefaultOverallDims(!overall_dims));
-                                        }
-                                    });
-                                    group(ui, "Marks", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Callout,
-                                            "Part mark",
-                                            tool == DrawTool::AddMark,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Click a steel part in any view to place a leader mark")
-                                        .clicked()
-                                        {
-                                            set_tool = Some(DrawTool::AddMark);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Numbering,
-                                            "Add marks",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Create editable leader marks for all parts in the active view")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::AddAllMarks(None));
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Numbering,
-                                            "Auto marks",
-                                            auto_marks,
-                                            !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::ToggleAutoMarks(!auto_marks));
-                                        }
-                                    });
-                                    group(ui, "Drafting", &mut |ui| {
-                                        for (t, icon, lbl) in [
-                                            (DrawTool::DraftLine, Icon::Beam, "Line"),
-                                            (DrawTool::DraftRect, Icon::Plate, "Rectangle"),
-                                            (DrawTool::DraftCircle, Icon::Hole, "Circle"),
-                                            (DrawTool::DraftText, Icon::Callout, "Text"),
-                                        ] {
-                                            if drw_tool_button(ui, icon, lbl, tool == t, !busy)
-                                                .clicked()
-                                            {
-                                                set_tool = Some(t);
-                                            }
-                                        }
-                                    });
-                                    group(ui, "Modify", &mut |ui| {
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Delete,
-                                            "Delete",
-                                            false,
-                                            has_sel && !busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::DeleteSelected);
-                                        }
-                                    });
-                                }
-                            }
-                        });
-                    });
-
-                if let Some(next_tool) = set_tool {
-                    self.drawing_workspace.tool = next_tool;
-                    self.drawing_workspace.step = ToolStep::Idle;
-                }
-                ui.painter().line_segment(
-                    [
-                        pos2(ui.max_rect().left() - 10.0, bottom),
-                        pos2(ui.max_rect().right() + 10.0, bottom),
-                    ],
-                    Stroke::new(1.0, palette.rule),
+        let group = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+                let row = ui.horizontal(|ui| add(ui));
+                ui.allocate_ui_with_layout(
+                    vec2(row.response.rect.width(), 11.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(name).size(9.5).color(palette.muted));
+                    },
                 );
             });
+            ui.separator();
+        };
 
+        group(ui, "Sheet & Layout", &mut |ui| {
+            if drw_tool_button(ui, Icon::Select, "Select", tool == DrawTool::Select, true).clicked()
+            {
+                set_tool = Some(DrawTool::Select);
+            }
+            if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true).clicked() {
+                self.drawing_workspace.fit_next = true;
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Sheet,
+                if landscape { "Landscape" } else { "Portrait" },
+                landscape,
+                !busy,
+            )
+            .on_hover_text("Toggle sheet orientation (Landscape / Portrait)")
+            .clicked()
+            {
+                action = Some(EditorAction::ToggleLandscape(!landscape));
+            }
+            if drw_tool_button(ui, Icon::Arrange, "Arrange", false, !busy)
+                .on_hover_text("Auto-arrange non-fixed views inside the free sheet area")
+                .clicked()
+            {
+                action = Some(EditorAction::ArrangeViews);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Wire,
+                color_mode.label(),
+                color_mode != DrawingColorMode::Color,
+                !busy,
+            )
+            .on_hover_text(
+                "Cycle drawing colour mode: Color / Grayscale / Black & white (shortcut: B)",
+            )
+            .clicked()
+            {
+                action = Some(EditorAction::CycleColorMode);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Refresh,
+                if stale { "Update (!)" } else { "Update" },
+                stale,
+                !busy,
+            )
+            .on_hover_text("Refresh drawing views and tables from the live 3D model")
+            .clicked()
+            {
+                action = Some(EditorAction::Refresh);
+            }
+        });
+
+        group(ui, "Views", &mut |ui| {
+            if drw_tool_button(
+                ui,
+                Icon::NewView,
+                "Add view",
+                tool == DrawTool::AddView,
+                !busy,
+            )
+            .on_hover_text("Place a filtered 3D Model View or orthographic projection on the sheet")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::AddView);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::CutPlane,
+                "Section",
+                tool == DrawTool::AddSection,
+                !busy,
+            )
+            .on_hover_text("Draw a cut line across a view and place a section view")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::AddSection);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Search,
+                "Detail",
+                tool == DrawTool::AddDetail,
+                !busy,
+            )
+            .on_hover_text("Draw a detail circle on a view and place a magnified detail")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::AddDetail);
+            }
+            if drw_tool_button(ui, Icon::Grid, "Grids", show_grids, !busy)
+                .on_hover_text("Toggle structural grid axes and bubbles in drawing views")
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleDefaultGrids(!show_grids));
+            }
+            if drw_tool_button(ui, Icon::Wire, "Hidden", show_hidden, !busy)
+                .on_hover_text("Show or hide dashed internal / hidden lines inside steel parts")
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleDefaultHiddenLines(!show_hidden));
+            }
+            if drw_tool_button(ui, Icon::ViewFrame, "Frames", show_frames, !busy)
+                .on_hover_text("Toggle view boundary frames on screen")
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleViewFrames(!show_frames));
+            }
+        });
+
+        group(ui, "Dimensions", &mut |ui| {
+            if drw_tool_button(
+                ui,
+                Icon::Move,
+                "Horiz.",
+                tool == DrawTool::DimHorizontal,
+                !busy,
+            )
+            .on_hover_text("Horizontal model-scale dimension (snaps to steel vertices)")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::DimHorizontal);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Column,
+                "Vert.",
+                tool == DrawTool::DimVertical,
+                !busy,
+            )
+            .on_hover_text("Vertical model-scale dimension (snaps to steel vertices)")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::DimVertical);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Brace,
+                "Aligned",
+                tool == DrawTool::DimAligned,
+                !busy,
+            )
+            .on_hover_text("Aligned free model-scale dimension")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::DimAligned);
+            }
+            if drw_tool_button(ui, Icon::Grid, "Grid dims", grid_dims, !busy)
+                .on_hover_text("Toggle automatic grid-to-grid dimension chains")
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleDefaultGridDims(!grid_dims));
+            }
+            if drw_tool_button(ui, Icon::Fit, "Overall", overall_dims, !busy)
+                .on_hover_text("Toggle automatic overall horizontal & vertical dimensions")
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleDefaultOverallDims(!overall_dims));
+            }
+        });
+
+        group(ui, "Marks", &mut |ui| {
+            if drw_tool_button(
+                ui,
+                Icon::Callout,
+                "Part mark",
+                tool == DrawTool::AddMark,
+                !busy,
+            )
+            .on_hover_text("Click a steel part in any view to place a leader mark")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::AddMark);
+            }
+            if drw_tool_button(ui, Icon::Numbering, "Add marks", false, !busy)
+                .on_hover_text("Create editable leader marks for all parts in the active view")
+                .clicked()
+            {
+                action = Some(EditorAction::AddAllMarks(None));
+            }
+            if drw_tool_button(ui, Icon::Numbering, "Auto marks", auto_marks, !busy).clicked() {
+                action = Some(EditorAction::ToggleAutoMarks(!auto_marks));
+            }
+        });
+
+        group(ui, "Tables", &mut |ui| {
+            if drw_tool_button(ui, Icon::Table, "Part list", false, !busy)
+                .on_hover_text("Insert a Part List table on the sheet")
+                .clicked()
+            {
+                self.drawing_workspace.table_source = DrawingTableSource::PartList;
+                action = Some(EditorAction::PlaceTableTopRight);
+            }
+            if drw_tool_button(ui, Icon::Table, "Material BOM", false, !busy)
+                .on_hover_text("Insert a Material Summary (BOM) table on the sheet")
+                .clicked()
+            {
+                self.drawing_workspace.table_source = DrawingTableSource::MaterialSummary;
+                action = Some(EditorAction::PlaceTableTopRight);
+            }
+            if drw_tool_button(ui, Icon::Assembly, "Assemblies", false, !busy)
+                .on_hover_text("Insert an Assembly List table on the sheet")
+                .clicked()
+            {
+                self.drawing_workspace.table_source = DrawingTableSource::AssemblyList;
+                action = Some(EditorAction::PlaceTableTopRight);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::Callout,
+                "Place table",
+                tool == DrawTool::InsertTable,
+                !busy,
+            )
+            .on_hover_text(
+                "Choose a table or custom schedule in the right inspector and click to place",
+            )
+            .clicked()
+            {
+                set_tool = Some(DrawTool::InsertTable);
+            }
+        });
+
+        group(ui, "Drafting", &mut |ui| {
+            for (t, icon, lbl) in [
+                (DrawTool::DraftLine, Icon::Beam, "Line"),
+                (DrawTool::DraftRect, Icon::Plate, "Rect"),
+                (DrawTool::DraftCircle, Icon::Hole, "Circle"),
+                (DrawTool::DraftText, Icon::Callout, "Text"),
+            ] {
+                if drw_tool_button(ui, icon, lbl, tool == t, !busy).clicked() {
+                    set_tool = Some(t);
+                }
+            }
+            if drw_tool_button(ui, Icon::Delete, "Delete", false, has_sel && !busy).clicked() {
+                action = Some(EditorAction::DeleteSelected);
+            }
+        });
+
+        group(ui, "Output", &mut |ui| {
+            if drw_tool_button(ui, Icon::Shared, "Publish", false, !busy)
+                .on_hover_text("Publish an immutable document version")
+                .clicked()
+            {
+                action = Some(EditorAction::Publish);
+            }
+            if drw_tool_button(ui, Icon::Sheet, "Export PDF", false, !busy).clicked() {
+                action = Some(EditorAction::Export(Format::Pdf));
+            }
+            if drw_tool_button(ui, Icon::Sheet, "Export SVG", false, !busy).clicked() {
+                action = Some(EditorAction::Export(Format::Svg));
+            }
+        });
+
+        if let Some(next_tool) = set_tool {
+            self.drawing_workspace.tool = next_tool;
+            self.drawing_workspace.step = ToolStep::Idle;
+        }
         if let Some(act) = action {
             self.handle_editor_action(act);
         }
@@ -3252,17 +3071,25 @@ impl App {
                         }
                     });
             });
+            let mut show_grids = canvas.extras.default_view_settings.show_grids;
+            let mut show_hidden = canvas.extras.default_view_settings.show_hidden_lines;
             let mut show_frames = canvas.extras.show_view_frames;
-            kit::prop_row(ui, "Frames", |ui| {
-                if ui.checkbox(&mut show_frames, "Show view frames").changed() {
-                    *action = Some(EditorAction::ToggleViewFrames(show_frames));
-                }
-            });
-            let mut hide_pdim = canvas.extras.hide_primary_dim;
-            kit::prop_row(ui, "Base dim", |ui| {
-                if ui.checkbox(&mut hide_pdim, "Hide auto base dim").changed() {
-                    *action = Some(EditorAction::ToggleHidePrimaryDim(hide_pdim));
-                }
+            let mut show_marks = canvas.extras.show_auto_marks;
+            kit::prop_row(ui, "Display", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut show_grids, "Grids").changed() {
+                        *action = Some(EditorAction::ToggleDefaultGrids(show_grids));
+                    }
+                    if ui.checkbox(&mut show_hidden, "Hidden lines").changed() {
+                        *action = Some(EditorAction::ToggleDefaultHiddenLines(show_hidden));
+                    }
+                    if ui.checkbox(&mut show_frames, "View frames").changed() {
+                        *action = Some(EditorAction::ToggleViewFrames(show_frames));
+                    }
+                    if ui.checkbox(&mut show_marks, "Auto marks").changed() {
+                        *action = Some(EditorAction::ToggleAutoMarks(show_marks));
+                    }
+                });
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -3581,11 +3408,7 @@ impl App {
             if (canvas.extras.show_view_frames || is_selected)
                 && let Some([lx, ly, hx, hy]) = view.bounds_mm
             {
-                let pad = if cfg.show_grids {
-                    cfg.grid_extension_mm + 4.5
-                } else {
-                    3.5
-                };
+                let pad = view_frame_pad(canvas, view);
                 let vrect = Rect::from_min_max(
                     to_screen(shift([lx - pad, hy + pad])),
                     to_screen(shift([hx + pad, ly - pad])),
@@ -3699,7 +3522,32 @@ impl App {
                     }
                 }
             } else {
+                let hidden_stroke = Stroke::new(
+                    (0.22 * zoom).clamp(0.7, 1.3),
+                    ink(Color32::from_rgb(100, 116, 139)),
+                );
+                let draw_hidden =
+                    cfg.show_hidden_lines && cfg.representation == PartRepresentation::Exact;
+                // Draw hidden/internal dashed lines first so crisp visible outer contours always sit on top.
+                if draw_hidden {
+                    for edge in &view.edges {
+                        if !edge.hidden {
+                            continue;
+                        }
+                        let a = shift(edge.paper_mm[0]);
+                        let b = shift(edge.paper_mm[1]);
+                        let st = if highlighted_part == Some(edge.element_id) {
+                            hi_stroke
+                        } else {
+                            hidden_stroke
+                        };
+                        paint_dashed_line(&painter, to_screen(a), to_screen(b), st);
+                    }
+                }
                 for edge in &view.edges {
+                    if edge.hidden {
+                        continue;
+                    }
                     let a = shift(edge.paper_mm[0]);
                     let b = shift(edge.paper_mm[1]);
                     let st = if highlighted_part == Some(edge.element_id) {
@@ -3809,169 +3657,6 @@ impl App {
                 }
             }
 
-            // 3c. Automatic grid-to-grid and overall dimensions.
-            let auto_dim_color = ink(Color32::from_rgb(3, 105, 161));
-            let auto_dim_stroke = Stroke::new((0.28 * zoom).clamp(0.8, 1.4), auto_dim_color);
-            let auto_dim_font = FontId::proportional((2.6 * zoom).clamp(7.0, 13.0));
-            if cfg.auto_dims.grid_dimensions && cfg.show_grids {
-                let mut v_axes: Vec<&CanvasGridLine> = view
-                    .grid_lines
-                    .iter()
-                    .filter(|g| g.axis == "vertical")
-                    .collect();
-                v_axes.sort_by(|a, b| a.a_paper_mm[0].total_cmp(&b.a_paper_mm[0]));
-                for pair in v_axes.windows(2) {
-                    if let [g0, g1] = pair {
-                        let a_top = shift(g0.b_paper_mm);
-                        let b_top = shift(g1.b_paper_mm);
-                        let y = a_top[1].max(b_top[1]) + cfg.auto_dims.offset_mm.max(6.0);
-                        let la = [a_top[0], y];
-                        let lb = [b_top[0], y];
-                        let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
-                        if span_mm >= 1.0 {
-                            let w0 = witness_segment(a_top, la);
-                            let w1 = witness_segment(b_top, lb);
-                            painter.line_segment(
-                                [to_screen(w0[0]), to_screen(w0[1])],
-                                auto_dim_stroke,
-                            );
-                            painter.line_segment(
-                                [to_screen(w1[0]), to_screen(w1[1])],
-                                auto_dim_stroke,
-                            );
-                            painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
-                            paint_dim_terminators_2d(
-                                &painter,
-                                la,
-                                lb,
-                                cfg.auto_dims.arrow_style,
-                                &to_screen,
-                                zoom,
-                                auto_dim_color,
-                            );
-                            painter.text(
-                                to_screen([0.5 * (la[0] + lb[0]), y + 1.2]),
-                                egui::Align2::CENTER_BOTTOM,
-                                format!("{span_mm:.0}"),
-                                auto_dim_font.clone(),
-                                auto_dim_color,
-                            );
-                        }
-                    }
-                }
-                let mut h_axes: Vec<&CanvasGridLine> = view
-                    .grid_lines
-                    .iter()
-                    .filter(|g| g.axis == "horizontal")
-                    .collect();
-                h_axes.sort_by(|a, b| a.a_paper_mm[1].total_cmp(&b.a_paper_mm[1]));
-                for pair in h_axes.windows(2) {
-                    if let [g0, g1] = pair {
-                        let a_left = shift(g0.a_paper_mm);
-                        let b_left = shift(g1.a_paper_mm);
-                        let x = a_left[0].min(b_left[0]) - cfg.auto_dims.offset_mm.max(6.0);
-                        let la = [x, a_left[1]];
-                        let lb = [x, b_left[1]];
-                        let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
-                        if span_mm >= 1.0 {
-                            let w0 = witness_segment(a_left, la);
-                            let w1 = witness_segment(b_left, lb);
-                            painter.line_segment(
-                                [to_screen(w0[0]), to_screen(w0[1])],
-                                auto_dim_stroke,
-                            );
-                            painter.line_segment(
-                                [to_screen(w1[0]), to_screen(w1[1])],
-                                auto_dim_stroke,
-                            );
-                            painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
-                            paint_dim_terminators_2d(
-                                &painter,
-                                la,
-                                lb,
-                                cfg.auto_dims.arrow_style,
-                                &to_screen,
-                                zoom,
-                                auto_dim_color,
-                            );
-                            painter.text(
-                                to_screen([x - 1.5, 0.5 * (la[1] + lb[1])]),
-                                egui::Align2::RIGHT_CENTER,
-                                format!("{span_mm:.0}"),
-                                auto_dim_font.clone(),
-                                auto_dim_color,
-                            );
-                        }
-                    }
-                }
-            }
-            if cfg.auto_dims.overall_dimensions
-                && let Some([bx0, by0, bx1, by1]) = view.bounds_mm
-            {
-                let [lx, ly] = shift([bx0, by0]);
-                let [hx, hy] = shift([bx1, by1]);
-                let span_x = (bx1 - bx0) * view.scale_denominator;
-                let span_y = (by1 - by0) * view.scale_denominator;
-                let off = cfg.auto_dims.offset_mm.max(6.0)
-                    + if cfg.show_grids {
-                        cfg.grid_extension_mm + 4.0
-                    } else {
-                        0.0
-                    };
-                if span_x >= 10.0 {
-                    let y = ly - off;
-                    let la = [lx, y];
-                    let lb = [hx, y];
-                    let w0 = witness_segment([lx, ly], la);
-                    let w1 = witness_segment([hx, ly], lb);
-                    painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], auto_dim_stroke);
-                    painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], auto_dim_stroke);
-                    painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
-                    paint_dim_terminators_2d(
-                        &painter,
-                        la,
-                        lb,
-                        cfg.auto_dims.arrow_style,
-                        &to_screen,
-                        zoom,
-                        auto_dim_color,
-                    );
-                    painter.text(
-                        to_screen([0.5 * (lx + hx), y + 1.2]),
-                        egui::Align2::CENTER_BOTTOM,
-                        format!("{span_x:.0}"),
-                        auto_dim_font.clone(),
-                        auto_dim_color,
-                    );
-                }
-                if span_y >= 10.0 {
-                    let x = hx + off;
-                    let la = [x, ly];
-                    let lb = [x, hy];
-                    let w0 = witness_segment([hx, ly], la);
-                    let w1 = witness_segment([hx, hy], lb);
-                    painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], auto_dim_stroke);
-                    painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], auto_dim_stroke);
-                    painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
-                    paint_dim_terminators_2d(
-                        &painter,
-                        la,
-                        lb,
-                        cfg.auto_dims.arrow_style,
-                        &to_screen,
-                        zoom,
-                        auto_dim_color,
-                    );
-                    painter.text(
-                        to_screen([x + 1.5, 0.5 * (ly + hy)]),
-                        egui::Align2::LEFT_CENTER,
-                        format!("{span_y:.0}"),
-                        auto_dim_font.clone(),
-                        auto_dim_color,
-                    );
-                }
-            }
-
             // 3d. Automatic part marks (composable elements + frame).
             if canvas.extras.show_auto_marks && cfg.auto_marks.enabled {
                 let mark_color = ink(Color32::from_rgb(15, 118, 110));
@@ -4046,13 +3731,20 @@ impl App {
                 }
             }
 
-            let title_drop = if cfg.show_grids {
-                cfg.grid_extension_mm + 12.0
-            } else if cfg.auto_dims.overall_dimensions {
-                cfg.auto_dims.offset_mm + 9.0
+            let mut title_drop = if cfg.show_grids {
+                cfg.grid_extension_mm + 9.0
             } else {
                 6.0
             };
+            if cfg.auto_dims.overall_dimensions {
+                let dim_off = cfg.auto_dims.offset_mm.max(6.0)
+                    + if cfg.show_grids {
+                        cfg.grid_extension_mm + 4.0
+                    } else {
+                        0.0
+                    };
+                title_drop = title_drop.max(dim_off + 5.5);
+            }
             let title_pos = match view.bounds_mm {
                 Some([lx, ly, hx, _]) => shift([0.5 * (lx + hx), ly - title_drop]),
                 None => orig,
@@ -4567,6 +4259,23 @@ impl App {
                 StrokeKind::Inside,
             );
             painter.galley(banner_rect.min + pad, galley, Color32::WHITE);
+        }
+
+        // Cursor hint when hovering/dragging movable sheet objects in Select mode.
+        if self.drawing_workspace.drag.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.drawing_workspace.tool == DrawTool::Select
+            && !busy
+            && let Some(hover) = response.hover_pos()
+        {
+            let p = to_paper(hover);
+            if hit_test_table(canvas, p).is_some()
+                || hit_test_dimension_ref(canvas, p, &view_origin).is_some()
+                || hit_test_mark_ref(canvas, p, &view_origin).is_some()
+                || hit_test_view(canvas, p, &view_origin).is_some()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
         }
 
         // 11. Direct manipulation drag: Pan, Table, Dimension offset, Mark label, or View!
@@ -5155,11 +4864,6 @@ impl App {
                 extras.show_view_frames = show;
                 self.commit_extras(dir, extras, false, "View frames updated.");
             }
-            EditorAction::ToggleHidePrimaryDim(hide) => {
-                let mut extras = canvas.extras.clone();
-                extras.hide_primary_dim = hide;
-                self.commit_extras(dir, extras, false, "Base dimension visibility updated.");
-            }
             EditorAction::SetStatusFlags(flags) => {
                 let mut extras = canvas.extras.clone();
                 extras.status = flags;
@@ -5173,11 +4877,30 @@ impl App {
                 }
                 self.commit_extras(dir, extras, false, "Grid visibility updated.");
             }
+            EditorAction::ToggleDefaultHiddenLines(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings.show_hidden_lines = show;
+                for cfg in extras.view_settings.values_mut() {
+                    cfg.show_hidden_lines = show;
+                }
+                self.commit_extras(dir, extras, false, "Hidden lines visibility updated.");
+            }
             EditorAction::ToggleDefaultGridDims(show) => {
                 let mut extras = canvas.extras.clone();
                 extras.default_view_settings.auto_dims.grid_dimensions = show;
                 for cfg in extras.view_settings.values_mut() {
                     cfg.auto_dims.grid_dimensions = show;
+                }
+                extras
+                    .dimensions
+                    .retain(|d| !d.id.starts_with("auto-grid-"));
+                if show {
+                    for view in &canvas.views {
+                        let cfg = extras.settings_for_view(view.id);
+                        extras
+                            .dimensions
+                            .extend(generate_auto_dimensions(view, &cfg, true, false));
+                    }
                 }
                 self.commit_extras(dir, extras, false, "Grid dimensions updated.");
             }
@@ -5186,6 +4909,17 @@ impl App {
                 extras.default_view_settings.auto_dims.overall_dimensions = show;
                 for cfg in extras.view_settings.values_mut() {
                     cfg.auto_dims.overall_dimensions = show;
+                }
+                extras
+                    .dimensions
+                    .retain(|d| !d.id.starts_with("auto-overall-"));
+                if show {
+                    for view in &canvas.views {
+                        let cfg = extras.settings_for_view(view.id);
+                        extras
+                            .dimensions
+                            .extend(generate_auto_dimensions(view, &cfg, false, true));
+                    }
                 }
                 self.commit_extras(dir, extras, false, "Overall dimensions updated.");
             }
@@ -5356,6 +5090,21 @@ impl App {
                 let cfg = self.drawing_workspace.view_edit_cfg.clone();
 
                 let mut extras = canvas.extras.clone();
+                let short_vid = view_id.to_string();
+                let short = short_vid.get(..8).unwrap_or(&short_vid);
+                extras.dimensions.retain(|d| {
+                    !(d.view_id == view_id
+                        && (d.id.starts_with(&format!("auto-grid-h-{short}"))
+                            || d.id.starts_with(&format!("auto-grid-v-{short}"))
+                            || d.id.starts_with(&format!("auto-overall-h-{short}"))
+                            || d.id.starts_with(&format!("auto-overall-v-{short}"))))
+                });
+                extras.dimensions.extend(generate_auto_dimensions(
+                    view,
+                    &cfg,
+                    cfg.auto_dims.grid_dimensions,
+                    cfg.auto_dims.overall_dimensions,
+                ));
                 extras.set_view_settings(view_id, cfg);
 
                 if view.kind == CanvasViewKind::Primary {
@@ -6081,9 +5830,9 @@ enum EditorAction {
     CycleColorMode,
     SetColorMode(DrawingColorMode),
     ToggleViewFrames(bool),
-    ToggleHidePrimaryDim(bool),
     SetStatusFlags(beamcraft_commands::drawing::extras::DrawingStatusFlags),
     ToggleDefaultGrids(bool),
+    ToggleDefaultHiddenLines(bool),
     ToggleDefaultGridDims(bool),
     ToggleDefaultOverallDims(bool),
     ApplyDefaultViewSettings(bool),
@@ -6302,6 +6051,23 @@ fn edit_auto_mark_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplaySett
                     .suffix(" mm"),
             );
         });
+    }
+}
+
+fn paint_dashed_line(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1.0 {
+        return;
+    }
+    let dir = d / len;
+    let dash = 5.0_f32;
+    let gap = 3.5_f32;
+    let mut t = 0.0_f32;
+    while t < len {
+        let next = (t + dash).min(len);
+        painter.line_segment([a + dir * t, a + dir * next], stroke);
+        t += dash + gap;
     }
 }
 
@@ -6651,6 +6417,15 @@ fn find_view_at(
     hit_test_view(canvas, point, view_origin).map(|v| v.id)
 }
 
+fn view_frame_pad(canvas: &DrawingCanvas, view: &CanvasView) -> f64 {
+    let cfg = canvas.extras.settings_for_view(view.id);
+    if cfg.show_grids {
+        cfg.grid_extension_mm + 4.5
+    } else {
+        3.5
+    }
+}
+
 fn hit_test_view<'a>(
     canvas: &'a DrawingCanvas,
     point: [f64; 2],
@@ -6661,7 +6436,8 @@ fn hit_test_view<'a>(
         let dx = orig[0] - view.origin[0];
         let dy = orig[1] - view.origin[1];
         if let Some([lx, ly, hx, hy]) = view.bounds_mm {
-            let pad = 6.0;
+            // Match the rendered cyan view frame plus a comfortable grab margin on its border.
+            let pad = view_frame_pad(canvas, view) + 3.5;
             if point[0] >= lx + dx - pad
                 && point[0] <= hx + dx + pad
                 && point[1] >= ly + dy - pad
@@ -6703,9 +6479,15 @@ fn hit_test_dimension_ref<'a>(
         let b = [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]];
         if let Some((la, lb, _)) =
             dimension_geometry(a, b, dim.orientation, dim.offset_mm, view.scale_denominator)
-            && point_to_segment_dist(point, la, lb) <= 3.5
         {
-            return Some(dim);
+            let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
+            if point_to_segment_dist(point, la, lb) <= 5.5
+                || point_to_segment_dist(point, a, la) <= 3.5
+                || point_to_segment_dist(point, b, lb) <= 3.5
+                || (point[0] - mid[0]).hypot(point[1] - (mid[1] + 2.0)) <= 8.0
+            {
+                return Some(dim);
+            }
         }
     }
     None

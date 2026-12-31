@@ -53,8 +53,8 @@ pub use drawing::{
     EditableSection, EditableView, Paper, PaperView, RefreshDrawingRequest, SaveDrawingDrafting,
     SaveDrawingExtras, SaveDrawingViews, create_drawing_at, delete_drawing_at, drawing_at,
     drawing_versions_at, edit_drawing_at, export_drawing_at, export_drawing_sheet_at,
-    format_part_mark_elements, list_project_drawings_at, open_drawing_at, refresh_drawing_at,
-    save_drawing_drafting_at, save_drawing_extras_at, save_drawing_views_at,
+    format_part_mark_elements, generate_auto_dimensions, list_project_drawings_at, open_drawing_at,
+    refresh_drawing_at, save_drawing_drafting_at, save_drawing_extras_at, save_drawing_views_at,
 };
 pub use element::{
     ChangedElement, CopyPart, CopySelection, DeleteElement, DeleteSelection, SelectionCopied,

@@ -425,6 +425,199 @@ pub fn resolve_part_view(
     Ok(edges)
 }
 
+/// Projects any supported steel part into `view`'s paper space and classifies each edge as
+/// `hidden = true` (internal or occluded behind a nearer face of the same part) or
+/// `hidden = false` (visible outer contour / front edge), deduplicating coincident 2D lines
+/// so visible edges always take precedence over hidden ones.
+pub fn resolve_part_view_classified(
+    element: ElementId,
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<(ProjectedEdge, bool)>, CommandError> {
+    let Some(owner) = snapshot.element(&element) else {
+        return Ok(Vec::new());
+    };
+    let Some(world) = any_part_world_edges(element, snapshot) else {
+        return Ok(Vec::new());
+    };
+    let tris = element_world_triangles(snapshot, owner);
+    let mut proj_tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(tris.len());
+    for tri in &tris {
+        let t0 = projected_with_depth(view.plane, tri[0]);
+        let t1 = projected_with_depth(view.plane, tri[1]);
+        let t2 = projected_with_depth(view.plane, tri[2]);
+        let area2 = (t1[0] - t0[0]) * (t2[1] - t0[1]) - (t1[1] - t0[1]) * (t2[0] - t0[0]);
+        if area2.abs() > 1e-4 {
+            proj_tris.push([t0, t1, t2]);
+        }
+    }
+
+    let mut raw: Vec<(ProjectedEdge, bool)> = Vec::with_capacity(world.len());
+    for (id, ends) in world {
+        let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
+        let [[ax, ay], [bx, by]] = paper_mm;
+        if (ax - bx).hypot(ay - by) < ABSOLUTE_FLOOR_MM {
+            continue;
+        }
+        let mid = [
+            0.5 * (ends[0][0] + ends[1][0]),
+            0.5 * (ends[0][1] + ends[1][1]),
+            0.5 * (ends[0][2] + ends[1][2]),
+        ];
+        let pm = projected_with_depth(view.plane, mid);
+        let hidden = is_occluded_by_triangles(pm, &proj_tris);
+        raw.push((
+            ProjectedEdge {
+                feature: id,
+                paper_mm,
+            },
+            hidden,
+        ));
+    }
+
+    // Deduplicate coincident 2D projected edges (within 0.05 mm paper tolerance),
+    // keeping visible (`hidden = false`) whenever a visible and hidden edge coincide.
+    let mut out: Vec<(ProjectedEdge, bool)> = Vec::with_capacity(raw.len());
+    for (edge, hidden) in raw {
+        let mut matched = false;
+        for (existing, existing_hidden) in &mut out {
+            if segments_coincide_2d(existing.paper_mm, edge.paper_mm, 0.05) {
+                if !hidden {
+                    *existing_hidden = false;
+                }
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            out.push((edge, hidden));
+        }
+    }
+    Ok(out)
+}
+
+fn projected_with_depth(plane: Plane, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    match plane {
+        Plane::Top => [x, y, z],
+        Plane::Front => [x, z, -y],
+        Plane::Right => [y, z, x],
+    }
+}
+
+fn is_occluded_by_triangles(pt: [f64; 3], tris: &[[[f64; 3]; 3]]) -> bool {
+    let [px, py, pd] = pt;
+    for &[a, b, c] in tris {
+        let min_x = a[0].min(b[0]).min(c[0]) - 0.1;
+        let max_x = a[0].max(b[0]).max(c[0]) + 0.1;
+        if px < min_x || px > max_x {
+            continue;
+        }
+        let min_y = a[1].min(b[1]).min(c[1]) - 0.1;
+        let max_y = a[1].max(b[1]).max(c[1]) + 0.1;
+        if py < min_y || py > max_y {
+            continue;
+        }
+        let denom = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+        if denom.abs() < 1e-6 {
+            continue;
+        }
+        let w0 = ((b[1] - c[1]) * (px - c[0]) + (c[0] - b[0]) * (py - c[1])) / denom;
+        let w1 = ((c[1] - a[1]) * (px - c[0]) + (a[0] - c[0]) * (py - c[1])) / denom;
+        let w2 = 1.0 - w0 - w1;
+        if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+            let tri_d = w0 * a[2] + w1 * b[2] + w2 * c[2];
+            if tri_d > pd + 0.5 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segments_coincide_2d(a: [[f64; 2]; 2], b: [[f64; 2]; 2], tol: f64) -> bool {
+    let same_dir = (a[0][0] - b[0][0]).hypot(a[0][1] - b[0][1]) <= tol
+        && (a[1][0] - b[1][0]).hypot(a[1][1] - b[1][1]) <= tol;
+    let rev_dir = (a[0][0] - b[1][0]).hypot(a[0][1] - b[1][1]) <= tol
+        && (a[1][0] - b[0][0]).hypot(a[1][1] - b[0][1]) <= tol;
+    same_dir || rev_dir
+}
+
+fn element_world_triangles(
+    snapshot: &ViewSnapshot,
+    entry: &crate::query::snapshot::ElementEntry,
+) -> Vec<[[f64; 3]; 3]> {
+    let Some(mesh) = snapshot.mesh_at(entry.full.mesh_slot) else {
+        return Vec::new();
+    };
+    let bytes = mesh.bytes();
+    let Ok(v) = usize::try_from(mesh.vertex_count()) else {
+        return Vec::new();
+    };
+    let Ok(t) = usize::try_from(mesh.triangle_count()) else {
+        return Vec::new();
+    };
+    let Some(v_bytes) = v.checked_mul(24) else {
+        return Vec::new();
+    };
+    let Some(indices_at) = 32usize.checked_add(v_bytes) else {
+        return Vec::new();
+    };
+    let mut positions = Vec::with_capacity(v);
+    for i in 0..v {
+        let mut p = [0.0; 3];
+        for (axis, coord) in p.iter_mut().enumerate() {
+            let at = 32 + i * 24 + axis * 8;
+            let Some(slice) = bytes.get(at..at + 8) else {
+                return Vec::new();
+            };
+            let Ok(arr) = slice.try_into() else {
+                return Vec::new();
+            };
+            *coord = f64::from_le_bytes(arr);
+        }
+        let r = rotate_quat(p, entry.orientation_xyzw);
+        positions.push([
+            r[0] + entry.placement_mm[0],
+            r[1] + entry.placement_mm[1],
+            r[2] + entry.placement_mm[2],
+        ]);
+    }
+    let mut tris = Vec::with_capacity(t);
+    for i in 0..t {
+        let at = indices_at + i * 12;
+        let Some(sa) = bytes.get(at..at + 4).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let Some(sb) = bytes.get(at + 4..at + 8).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let Some(sc) = bytes.get(at + 8..at + 12).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let ia = u32::from_le_bytes(sa) as usize;
+        let ib = u32::from_le_bytes(sb) as usize;
+        let ic = u32::from_le_bytes(sc) as usize;
+        if let (Some(&pa), Some(&pb), Some(&pc)) =
+            (positions.get(ia), positions.get(ib), positions.get(ic))
+        {
+            tris.push([pa, pb, pc]);
+        }
+    }
+    tris
+}
+
+fn rotate_quat(v: [f64; 3], q: [f64; 4]) -> [f64; 3] {
+    let [qx, qy, qz, qw] = q;
+    let tx = 2.0 * (qy * v[2] - qz * v[1]);
+    let ty = 2.0 * (qz * v[0] - qx * v[2]);
+    let tz = 2.0 * (qx * v[1] - qy * v[0]);
+    [
+        v[0] + qw * tx + (qy * tz - qz * ty),
+        v[1] + qw * ty + (qz * tx - qx * tz),
+        v[2] + qw * tz + (qx * ty - qy * tx),
+    ]
+}
+
 /// Clips any supported steel part (beam, column, or plate) against `section`'s cut plane,
 /// returning its visible edges and closed cut contour in paper millimetres.
 pub fn resolve_part_section(
