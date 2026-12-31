@@ -1112,11 +1112,17 @@ impl App {
                     if matches!(self.ribbon_tab, RibbonTab::Steel | RibbonTab::View) {
                         group(ui, "Inspect", &mut |ui| {
                             if self.ribbon_tab == RibbonTab::Steel
-                                && tool_button(ui, Icon::Numbering, "Numbering", bench == Bench::Numbering, store_free)
-                                    .on_hover_text("Preview and approve part and assembly numbering")
-                                    .clicked()
+                                && tool_button(
+                                    ui,
+                                    Icon::Numbering,
+                                    "Numbering",
+                                    self.numbering.preview_open,
+                                    store_free,
+                                )
+                                .on_hover_text("Open Numbering window (series, preview and apply)")
+                                .clicked()
                             {
-                                pick = Some(Bench::Numbering);
+                                self.open_numbering_window();
                             }
                             if tool_button(ui, Icon::Fit, "Fit model", false, has_pane).clicked() {
                                 self.pending_fit = true;
@@ -1129,27 +1135,16 @@ impl App {
                             if tool_button(
                                 ui,
                                 Icon::Numbering,
-                                "Number model",
-                                false,
+                                "Numbering",
+                                self.numbering.preview_open,
                                 store_free,
                             )
-                            .on_hover_text("Run numbering preview on all parts and assemblies")
-                            .clicked()
-                            {
-                                pick = Some(Bench::Numbering);
-                                self.numbering_preview();
-                            }
-                            if tool_button(
-                                ui,
-                                Icon::Table,
-                                "Settings",
-                                bench == Bench::Numbering,
-                                store_free,
+                            .on_hover_text(
+                                "Open Numbering window (series, rules, Generate preview and Apply)",
                             )
-                            .on_hover_text("Configure numbering prefixes, start numbers and approve")
                             .clicked()
                             {
-                                pick = Some(Bench::Numbering);
+                                self.open_numbering_window();
                             }
                             if tool_button(
                                 ui,
@@ -1289,11 +1284,17 @@ impl App {
                             }
                         });
                         group(ui, "Coordination", &mut |ui| {
-                            if tool_button(ui, Icon::Numbering, "Numbering", bench == Bench::Numbering, store_free)
-                                .on_hover_text("Preview and approve part and assembly numbering")
-                                .clicked()
+                            if tool_button(
+                                ui,
+                                Icon::Numbering,
+                                "Numbering",
+                                self.numbering.preview_open,
+                                store_free,
+                            )
+                            .on_hover_text("Open Numbering window (series, preview and apply)")
+                            .clicked()
                             {
-                                pick = Some(Bench::Numbering);
+                                self.open_numbering_window();
                             }
                             if tool_button(ui, Icon::Reference, "References", bench == Bench::Reference, store_free)
                                 .on_hover_text("Attach and manage read-only USD reference models")

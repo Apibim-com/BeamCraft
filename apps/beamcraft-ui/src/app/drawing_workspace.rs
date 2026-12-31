@@ -548,11 +548,18 @@ impl App {
                     )
                 }
             }
-            DrawingKind::GeneralArrangement => (
-                Vec::new(),
-                format!("GA PLAN {}", self.drawing_workspace.list.len() + 1),
-                None,
-            ),
+            DrawingKind::GeneralArrangement => {
+                let ids: Vec<ElementId> = self
+                    .selection_ids()
+                    .iter()
+                    .filter_map(|s| ElementId::parse(s).ok())
+                    .collect();
+                (
+                    ids,
+                    format!("GA PLAN {}", self.drawing_workspace.list.len() + 1),
+                    None,
+                )
+            }
         };
 
         self.drawing_workspace.create = CreateForm {
@@ -586,6 +593,36 @@ impl App {
         let heading = format!("New {} drawing", self.drawing_workspace.create.kind.label());
         kit::type_box(ui, Icon::Sheet, &heading);
 
+        let selected_3d: Vec<ElementId> = self
+            .selection_ids()
+            .iter()
+            .filter_map(|s| ElementId::parse(s).ok())
+            .collect();
+        let column_ids: Vec<ElementId> = self
+            .loaded
+            .as_ref()
+            .map(|l| {
+                l.snapshot
+                    .elements()
+                    .iter()
+                    .filter(|e| e.kind == beamcraft_engine::ElementKind::Column)
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let beam_ids: Vec<ElementId> = self
+            .loaded
+            .as_ref()
+            .map(|l| {
+                l.snapshot
+                    .elements()
+                    .iter()
+                    .filter(|e| e.kind == beamcraft_engine::ElementKind::Beam)
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let form = &mut self.drawing_workspace.create;
         kit::section(ui, "cr-drw", "Type & Scope", true, |ui| {
             kit::prop_row(ui, "Kind", |ui| {
@@ -607,9 +644,58 @@ impl App {
             } else if let Some(asm) = &form.assembly_name {
                 format!("{asm} ({} parts)", form.element_ids.len())
             } else {
-                format!("{} selected part(s)", form.element_ids.len())
+                format!("{} part(s)", form.element_ids.len())
             };
             kit::prop_info(ui, "Scope", Some(&scope_text), "—");
+            if form.kind == DrawingKind::GeneralArrangement {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button("All parts")
+                        .on_hover_text("Include all beams, columns and plates in the model")
+                        .clicked()
+                    {
+                        form.element_ids.clear();
+                        form.assembly_name = None;
+                    }
+                    if ui
+                        .add_enabled(
+                            !selected_3d.is_empty(),
+                            egui::Button::new(format!("Selected ({})", selected_3d.len())).small(),
+                        )
+                        .on_hover_text("Use currently selected elements in 3D")
+                        .clicked()
+                    {
+                        form.element_ids = selected_3d.clone();
+                        form.assembly_name = None;
+                    }
+                    if ui
+                        .add_enabled(
+                            !column_ids.is_empty(),
+                            egui::Button::new(format!("Columns ({})", column_ids.len())).small(),
+                        )
+                        .on_hover_text("Columns plan (all columns in model)")
+                        .clicked()
+                    {
+                        form.element_ids = column_ids.clone();
+                        form.assembly_name = None;
+                        form.plane = "top".into();
+                        form.name = "COLUMNS PLAN".into();
+                    }
+                    if ui
+                        .add_enabled(
+                            !beam_ids.is_empty(),
+                            egui::Button::new(format!("Beams ({})", beam_ids.len())).small(),
+                        )
+                        .on_hover_text("Framing / roof beams plan (all beams in model)")
+                        .clicked()
+                    {
+                        form.element_ids = beam_ids.clone();
+                        form.assembly_name = None;
+                        form.plane = "top".into();
+                        form.name = "BEAMS PLAN".into();
+                    }
+                });
+            }
             super::field(ui, "Drawing name", &mut form.name);
         });
 

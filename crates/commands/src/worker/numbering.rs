@@ -168,6 +168,9 @@ pub fn approve_numbering_at(
     }
 }
 
+/// Maximum preview groups delivered to the interactive numbering window.
+const UI_PREVIEW_LIMIT: usize = 512;
+
 pub(super) fn preview(store: &Path, settings: &Settings) -> Result<(Reply, Vec<u8>), Refusal> {
     steel::layer::install();
     let store = crate::view::open_store(store)?;
@@ -182,7 +185,7 @@ pub(super) fn preview(store: &Path, settings: &Settings) -> Result<(Reply, Vec<u
             .preview
             .groups
             .iter()
-            .take(DEFAULT_PAGE_SIZE)
+            .take(UI_PREVIEW_LIMIT.max(DEFAULT_PAGE_SIZE))
             .map(|group| NumberingGroup {
                 position: group.position.clone(),
                 kind: group.kind,

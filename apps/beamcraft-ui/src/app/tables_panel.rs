@@ -663,7 +663,7 @@ impl App {
                     );
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
-                        .max_height(320.0)
+                        .max_height(380.0)
                         .show(ui, |ui| {
                             egui::Grid::new("schedule-builder-cols")
                                 .num_columns(3)

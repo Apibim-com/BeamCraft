@@ -56,6 +56,14 @@ pub(crate) struct Panel {
     pub(crate) selected_group: Option<usize>,
     /// Latest preview report.
     pub(crate) report: Option<NumberingPreview>,
+    /// Settings that produced `report` (used to disable Apply when settings change).
+    pub(crate) preview_settings: Option<Settings>,
+    /// Model revision that was on screen when `report` was generated.
+    pub(crate) preview_revision: Option<String>,
+    /// Settings carried by the in-flight preview job.
+    pending_preview_settings: Option<Settings>,
+    /// Revision carried by the in-flight preview job.
+    pending_preview_revision: Option<String>,
     pub(super) preview_job: Option<Receiver<Result<NumberingPreview, ToolError>>>,
     pub(super) approve_job: Option<Receiver<Result<String, ToolError>>>,
     /// Last outcome or refusal message.
@@ -80,6 +88,10 @@ impl Panel {
             preview_filter: PreviewFilter::All,
             selected_group: None,
             report: None,
+            preview_settings: None,
+            preview_revision: None,
+            pending_preview_settings: None,
+            pending_preview_revision: None,
             preview_job: None,
             approve_job: None,
             note: None,
@@ -125,6 +137,11 @@ impl Panel {
 }
 
 impl App {
+    /// Opens the unified Numbering popup window without disturbing the right-side Properties panel.
+    pub(crate) fn open_numbering_window(&mut self) {
+        self.numbering.preview_open = true;
+    }
+
     /// Reads the current proposal on a background worker and opens the preview table.
     pub(crate) fn numbering_preview(&mut self) {
         if self.source.read_only() || self.numbering.busy() {
@@ -137,6 +154,8 @@ impl App {
                 return;
             }
         };
+        let settings_for_job = settings.clone();
+        let revision_for_job = self.revision_on_screen();
         let store = self.source.store.clone();
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
@@ -153,6 +172,8 @@ impl App {
             });
         match spawned {
             Ok(_) => {
+                self.numbering.pending_preview_settings = Some(settings_for_job);
+                self.numbering.pending_preview_revision = revision_for_job;
                 self.numbering.preview_job = Some(rx);
                 self.numbering.note = None;
             }
@@ -272,16 +293,24 @@ impl App {
                     );
                     self.numbering.selected_group = None;
                     self.numbering.report = Some(report);
+                    self.numbering.preview_settings =
+                        self.numbering.pending_preview_settings.take();
+                    self.numbering.preview_revision =
+                        self.numbering.pending_preview_revision.take();
                     self.numbering.preview_open = true;
                     self.numbering.note = Some(Ok(summary));
                 }
                 Ok(Err(err)) => {
                     self.numbering.preview_job = None;
+                    self.numbering.pending_preview_settings = None;
+                    self.numbering.pending_preview_revision = None;
                     self.numbering.note = Some(Err(err.to_string()));
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.numbering.preview_job = None;
+                    self.numbering.pending_preview_settings = None;
+                    self.numbering.pending_preview_revision = None;
                 }
             }
         }
@@ -434,136 +463,430 @@ impl App {
         }
     }
 
-    /// Floating interactive preview table window: click any row to highlight it in 3D,
-    /// then press Apply numbering at the bottom to store the marks.
+    /// Unified floating Numbering window: settings, Generate preview, interactive preview
+    /// table (click any row to highlight in 3D) and guarded Apply numbering button.
     pub(crate) fn numbering_preview_window(&mut self, ctx: &egui::Context) {
         if !self.numbering.preview_open {
             return;
         }
         let mut open = self.numbering.preview_open;
         let mut clicked_row: Option<usize> = None;
+        let mut run_preview = false;
         let mut apply = false;
         let mut close = false;
         let busy = self.numbering.busy() || self.other_command_running();
+        let current_rev = self.revision_on_screen();
+        let stored_marks_count = self.grid_scene.part_marks.len();
 
-        crate::kit::tool_window("Numbering preview", &mut open, ctx)
+        crate::kit::tool_window("Numbering", &mut open, ctx)
             .resizable(true)
-            .default_width(640.0)
-            .default_height(420.0)
+            .default_width(860.0)
+            .default_height(500.0)
             .show(ctx, |ui| {
                 let palette = crate::theme::Palette::current(ui);
-                let Some(report) = self.numbering.report.as_ref() else {
-                    ui.label("Run Generate preview to inspect proposed marks.");
-                    return;
+                let current_settings = self.numbering.settings();
+                let settings_valid = current_settings.is_ok();
+                let has_report = self.numbering.report.is_some();
+                let has_groups = self
+                    .numbering
+                    .report
+                    .as_ref()
+                    .is_some_and(|r| !r.groups.is_empty());
+                let has_overlap = self.numbering.report.as_ref().is_some_and(|r| {
+                    r.groups.iter().any(|g| g.status == Status::Overlapping)
+                });
+                let settings_match = match (&current_settings, &self.numbering.preview_settings) {
+                    (Ok(cur), Some(prev)) => cur == prev,
+                    _ => false,
+                };
+                let revision_match = self.numbering.preview_revision == current_rev;
+                let preview_fresh = has_report && settings_match && revision_match;
+                let can_apply = preview_fresh && has_groups && !has_overlap && !busy;
+
+                let apply_disabled_reason = if busy {
+                    "Wait for the current operation to finish."
+                } else if !has_report {
+                    "Click Generate preview first."
+                } else if !settings_valid {
+                    "Fix invalid numbering settings first."
+                } else if !settings_match {
+                    "Settings changed — click Generate preview to update the proposal."
+                } else if !revision_match {
+                    "Model changed — click Generate preview to update the proposal."
+                } else if !has_groups {
+                    "No parts or assemblies to number."
+                } else if has_overlap {
+                    "Overlapping series detected — adjust prefixes or start numbers and preview again."
+                } else {
+                    ""
                 };
 
+                // Bottom action bar (always fits cleanly with Generate preview, Apply numbering, Close).
                 egui::Panel::bottom("numbering-preview-actions")
                     .frame(
                         egui::Frame::new()
                             .fill(palette.surface)
-                            .inner_margin(egui::Margin::symmetric(0, 4)),
+                            .inner_margin(egui::Margin::symmetric(0, 6)),
                     )
                     .show(ui, |ui| {
-                        let has_groups = !report.groups.is_empty();
-                        let done = crate::kit::actions(
-                            ui,
-                            "Apply numbering",
-                            has_groups && !busy,
-                            "Close",
-                            busy,
-                        );
-                        apply = done.primary;
-                        close = done.cancel;
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if let Some(note) = &self.numbering.note {
+                                match note {
+                                    Ok(msg) => {
+                                        ui.label(
+                                            egui::RichText::new(msg)
+                                                .size(11.0)
+                                                .color(palette.muted),
+                                        );
+                                    }
+                                    Err(msg) => {
+                                        ui.label(
+                                            egui::RichText::new(msg)
+                                                .size(11.0)
+                                                .color(palette.error),
+                                        );
+                                    }
+                                }
+                            } else if !apply_disabled_reason.is_empty() && !busy {
+                                ui.label(
+                                    egui::RichText::new(apply_disabled_reason)
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::theme::button(
+                                        ui,
+                                        crate::theme::Kind::Secondary,
+                                        "Close",
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                    let apply_btn = crate::theme::button(
+                                        ui,
+                                        if can_apply {
+                                            crate::theme::Kind::Primary
+                                        } else {
+                                            crate::theme::Kind::Secondary
+                                        },
+                                        "Apply numbering",
+                                        can_apply,
+                                    )
+                                    .on_disabled_hover_text(apply_disabled_reason);
+                                    if apply_btn.clicked() {
+                                        apply = true;
+                                    }
+                                    let preview_btn = crate::theme::button(
+                                        ui,
+                                        if !preview_fresh {
+                                            crate::theme::Kind::Primary
+                                        } else {
+                                            crate::theme::Kind::Secondary
+                                        },
+                                        if preview_fresh {
+                                            "Refresh preview"
+                                        } else {
+                                            "Generate preview"
+                                        },
+                                        !busy && settings_valid && !self.source.read_only(),
+                                    );
+                                    if preview_btn.clicked() {
+                                        run_preview = true;
+                                    }
+                                },
+                            );
+                        });
                     });
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Status: {}   ·   {} group(s)   ·   {} marked   ·   {} unmarked   ·   {} differing",
-                            report.state.as_str(),
-                            report.groups.len(),
-                            report.marked,
-                            report.unmarked,
-                            report.differing
-                        ))
-                        .size(12.0)
-                        .color(palette.text),
-                    );
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for (filter, label) in [
-                        (PreviewFilter::All, "All"),
-                        (PreviewFilter::Parts, "Parts"),
-                        (PreviewFilter::Assemblies, "Assemblies"),
-                    ] {
-                        ui.selectable_value(&mut self.numbering.preview_filter, filter, label);
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut self.show_marks, "Show marks in 3D");
-                });
-                ui.add_space(4.0);
-                ui.separator();
-
-                let filter = self.numbering.preview_filter;
-                egui::ScrollArea::both()
-                    .auto_shrink([false, false])
+                // Left column: all Numbering settings inside the popup window (no right Property panel needed).
+                egui::Panel::left("numbering-window-settings")
+                    .default_size(245.0)
+                    .min_size(210.0)
+                    .max_size(320.0)
+                    .resizable(true)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.surface)
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 10,
+                                top: 2,
+                                bottom: 2,
+                            }),
+                    )
                     .show(ui, |ui| {
-                        egui::Grid::new("numbering-preview-table")
-                            .num_columns(6)
-                            .striped(true)
-                            .spacing([12.0, 6.0])
+                        egui::ScrollArea::vertical()
+                            .id_salt("numbering-settings-scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                for h in ["Position", "Kind", "Qty", "Proposal", "Stored", "Details"]
-                                {
+                                ui.label(
+                                    egui::RichText::new("NUMBERING SERIES")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(palette.muted),
+                                );
+                                ui.add_space(4.0);
+                                egui::Grid::new("numbering-win-series")
+                                    .num_columns(3)
+                                    .spacing([6.0, 6.0])
+                                    .show(ui, |ui| {
+                                        let mut row = |label: &str, prefix: &mut String, start: &mut String| {
+                                            ui.label(
+                                                egui::RichText::new(label)
+                                                    .size(11.5)
+                                                    .color(palette.muted),
+                                            );
+                                            ui.add(
+                                                egui::TextEdit::singleline(prefix)
+                                                    .desired_width(64.0)
+                                                    .hint_text("Prefix"),
+                                            );
+                                            ui.add(
+                                                egui::TextEdit::singleline(start)
+                                                    .desired_width(52.0)
+                                                    .hint_text("1"),
+                                            );
+                                            ui.end_row();
+                                        };
+                                        row(
+                                            "Plate",
+                                            &mut self.numbering.plate_prefix,
+                                            &mut self.numbering.plate_start,
+                                        );
+                                        row(
+                                            "Beam",
+                                            &mut self.numbering.beam_prefix,
+                                            &mut self.numbering.beam_start,
+                                        );
+                                        row(
+                                            "Column",
+                                            &mut self.numbering.column_prefix,
+                                            &mut self.numbering.column_start,
+                                        );
+                                        row(
+                                            "Assembly",
+                                            &mut self.numbering.assembly_prefix,
+                                            &mut self.numbering.assembly_start,
+                                        );
+                                    });
+
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("COMPARISON RULES")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(palette.muted),
+                                );
+                                ui.add_space(4.0);
+                                ui.checkbox(
+                                    &mut self.numbering.compare_holes,
+                                    "Separate by holes",
+                                );
+                                ui.checkbox(
+                                    &mut self.numbering.compare_name,
+                                    "Separate by part name",
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
                                     ui.label(
-                                        egui::RichText::new(h)
-                                            .size(11.0)
-                                            .strong()
+                                        egui::RichText::new("Tolerance (mm):")
+                                            .size(11.5)
                                             .color(palette.muted),
                                     );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.numbering.tolerance)
+                                            .desired_width(64.0),
+                                    );
+                                });
+                                if let Err(msg) = &current_settings {
+                                    ui.add_space(4.0);
+                                    ui.colored_label(palette.error, msg);
                                 }
-                                ui.end_row();
 
-                                for (idx, g) in report.groups.iter().enumerate() {
-                                    let visible = match filter {
-                                        PreviewFilter::All => true,
-                                        PreviewFilter::Parts => g.kind != GroupKind::Assembly,
-                                        PreviewFilter::Assemblies => g.kind == GroupKind::Assembly,
-                                    };
-                                    if !visible {
-                                        continue;
-                                    }
-                                    let selected = self.numbering.selected_group == Some(idx);
-                                    let pos_resp = ui.selectable_label(
-                                        selected,
-                                        egui::RichText::new(&g.position).strong(),
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("DISPLAY IN 3D")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(palette.muted),
+                                );
+                                ui.add_space(4.0);
+                                ui.checkbox(&mut self.show_marks, "Show marks in 3D");
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Stored marks: {stored_marks_count}"
+                                    ))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                                );
+                            });
+                    });
+
+                // Right area: preview summary, filter tabs and group table.
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.surface)
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 0,
+                                top: 2,
+                                bottom: 2,
+                            }),
+                    )
+                    .show(ui, |ui| {
+                        let Some(report) = self.numbering.report.as_ref() else {
+                            ui.add_space(24.0);
+                            ui.vertical_centered(|ui| {
+                                if busy {
+                                    ui.spinner();
+                                    ui.add_space(6.0);
+                                    ui.label("Computing numbering preview…");
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("No preview generated yet.")
+                                            .size(13.0)
+                                            .strong(),
                                     );
-                                    let kind_resp = ui.selectable_label(selected, g.kind.as_str());
-                                    let qty_resp =
-                                        ui.selectable_label(selected, g.count.to_string());
-                                    let status_color = if g.status == Status::Overlapping {
-                                        palette.error
-                                    } else {
-                                        palette.text
-                                    };
-                                    let status_resp = ui.selectable_label(
-                                        selected,
-                                        egui::RichText::new(g.status.as_str()).color(status_color),
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Configure series and rules on the left, then click Generate preview.",
+                                        )
+                                        .size(11.5)
+                                        .color(palette.muted),
                                     );
-                                    let stored_resp = ui.selectable_label(selected, g.stored.as_str());
-                                    let desc_resp = ui.selectable_label(selected, &g.description);
-                                    ui.end_row();
-                                    if pos_resp.clicked()
-                                        || kind_resp.clicked()
-                                        || qty_resp.clicked()
-                                        || status_resp.clicked()
-                                        || stored_resp.clicked()
-                                        || desc_resp.clicked()
-                                    {
-                                        clicked_row = Some(idx);
-                                    }
                                 }
+                            });
+                            return;
+                        };
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Status: {}  ·  {} group(s)  ·  {} marked  ·  {} unmarked  ·  {} differing",
+                                    report.state.as_str(),
+                                    report.groups.len(),
+                                    report.marked,
+                                    report.unmarked,
+                                    report.differing
+                                ))
+                                .size(11.5)
+                                .color(palette.text),
+                            );
+                        });
+                        if !preview_fresh {
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(format!("⚠ {apply_disabled_reason}"))
+                                    .size(11.0)
+                                    .color(crate::theme::BRAND),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            for (filter, label) in [
+                                (PreviewFilter::All, "All"),
+                                (PreviewFilter::Parts, "Parts"),
+                                (PreviewFilter::Assemblies, "Assemblies"),
+                            ] {
+                                ui.selectable_value(&mut self.numbering.preview_filter, filter, label);
+                            }
+                            if busy {
+                                ui.separator();
+                                ui.spinner();
+                                ui.label(
+                                    egui::RichText::new("Running…")
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.separator();
+
+                        let filter = self.numbering.preview_filter;
+                        egui::ScrollArea::both()
+                            .id_salt("numbering-preview-table-scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Grid::new("numbering-preview-table")
+                                    .num_columns(6)
+                                    .striped(true)
+                                    .spacing([12.0, 5.0])
+                                    .show(ui, |ui| {
+                                        for h in [
+                                            "Position", "Kind", "Qty", "Proposal", "Stored",
+                                            "Details",
+                                        ] {
+                                            ui.label(
+                                                egui::RichText::new(h)
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(palette.muted),
+                                            );
+                                        }
+                                        ui.end_row();
+
+                                        for (idx, g) in report.groups.iter().enumerate() {
+                                            let visible = match filter {
+                                                PreviewFilter::All => true,
+                                                PreviewFilter::Parts => {
+                                                    g.kind != GroupKind::Assembly
+                                                }
+                                                PreviewFilter::Assemblies => {
+                                                    g.kind == GroupKind::Assembly
+                                                }
+                                            };
+                                            if !visible {
+                                                continue;
+                                            }
+                                            let selected = self.numbering.selected_group == Some(idx);
+                                            let pos_resp = ui.selectable_label(
+                                                selected,
+                                                egui::RichText::new(&g.position).strong(),
+                                            );
+                                            let kind_resp =
+                                                ui.selectable_label(selected, g.kind.as_str());
+                                            let qty_resp =
+                                                ui.selectable_label(selected, g.count.to_string());
+                                            let status_color = if g.status == Status::Overlapping {
+                                                palette.error
+                                            } else {
+                                                palette.text
+                                            };
+                                            let status_resp = ui.selectable_label(
+                                                selected,
+                                                egui::RichText::new(g.status.as_str())
+                                                    .color(status_color),
+                                            );
+                                            let stored_resp =
+                                                ui.selectable_label(selected, g.stored.as_str());
+                                            let desc_resp =
+                                                ui.selectable_label(selected, &g.description);
+                                            ui.end_row();
+                                            if pos_resp.clicked()
+                                                || kind_resp.clicked()
+                                                || qty_resp.clicked()
+                                                || status_resp.clicked()
+                                                || stored_resp.clicked()
+                                                || desc_resp.clicked()
+                                            {
+                                                clicked_row = Some(idx);
+                                            }
+                                        }
+                                    });
                             });
                     });
             });
@@ -571,6 +894,9 @@ impl App {
         self.numbering.preview_open = open && !close;
         if let Some(idx) = clicked_row {
             self.select_numbering_group(idx);
+        }
+        if run_preview {
+            self.numbering_preview();
         }
         if apply {
             self.numbering_approve();
