@@ -8,8 +8,8 @@ use crate::drawing::document::{DocumentRevision, DocumentStore, State};
 use crate::drawing::extras::{
     AutoDimSettings, AutoMarkSettings, DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits,
     DrawingExtras, DrawingKind, DrawingTable, DrawingTableScope, DrawingTableSource,
-    GridBubbleMode, MarkElement, MarkFrame, PartRepresentation, ViewDimension, ViewDisplaySettings,
-    push_circle_strokes,
+    GridBubbleMode, LineAppearance, LineColor, LineStyle, MarkElement, MarkFrame,
+    PartLinesSettings, PartRepresentation, ViewDimension, ViewDisplaySettings, push_circle_strokes,
 };
 use crate::drawing::operations::{
     DocumentContext, DocumentEdit, Format, ViewOrigin, capture_drawing, edit_drawing,
@@ -19,7 +19,7 @@ use crate::plate::inspect as inspect_model;
 use crate::project::creation::fresh_id;
 use crate::schedules;
 use crate::worker::tables::{TablePreset, evaluate_table};
-use beamcraft_engine::drawing::projection::{self, DimensionProjection};
+use beamcraft_engine::drawing::projection::{self, DimensionProjection, EdgeCategory};
 use beamcraft_engine::drawing::sheet::{
     SheetOverlayLayer, SheetOverlayText, TITLE_BLOCK_HEIGHT_MM, export_interactive_sheet,
     sanitize_overlay_text,
@@ -418,6 +418,21 @@ pub enum CanvasViewKind {
 }
 
 /// One projected edge segment on the 2D canvas, tagged with its owning model element.
+/// Wire classification of one projected steel edge (Tekla line types + fillet/radius lines).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EdgeLineKind {
+    /// Sharp visible outer/front edge.
+    #[default]
+    Visible,
+    /// Sharp edge hidden behind another part in the view.
+    Hidden,
+    /// Sharp edge hidden behind the part's own nearer face (e.g. I-beam web behind flange).
+    OwnHidden,
+    /// Smooth fillet / inner-contour radius tessellation line.
+    Fillet,
+}
+
+/// One projected steel edge ready for 2D canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasEdge {
     /// Owning model element identity.
@@ -425,9 +440,12 @@ pub struct CanvasEdge {
     pub element_id: ElementId,
     /// Endpoints in paper millimetres (Y-up).
     pub paper_mm: [[f64; 2]; 2],
-    /// Whether this edge is an internal / occluded hidden line behind a nearer solid face.
+    /// Legacy boolean flag mirroring `category != Visible`.
     #[serde(default)]
     pub hidden: bool,
+    /// Tekla-style line classification (`Visible`, `Hidden`, `OwnHidden`, `Fillet`).
+    #[serde(default)]
+    pub category: EdgeLineKind,
 }
 
 /// One projected structural grid line on a 2D drawing view.
@@ -1608,6 +1626,29 @@ pub(super) fn create_drawing(request: CreateDrawingRequest) -> Result<(Reply, Ve
         grid_bubbles: GridBubbleMode::Both,
         grid_extension_mm: 10.0,
         show_hidden_lines: request.kind != DrawingKind::GeneralArrangement,
+        lines: PartLinesSettings {
+            visible_lines: LineAppearance {
+                visible: true,
+                style: LineStyle::Solid,
+                color: LineColor::Black,
+            },
+            hidden_lines: LineAppearance {
+                visible: request.kind == DrawingKind::Assembly,
+                style: LineStyle::Dashed,
+                color: LineColor::Gray,
+            },
+            own_hidden_lines: LineAppearance {
+                visible: request.kind != DrawingKind::GeneralArrangement,
+                style: LineStyle::Dashed,
+                color: LineColor::Gray,
+            },
+            reference_lines: LineAppearance {
+                visible: false,
+                style: LineStyle::DashDot,
+                color: LineColor::Magenta,
+            },
+            show_fillet_lines: false,
+        },
         auto_marks: AutoMarkSettings {
             enabled: request.kind != DrawingKind::SinglePart,
             elements: if request.kind == DrawingKind::GeneralArrangement {
@@ -1782,16 +1823,22 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
     };
 
     let project_view_edges = |view: &ViewSpec| -> Vec<CanvasEdge> {
+        let ids = elements_for_view(view.id);
         let mut edges = Vec::new();
-        for id in elements_for_view(view.id) {
-            if let Ok(part_edges) = projection::resolve_part_view_classified(id, view, snapshot) {
-                for (e, hidden) in part_edges {
-                    edges.push(CanvasEdge {
-                        element_id: id,
-                        paper_mm: e.paper_mm,
-                        hidden,
-                    });
-                }
+        if let Ok(classified) = projection::resolve_parts_view_classified(&ids, view, snapshot) {
+            for (id, e, cat) in classified {
+                let category = match cat {
+                    EdgeCategory::Visible => EdgeLineKind::Visible,
+                    EdgeCategory::Hidden => EdgeLineKind::Hidden,
+                    EdgeCategory::OwnHidden => EdgeLineKind::OwnHidden,
+                    EdgeCategory::Fillet => EdgeLineKind::Fillet,
+                };
+                edges.push(CanvasEdge {
+                    element_id: id,
+                    paper_mm: e.paper_mm,
+                    hidden: category != EdgeLineKind::Visible,
+                    category,
+                });
             }
         }
         edges
@@ -1988,6 +2035,7 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
                         element_id: id,
                         paper_mm: e.paper_mm,
                         hidden: false,
+                        category: EdgeLineKind::Visible,
                     });
                 }
                 if contour.len() >= 3 {
@@ -2051,6 +2099,7 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
                             element_id: id,
                             paper_mm: e.paper_mm,
                             hidden: false,
+                            category: EdgeLineKind::Visible,
                         });
                     }
                 }
@@ -2433,19 +2482,63 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
     let mut grid_texts = Vec::new();
     let mut body_strokes = Vec::new();
     let mut hidden_strokes = Vec::new();
+    let mut own_hidden_strokes = Vec::new();
+    let mut fillet_strokes = Vec::new();
+    let mut ref_strokes = Vec::new();
     let mut view_titles = Vec::new();
     let mut auto_mark_strokes = Vec::new();
     let mut auto_mark_texts = Vec::new();
 
     for view in &canvas.views {
         let cfg = canvas.extras.settings_for_view(view.id);
+        let exact = cfg.representation == PartRepresentation::Exact;
         for edge in &view.edges {
-            if edge.hidden {
-                if cfg.show_hidden_lines && cfg.representation == PartRepresentation::Exact {
-                    hidden_strokes.push(edge.paper_mm);
+            match edge.category {
+                EdgeLineKind::Visible => {
+                    if cfg.lines.visible_lines.visible {
+                        body_strokes.push(edge.paper_mm);
+                    }
                 }
-            } else {
-                body_strokes.push(edge.paper_mm);
+                EdgeLineKind::Hidden => {
+                    if exact && cfg.lines.hidden_lines.visible {
+                        hidden_strokes.push(edge.paper_mm);
+                    }
+                }
+                EdgeLineKind::OwnHidden => {
+                    if exact && cfg.lines.own_hidden_lines.visible {
+                        own_hidden_strokes.push(edge.paper_mm);
+                    }
+                }
+                EdgeLineKind::Fillet => {
+                    if exact && cfg.lines.show_fillet_lines {
+                        fillet_strokes.push(edge.paper_mm);
+                    }
+                }
+            }
+        }
+        if cfg.lines.reference_lines.visible || cfg.show_center_lines {
+            for part in &canvas.parts {
+                let mut lo = [f64::INFINITY; 2];
+                let mut hi = [f64::NEG_INFINITY; 2];
+                for edge in &view.edges {
+                    if edge.element_id == part.id && edge.category != EdgeLineKind::Fillet {
+                        for p in edge.paper_mm {
+                            lo[0] = lo[0].min(p[0]);
+                            lo[1] = lo[1].min(p[1]);
+                            hi[0] = hi[0].max(p[0]);
+                            hi[1] = hi[1].max(p[1]);
+                        }
+                    }
+                }
+                if lo[0].is_finite() {
+                    let mx = 0.5 * (lo[0] + hi[0]);
+                    let my = 0.5 * (lo[1] + hi[1]);
+                    if (hi[0] - lo[0]) >= (hi[1] - lo[1]) {
+                        ref_strokes.push([[lo[0] - 1.5, my], [hi[0] + 1.5, my]]);
+                    } else {
+                        ref_strokes.push([[mx, lo[1] - 1.5], [mx, hi[1] + 1.5]]);
+                    }
+                }
             }
         }
         for contour in &view.cut_contours {
@@ -2617,19 +2710,44 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
             texts: grid_texts,
         });
     }
-    if !body_strokes.is_empty() {
+    let def_lines = &canvas.extras.default_view_settings.lines;
+    if !fillet_strokes.is_empty() {
         overlays.push(SheetOverlayLayer {
-            class: "body",
+            class: "fillet",
             dash: None,
-            strokes: body_strokes,
+            strokes: fillet_strokes,
             texts: Vec::new(),
         });
     }
     if !hidden_strokes.is_empty() {
         overlays.push(SheetOverlayLayer {
             class: "hidden",
-            dash: Some(&[2.5, 1.5]),
+            dash: def_lines.hidden_lines.style.dash_mm(),
             strokes: hidden_strokes,
+            texts: Vec::new(),
+        });
+    }
+    if !own_hidden_strokes.is_empty() {
+        overlays.push(SheetOverlayLayer {
+            class: "ownhidden",
+            dash: def_lines.own_hidden_lines.style.dash_mm(),
+            strokes: own_hidden_strokes,
+            texts: Vec::new(),
+        });
+    }
+    if !ref_strokes.is_empty() {
+        overlays.push(SheetOverlayLayer {
+            class: "referenceline",
+            dash: def_lines.reference_lines.style.dash_mm(),
+            strokes: ref_strokes,
+            texts: Vec::new(),
+        });
+    }
+    if !body_strokes.is_empty() {
+        overlays.push(SheetOverlayLayer {
+            class: "body",
+            dash: def_lines.visible_lines.style.dash_mm(),
+            strokes: body_strokes,
             texts: Vec::new(),
         });
     }

@@ -147,6 +147,197 @@ impl PartRepresentation {
     }
 }
 
+/// Stroke pattern for a drawing line category (Tekla-style line settings).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineStyle {
+    /// Continuous solid line.
+    #[default]
+    Solid,
+    /// Dashed line (standard for hidden / own hidden lines).
+    Dashed,
+    /// Dash-dot centre / reference line.
+    DashDot,
+    /// Fine dotted line.
+    Dotted,
+}
+
+impl LineStyle {
+    /// All line styles in UI order.
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Dashed, Self::DashDot, Self::Dotted];
+
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Dashed => "Dashed",
+            Self::DashDot => "Dash-dot",
+            Self::Dotted => "Dotted",
+        }
+    }
+
+    /// SVG/PDF dash pattern in paper millimetres (`None` for continuous solid).
+    pub const fn dash_mm(self) -> Option<&'static [f64]> {
+        match self {
+            Self::Solid => None,
+            Self::Dashed => Some(&[2.5, 1.5]),
+            Self::DashDot => Some(&[6.0, 1.8, 1.0, 1.8]),
+            Self::Dotted => Some(&[0.6, 1.2]),
+        }
+    }
+}
+
+/// Engineering colour preset for drawing line categories.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineColor {
+    /// Classic black drafting ink.
+    #[default]
+    Black,
+    /// Subtle dark grey (standard for hidden lines).
+    Gray,
+    /// Structural steel blue.
+    Blue,
+    /// Dark red.
+    Red,
+    /// Engineering green.
+    Green,
+    /// Cyan.
+    Cyan,
+    /// Magenta (classic reference / centre line colour).
+    Magenta,
+    /// Brown / amber.
+    Brown,
+}
+
+impl LineColor {
+    /// All colour presets in UI order.
+    pub const ALL: [Self; 8] = [
+        Self::Black,
+        Self::Gray,
+        Self::Blue,
+        Self::Red,
+        Self::Green,
+        Self::Cyan,
+        Self::Magenta,
+        Self::Brown,
+    ];
+
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Black => "Black",
+            Self::Gray => "Gray",
+            Self::Blue => "Blue",
+            Self::Red => "Red",
+            Self::Green => "Green",
+            Self::Cyan => "Cyan",
+            Self::Magenta => "Magenta",
+            Self::Brown => "Brown",
+        }
+    }
+
+    /// RGB triplet for on-screen colour rendering.
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Black => [15, 23, 42],
+            Self::Gray => [100, 116, 139],
+            Self::Blue => [3, 105, 161],
+            Self::Red => [185, 28, 28],
+            Self::Green => [21, 128, 61],
+            Self::Cyan => [14, 116, 144],
+            Self::Magenta => [162, 28, 175],
+            Self::Brown => [161, 98, 7],
+        }
+    }
+}
+
+/// Visibility, stroke style and colour for one Tekla-style part line category.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineAppearance {
+    /// Whether this line category is drawn.
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// Stroke dash pattern.
+    #[serde(default)]
+    pub style: LineStyle,
+    /// Display colour in colour mode.
+    #[serde(default)]
+    pub color: LineColor,
+}
+
+impl Default for LineAppearance {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            style: LineStyle::Solid,
+            color: LineColor::Black,
+        }
+    }
+}
+
+/// Tekla-style 4-type part line settings plus fillet / inner-contour radius toggle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartLinesSettings {
+    /// 1. Visible lines (sharp outer contours of steel parts).
+    #[serde(default = "default_visible_line")]
+    pub visible_lines: LineAppearance,
+    /// 2. Hidden lines (sharp edges occluded behind other parts).
+    #[serde(default = "default_hidden_line")]
+    pub hidden_lines: LineAppearance,
+    /// 3. Own hidden lines (sharp edges occluded behind the part's own nearer face).
+    #[serde(default = "default_own_hidden_line")]
+    pub own_hidden_lines: LineAppearance,
+    /// 4. Reference lines (part axis / centre reference line).
+    #[serde(default = "default_reference_line")]
+    pub reference_lines: LineAppearance,
+    /// Show smooth fillet / inner-contour radius tessellation lines (OFF by default).
+    #[serde(default)]
+    pub show_fillet_lines: bool,
+}
+
+fn default_visible_line() -> LineAppearance {
+    LineAppearance {
+        visible: true,
+        style: LineStyle::Solid,
+        color: LineColor::Black,
+    }
+}
+
+fn default_hidden_line() -> LineAppearance {
+    LineAppearance {
+        visible: false,
+        style: LineStyle::Dashed,
+        color: LineColor::Gray,
+    }
+}
+
+fn default_own_hidden_line() -> LineAppearance {
+    LineAppearance {
+        visible: true,
+        style: LineStyle::Dashed,
+        color: LineColor::Gray,
+    }
+}
+
+fn default_reference_line() -> LineAppearance {
+    LineAppearance {
+        visible: false,
+        style: LineStyle::DashDot,
+        color: LineColor::Magenta,
+    }
+}
+
+impl Default for PartLinesSettings {
+    fn default() -> Self {
+        Self {
+            visible_lines: default_visible_line(),
+            hidden_lines: default_hidden_line(),
+            own_hidden_lines: default_own_hidden_line(),
+            reference_lines: default_reference_line(),
+            show_fillet_lines: false,
+        }
+    }
+}
+
 /// Orientation of a model-scale linear dimension attached to a drawing view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DimOrientation {
@@ -476,9 +667,13 @@ pub struct ViewDisplaySettings {
     /// Show welds.
     #[serde(default)]
     pub show_welds: bool,
-    /// Show hidden lines as dashed.
+    /// Show hidden lines as dashed (legacy mirror of `lines.hidden_lines` / `own_hidden_lines`).
     #[serde(default)]
     pub show_hidden_lines: bool,
+    /// Tekla-style 4-type part line appearance (`Visible`, `Hidden`, `Own hidden`, `Reference`)
+    /// plus fillet/radius line visibility.
+    #[serde(default)]
+    pub lines: PartLinesSettings,
     /// Part geometry representation mode.
     #[serde(default)]
     pub representation: PartRepresentation,
@@ -507,6 +702,7 @@ impl Default for ViewDisplaySettings {
             show_bolts: true,
             show_welds: false,
             show_hidden_lines: false,
+            lines: PartLinesSettings::default(),
             representation: PartRepresentation::Exact,
             place_fixed: false,
             auto_marks: AutoMarkSettings::default(),

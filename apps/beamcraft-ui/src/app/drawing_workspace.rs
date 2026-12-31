@@ -16,16 +16,17 @@ use crate::tools::ToolError;
 use beamcraft_commands::drawing::extras::{
     DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits, DrawingColorMode, DrawingExtras,
     DrawingKind, DrawingMark, DrawingRevision, DrawingTable, DrawingTableScope, DrawingTableSource,
-    GridBubbleMode, LeaderMode, MarkElement, MarkFrame, PartRepresentation, SectionCallout,
-    ViewDimension, ViewDisplaySettings, dimension_geometry, witness_segment,
+    GridBubbleMode, LeaderMode, LineAppearance, LineColor, LineStyle, MarkElement, MarkFrame,
+    PartRepresentation, SectionCallout, ViewDimension, ViewDisplaySettings, dimension_geometry,
+    witness_segment,
 };
 use beamcraft_commands::drawing::operations::{Format, ViewOrigin};
 use beamcraft_commands::worker::{
     self, CanvasDrafting, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
     CreateDrawingRequest, DrawingCanvas, DrawingChange, DrawingSheetExport, DrawingSummary,
-    EditDrawing, EditableDetail, EditableSection, EditableView, Paper, RefreshDrawingRequest,
-    SaveDrawingDrafting, SaveDrawingExtras, SaveDrawingViews, format_part_mark_elements,
-    generate_auto_dimensions,
+    EdgeLineKind, EditDrawing, EditableDetail, EditableSection, EditableView, Paper,
+    RefreshDrawingRequest, SaveDrawingDrafting, SaveDrawingExtras, SaveDrawingViews,
+    format_part_mark_elements, generate_auto_dimensions,
 };
 use beamcraft_engine::drawing::sheet::{TITLE_BLOCK_HEIGHT_MM, TITLE_BLOCK_WIDTH_MM};
 use beamcraft_host::control::Cancellation;
@@ -1744,11 +1745,19 @@ impl App {
             .canvas
             .as_ref()
             .is_some_and(|c| c.extras.default_view_settings.show_grids);
-        let show_hidden = self
+        let show_hidden = self.drawing_workspace.canvas.as_ref().is_some_and(|c| {
+            c.extras.default_view_settings.lines.hidden_lines.visible
+                || c.extras
+                    .default_view_settings
+                    .lines
+                    .own_hidden_lines
+                    .visible
+        });
+        let show_fillets = self
             .drawing_workspace
             .canvas
             .as_ref()
-            .is_some_and(|c| c.extras.default_view_settings.show_hidden_lines);
+            .is_some_and(|c| c.extras.default_view_settings.lines.show_fillet_lines);
         let show_frames = self
             .drawing_workspace
             .canvas
@@ -1883,10 +1892,18 @@ impl App {
                 action = Some(EditorAction::ToggleDefaultGrids(!show_grids));
             }
             if drw_tool_button(ui, Icon::Wire, "Hidden", show_hidden, !busy)
-                .on_hover_text("Show or hide dashed internal / hidden lines inside steel parts")
+                .on_hover_text("Toggle hidden and own-hidden lines inside steel parts")
                 .clicked()
             {
                 action = Some(EditorAction::ToggleDefaultHiddenLines(!show_hidden));
+            }
+            if drw_tool_button(ui, Icon::Brace, "Fillets", show_fillets, !busy)
+                .on_hover_text(
+                    "Show or hide fillet radius / inner-contour lines (радиусы скругления)",
+                )
+                .clicked()
+            {
+                action = Some(EditorAction::ToggleDefaultFilletLines(!show_fillets));
             }
             if drw_tool_button(ui, Icon::ViewFrame, "Frames", show_frames, !busy)
                 .on_hover_text("Toggle view boundary frames on screen")
@@ -3072,7 +3089,25 @@ impl App {
                     });
             });
             let mut show_grids = canvas.extras.default_view_settings.show_grids;
-            let mut show_hidden = canvas.extras.default_view_settings.show_hidden_lines;
+            let mut show_hidden = canvas
+                .extras
+                .default_view_settings
+                .lines
+                .hidden_lines
+                .visible;
+            let mut show_own_hidden = canvas
+                .extras
+                .default_view_settings
+                .lines
+                .own_hidden_lines
+                .visible;
+            let mut show_ref = canvas
+                .extras
+                .default_view_settings
+                .lines
+                .reference_lines
+                .visible;
+            let mut show_fillets = canvas.extras.default_view_settings.lines.show_fillet_lines;
             let mut show_frames = canvas.extras.show_view_frames;
             let mut show_marks = canvas.extras.show_auto_marks;
             kit::prop_row(ui, "Display", |ui| {
@@ -3080,8 +3115,26 @@ impl App {
                     if ui.checkbox(&mut show_grids, "Grids").changed() {
                         *action = Some(EditorAction::ToggleDefaultGrids(show_grids));
                     }
-                    if ui.checkbox(&mut show_hidden, "Hidden lines").changed() {
-                        *action = Some(EditorAction::ToggleDefaultHiddenLines(show_hidden));
+                    if ui.checkbox(&mut show_hidden, "Hidden").changed() {
+                        *action = Some(EditorAction::ToggleLineKind {
+                            which: 1,
+                            visible: show_hidden,
+                        });
+                    }
+                    if ui.checkbox(&mut show_own_hidden, "Own hidden").changed() {
+                        *action = Some(EditorAction::ToggleLineKind {
+                            which: 2,
+                            visible: show_own_hidden,
+                        });
+                    }
+                    if ui.checkbox(&mut show_ref, "Ref. lines").changed() {
+                        *action = Some(EditorAction::ToggleLineKind {
+                            which: 3,
+                            visible: show_ref,
+                        });
+                    }
+                    if ui.checkbox(&mut show_fillets, "Fillet radii").changed() {
+                        *action = Some(EditorAction::ToggleDefaultFilletLines(show_fillets));
                     }
                     if ui.checkbox(&mut show_frames, "View frames").changed() {
                         *action = Some(EditorAction::ToggleViewFrames(show_frames));
@@ -3484,7 +3537,6 @@ impl App {
                 PartRepresentation::Outline => (0.28 * zoom).clamp(0.8, 1.8),
                 PartRepresentation::Symbol => (0.22 * zoom).clamp(0.6, 1.4),
             };
-            let edge_stroke = Stroke::new(base_edge_width, ink(Color32::from_rgb(15, 23, 42)));
             let hi_stroke = Stroke::new((0.7 * zoom).clamp(2.2, 3.8), theme::BRAND);
             if cfg.representation == PartRepresentation::Symbol {
                 for part in &canvas.parts {
@@ -3522,16 +3574,40 @@ impl App {
                     }
                 }
             } else {
-                let hidden_stroke = Stroke::new(
-                    (0.22 * zoom).clamp(0.7, 1.3),
-                    ink(Color32::from_rgb(100, 116, 139)),
+                let exact = cfg.representation == PartRepresentation::Exact;
+                let line_col = |c: LineColor| {
+                    let [r, g, b] = c.rgb();
+                    ink(Color32::from_rgb(r, g, b))
+                };
+                let vis_stroke =
+                    Stroke::new(base_edge_width, line_col(cfg.lines.visible_lines.color));
+                let hid_stroke = Stroke::new(
+                    (0.24 * zoom).clamp(0.7, 1.4),
+                    line_col(cfg.lines.hidden_lines.color),
                 );
-                let draw_hidden =
-                    cfg.show_hidden_lines && cfg.representation == PartRepresentation::Exact;
-                // Draw hidden/internal dashed lines first so crisp visible outer contours always sit on top.
-                if draw_hidden {
+                let own_stroke = Stroke::new(
+                    (0.24 * zoom).clamp(0.7, 1.4),
+                    line_col(cfg.lines.own_hidden_lines.color),
+                );
+                let fillet_stroke = Stroke::new(
+                    (0.18 * zoom).clamp(0.55, 1.0),
+                    ink(Color32::from_rgb(148, 163, 184)),
+                );
+
+                // Z-order: 1) Fillet radii (if enabled), 2) Hidden, 3) Own hidden, 4) Visible on top.
+                if exact && cfg.lines.show_fillet_lines {
                     for edge in &view.edges {
-                        if !edge.hidden {
+                        if edge.category != EdgeLineKind::Fillet {
+                            continue;
+                        }
+                        let a = shift(edge.paper_mm[0]);
+                        let b = shift(edge.paper_mm[1]);
+                        painter.line_segment([to_screen(a), to_screen(b)], fillet_stroke);
+                    }
+                }
+                if exact && cfg.lines.hidden_lines.visible {
+                    for edge in &view.edges {
+                        if edge.category != EdgeLineKind::Hidden {
                             continue;
                         }
                         let a = shift(edge.paper_mm[0]);
@@ -3539,37 +3615,73 @@ impl App {
                         let st = if highlighted_part == Some(edge.element_id) {
                             hi_stroke
                         } else {
-                            hidden_stroke
+                            hid_stroke
                         };
-                        paint_dashed_line(&painter, to_screen(a), to_screen(b), st);
+                        paint_styled_line(
+                            &painter,
+                            to_screen(a),
+                            to_screen(b),
+                            cfg.lines.hidden_lines.style,
+                            st,
+                        );
                     }
                 }
-                for edge in &view.edges {
-                    if edge.hidden {
-                        continue;
+                if exact && cfg.lines.own_hidden_lines.visible {
+                    for edge in &view.edges {
+                        if edge.category != EdgeLineKind::OwnHidden {
+                            continue;
+                        }
+                        let a = shift(edge.paper_mm[0]);
+                        let b = shift(edge.paper_mm[1]);
+                        let st = if highlighted_part == Some(edge.element_id) {
+                            hi_stroke
+                        } else {
+                            own_stroke
+                        };
+                        paint_styled_line(
+                            &painter,
+                            to_screen(a),
+                            to_screen(b),
+                            cfg.lines.own_hidden_lines.style,
+                            st,
+                        );
                     }
-                    let a = shift(edge.paper_mm[0]);
-                    let b = shift(edge.paper_mm[1]);
-                    let st = if highlighted_part == Some(edge.element_id) {
-                        hi_stroke
-                    } else {
-                        edge_stroke
-                    };
-                    painter.line_segment([to_screen(a), to_screen(b)], st);
-                    snap_points.push((view.id, a));
-                    snap_points.push((view.id, b));
+                }
+                if cfg.lines.visible_lines.visible {
+                    for edge in &view.edges {
+                        if edge.category != EdgeLineKind::Visible {
+                            continue;
+                        }
+                        let a = shift(edge.paper_mm[0]);
+                        let b = shift(edge.paper_mm[1]);
+                        let st = if highlighted_part == Some(edge.element_id) {
+                            hi_stroke
+                        } else {
+                            vis_stroke
+                        };
+                        paint_styled_line(
+                            &painter,
+                            to_screen(a),
+                            to_screen(b),
+                            cfg.lines.visible_lines.style,
+                            st,
+                        );
+                        snap_points.push((view.id, a));
+                        snap_points.push((view.id, b));
+                    }
                 }
             }
-            if cfg.show_center_lines {
+            if cfg.lines.reference_lines.visible || cfg.show_center_lines {
+                let [rr, rg, rb] = cfg.lines.reference_lines.color.rgb();
                 let cl_stroke = Stroke::new(
-                    (0.2 * zoom).clamp(0.6, 1.1),
-                    ink(Color32::from_rgb(202, 138, 4)),
+                    (0.22 * zoom).clamp(0.7, 1.2),
+                    ink(Color32::from_rgb(rr, rg, rb)),
                 );
                 for part in &canvas.parts {
                     let mut lo = [f64::INFINITY; 2];
                     let mut hi = [f64::NEG_INFINITY; 2];
                     for edge in &view.edges {
-                        if edge.element_id == part.id {
+                        if edge.element_id == part.id && edge.category != EdgeLineKind::Fillet {
                             for p in edge.paper_mm {
                                 let sp = shift(p);
                                 lo[0] = lo[0].min(sp[0]);
@@ -3583,17 +3695,19 @@ impl App {
                         let mx = 0.5 * (lo[0] + hi[0]);
                         let my = 0.5 * (lo[1] + hi[1]);
                         if (hi[0] - lo[0]) >= (hi[1] - lo[1]) {
-                            paint_dash_dot_line(
+                            paint_styled_line(
                                 &painter,
                                 to_screen([lo[0] - 1.5, my]),
                                 to_screen([hi[0] + 1.5, my]),
+                                cfg.lines.reference_lines.style,
                                 cl_stroke,
                             );
                         } else {
-                            paint_dash_dot_line(
+                            paint_styled_line(
                                 &painter,
                                 to_screen([mx, lo[1] - 1.5]),
                                 to_screen([mx, hi[1] + 1.5]),
+                                cfg.lines.reference_lines.style,
                                 cl_stroke,
                             );
                         }
@@ -4894,10 +5008,40 @@ impl App {
             EditorAction::ToggleDefaultHiddenLines(show) => {
                 let mut extras = canvas.extras.clone();
                 extras.default_view_settings.show_hidden_lines = show;
+                extras.default_view_settings.lines.hidden_lines.visible = show;
+                extras.default_view_settings.lines.own_hidden_lines.visible = show;
                 for cfg in extras.view_settings.values_mut() {
                     cfg.show_hidden_lines = show;
+                    cfg.lines.hidden_lines.visible = show;
+                    cfg.lines.own_hidden_lines.visible = show;
                 }
                 self.commit_extras(dir, extras, false, "Hidden lines visibility updated.");
+            }
+            EditorAction::ToggleDefaultFilletLines(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings.lines.show_fillet_lines = show;
+                for cfg in extras.view_settings.values_mut() {
+                    cfg.lines.show_fillet_lines = show;
+                }
+                self.commit_extras(dir, extras, false, "Fillet / radius lines updated.");
+            }
+            EditorAction::ToggleLineKind { which, visible } => {
+                let mut extras = canvas.extras.clone();
+                let apply = |cfg: &mut ViewDisplaySettings| match which {
+                    0 => cfg.lines.visible_lines.visible = visible,
+                    1 => cfg.lines.hidden_lines.visible = visible,
+                    2 => cfg.lines.own_hidden_lines.visible = visible,
+                    3 => {
+                        cfg.lines.reference_lines.visible = visible;
+                        cfg.show_center_lines = visible;
+                    }
+                    _ => {}
+                };
+                apply(&mut extras.default_view_settings);
+                for cfg in extras.view_settings.values_mut() {
+                    apply(cfg);
+                }
+                self.commit_extras(dir, extras, false, "Part line visibility updated.");
             }
             EditorAction::ToggleDefaultGridDims(show) => {
                 let mut extras = canvas.extras.clone();
@@ -5847,6 +5991,11 @@ enum EditorAction {
     SetStatusFlags(beamcraft_commands::drawing::extras::DrawingStatusFlags),
     ToggleDefaultGrids(bool),
     ToggleDefaultHiddenLines(bool),
+    ToggleDefaultFilletLines(bool),
+    ToggleLineKind {
+        which: u8,
+        visible: bool,
+    },
     ToggleDefaultGridDims(bool),
     ToggleDefaultOverallDims(bool),
     ApplyDefaultViewSettings(bool),
@@ -5986,11 +6135,62 @@ fn edit_view_display_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplayS
                 }
             });
     });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Part lines (4 types)").size(11.0).strong());
+    edit_line_row(
+        ui,
+        (id_prefix, "ln-vis"),
+        "Visible",
+        &mut cfg.lines.visible_lines,
+    );
+    edit_line_row(
+        ui,
+        (id_prefix, "ln-hid"),
+        "Hidden",
+        &mut cfg.lines.hidden_lines,
+    );
+    edit_line_row(
+        ui,
+        (id_prefix, "ln-own"),
+        "Own hidden",
+        &mut cfg.lines.own_hidden_lines,
+    );
+    edit_line_row(
+        ui,
+        (id_prefix, "ln-ref"),
+        "Reference",
+        &mut cfg.lines.reference_lines,
+    );
+    cfg.show_center_lines = cfg.lines.reference_lines.visible;
+    cfg.show_hidden_lines = cfg.lines.hidden_lines.visible || cfg.lines.own_hidden_lines.visible;
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut cfg.show_center_lines, "Center lines");
+        ui.checkbox(&mut cfg.lines.show_fillet_lines, "Fillet / radius lines");
         ui.checkbox(&mut cfg.show_bolts, "Bolts");
         ui.checkbox(&mut cfg.show_welds, "Welds");
-        ui.checkbox(&mut cfg.show_hidden_lines, "Hidden lines");
+    });
+}
+
+fn edit_line_row(ui: &mut Ui, id: (&str, &str), label: &str, line: &mut LineAppearance) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut line.visible, label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            egui::ComboBox::from_id_salt((id, "col"))
+                .width(64.0)
+                .selected_text(line.color.label())
+                .show_ui(ui, |ui| {
+                    for c in LineColor::ALL {
+                        ui.selectable_value(&mut line.color, c, c.label());
+                    }
+                });
+            egui::ComboBox::from_id_salt((id, "sty"))
+                .width(68.0)
+                .selected_text(line.style.label())
+                .show_ui(ui, |ui| {
+                    for st in LineStyle::ALL {
+                        ui.selectable_value(&mut line.style, st, st.label());
+                    }
+                });
+        });
     });
 }
 
@@ -6065,6 +6265,30 @@ fn edit_auto_mark_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplaySett
                     .suffix(" mm"),
             );
         });
+    }
+}
+
+fn paint_styled_line(painter: &egui::Painter, a: Pos2, b: Pos2, style: LineStyle, stroke: Stroke) {
+    match style {
+        LineStyle::Solid => {
+            painter.line_segment([a, b], stroke);
+        }
+        LineStyle::Dashed => paint_dashed_line(painter, a, b, stroke),
+        LineStyle::DashDot => paint_dash_dot_line(painter, a, b, stroke),
+        LineStyle::Dotted => {
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 {
+                return;
+            }
+            let dir = d / len;
+            let mut t = 0.0_f32;
+            while t < len {
+                let next = (t + 1.5).min(len);
+                painter.line_segment([a + dir * t, a + dir * next], stroke);
+                t += 4.0;
+            }
+        }
     }
 }
 

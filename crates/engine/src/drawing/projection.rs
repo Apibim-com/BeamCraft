@@ -425,75 +425,291 @@ pub fn resolve_part_view(
     Ok(edges)
 }
 
+/// Engineering line category for an edge projected into an orthographic drawing view
+/// (matching Tekla's part line classification plus smooth fillet / inner-contour lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeCategory {
+    /// Sharp visible outer/front edge (or curved silhouette).
+    Visible,
+    /// Sharp edge occluded behind another part in the same view.
+    Hidden,
+    /// Sharp edge occluded behind the part's own nearer face (e.g. I-beam web behind flange).
+    OwnHidden,
+    /// Smooth fillet / inner-contour tessellation line (dihedral < 32°, non-silhouette).
+    Fillet,
+}
+
+impl EdgeCategory {
+    /// Priority when two projected 2D edges coincide (`Visible` always wins).
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Visible => 3,
+            Self::Hidden => 2,
+            Self::OwnHidden => 1,
+            Self::Fillet => 0,
+        }
+    }
+}
+
+/// Projects all `elements` in `view` and classifies every edge into one of the four CAD
+/// line categories (`Visible`, `Hidden`, `OwnHidden`, `Fillet`), checking both self-occlusion
+/// and occlusion by other parts in the same view while filtering smooth fillet tessellation
+/// seams (`dihedral < 32°`, non-silhouette) into `EdgeCategory::Fillet`.
+pub fn resolve_parts_view_classified(
+    elements: &[ElementId],
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<(ElementId, ProjectedEdge, EdgeCategory)>, CommandError> {
+    struct ElemProj {
+        id: ElementId,
+        bbox2d: [f64; 4],
+        max_depth: f64,
+        tris: Vec<[[f64; 3]; 3]>,
+        normals: Vec<[f64; 3]>,
+        world_tris: Vec<[[f64; 3]; 3]>,
+        world_edges: MemberEdges,
+    }
+
+    let view_dir = view_direction(view.plane);
+    let mut prepared: Vec<ElemProj> = Vec::with_capacity(elements.len());
+    for &id in elements {
+        let Some(owner) = snapshot.element(&id) else {
+            continue;
+        };
+        let Some(world_edges) = any_part_world_edges(id, snapshot) else {
+            continue;
+        };
+        let world_tris = element_world_triangles(snapshot, owner);
+        let mut proj_tris = Vec::with_capacity(world_tris.len());
+        let mut normals = Vec::with_capacity(world_tris.len());
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut max_d = f64::NEG_INFINITY;
+        for tri in &world_tris {
+            let n = triangle_normal(*tri);
+            normals.push(n);
+            let t0 = projected_with_depth(view.plane, tri[0]);
+            let t1 = projected_with_depth(view.plane, tri[1]);
+            let t2 = projected_with_depth(view.plane, tri[2]);
+            for p in [t0, t1, t2] {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+                max_d = max_d.max(p[2]);
+            }
+            let area2 = (t1[0] - t0[0]) * (t2[1] - t0[1]) - (t1[1] - t0[1]) * (t2[0] - t0[0]);
+            if area2.abs() > 1e-4 {
+                proj_tris.push([t0, t1, t2]);
+            }
+        }
+        prepared.push(ElemProj {
+            id,
+            bbox2d: [min_x, min_y, max_x, max_y],
+            max_depth: max_d,
+            tris: proj_tris,
+            normals,
+            world_tris,
+            world_edges,
+        });
+    }
+
+    // Cosine of 32° (~0.848): adjacent faces smoother than 32° are fillet/cylinder tessellation seams.
+    const FILLET_COS_THRESHOLD: f64 = 0.848;
+    let mut all_out: Vec<(ElementId, ProjectedEdge, EdgeCategory)> = Vec::new();
+
+    for (idx, elem) in prepared.iter().enumerate() {
+        let mut per_elem: Vec<(ProjectedEdge, EdgeCategory)> =
+            Vec::with_capacity(elem.world_edges.len());
+        for (fid, ends) in &elem.world_edges {
+            let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
+            let [[ax, ay], [bx, by]] = paper_mm;
+            if (ax - bx).hypot(ay - by) < ABSOLUTE_FLOOR_MM {
+                continue;
+            }
+            let mid = [
+                0.5 * (ends[0][0] + ends[1][0]),
+                0.5 * (ends[0][1] + ends[1][1]),
+                0.5 * (ends[0][2] + ends[1][2]),
+            ];
+            let pm = projected_with_depth(view.plane, mid);
+
+            // Detect smooth fillet / cylinder tessellation edges via adjacent triangle normals.
+            let mut is_fillet = false;
+            let mut adj_normals: Vec<[f64; 3]> = Vec::new();
+            for (ti, tri) in elem.world_tris.iter().enumerate() {
+                if triangle_contains_edge(*tri, *ends, 0.25)
+                    && let Some(&n) = elem.normals.get(ti)
+                    && (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) > 0.5
+                {
+                    adj_normals.push(n);
+                }
+            }
+            if adj_normals.len() >= 2 {
+                let mut min_dot = 1.0_f64;
+                let mut has_pos = false;
+                let mut has_neg = false;
+                let mut has_grazing = false;
+                let mut has_steep = false;
+                for &n in &adj_normals {
+                    let vd = n[0] * view_dir[0] + n[1] * view_dir[1] + n[2] * view_dir[2];
+                    if vd > 0.02 {
+                        has_pos = true;
+                    } else if vd < -0.02 {
+                        has_neg = true;
+                    }
+                    if vd.abs() <= 0.05 {
+                        has_grazing = true;
+                    } else if vd.abs() > 0.15 {
+                        has_steep = true;
+                    }
+                }
+                for i in 0..adj_normals.len() {
+                    for j in (i + 1)..adj_normals.len() {
+                        if let (Some(&ni), Some(&nj)) = (adj_normals.get(i), adj_normals.get(j)) {
+                            let d = ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2];
+                            min_dot = min_dot.min(d);
+                        }
+                    }
+                }
+                let is_silhouette = (has_pos && has_neg) || (has_grazing && has_steep);
+                if min_dot > FILLET_COS_THRESHOLD && !is_silhouette {
+                    is_fillet = true;
+                }
+            }
+
+            let category = if is_fillet {
+                EdgeCategory::Fillet
+            } else if is_occluded_by_triangles(pm, &elem.tris) {
+                EdgeCategory::OwnHidden
+            } else {
+                let mut occluded_by_other = false;
+                for (oidx, other) in prepared.iter().enumerate() {
+                    if oidx == idx {
+                        continue;
+                    }
+                    if pm[2] + 0.5 >= other.max_depth {
+                        continue;
+                    }
+                    let [ox0, oy0, ox1, oy1] = other.bbox2d;
+                    if pm[0] < ox0 - 0.1
+                        || pm[0] > ox1 + 0.1
+                        || pm[1] < oy0 - 0.1
+                        || pm[1] > oy1 + 0.1
+                    {
+                        continue;
+                    }
+                    if is_occluded_by_triangles(pm, &other.tris) {
+                        occluded_by_other = true;
+                        break;
+                    }
+                }
+                if occluded_by_other {
+                    EdgeCategory::Hidden
+                } else {
+                    EdgeCategory::Visible
+                }
+            };
+
+            let edge = ProjectedEdge {
+                feature: fid.clone(),
+                paper_mm,
+            };
+            let mut merged = false;
+            for (existing, existing_cat) in &mut per_elem {
+                if segments_coincide_2d(existing.paper_mm, edge.paper_mm, 0.05) {
+                    if category.rank() > existing_cat.rank() {
+                        *existing_cat = category;
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                per_elem.push((edge, category));
+            }
+        }
+        for (edge, cat) in per_elem {
+            all_out.push((elem.id, edge, cat));
+        }
+    }
+    Ok(all_out)
+}
+
+fn view_direction(plane: Plane) -> [f64; 3] {
+    match plane {
+        Plane::Top => [0.0, 0.0, 1.0],
+        Plane::Front => [0.0, -1.0, 0.0],
+        Plane::Right => [1.0, 0.0, 0.0],
+    }
+}
+
+fn triangle_normal(tri: [[f64; 3]; 3]) -> [f64; 3] {
+    let ab = [
+        tri[1][0] - tri[0][0],
+        tri[1][1] - tri[0][1],
+        tri[1][2] - tri[0][2],
+    ];
+    let ac = [
+        tri[2][0] - tri[0][0],
+        tri[2][1] - tri[0][1],
+        tri[2][2] - tri[0][2],
+    ];
+    let nx = ab[1] * ac[2] - ab[2] * ac[1];
+    let ny = ab[2] * ac[0] - ab[0] * ac[2];
+    let nz = ab[0] * ac[1] - ab[1] * ac[0];
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len > 1e-9 {
+        [nx / len, ny / len, nz / len]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+fn point_on_segment_3d(p: [f64; 3], seg: [[f64; 3]; 2], tol: f64) -> bool {
+    let dx = seg[1][0] - seg[0][0];
+    let dy = seg[1][1] - seg[0][1];
+    let dz = seg[1][2] - seg[0][2];
+    let len_sq = dx * dx + dy * dy + dz * dz;
+    if len_sq < 1e-9 {
+        return false;
+    }
+    let t = ((p[0] - seg[0][0]) * dx + (p[1] - seg[0][1]) * dy + (p[2] - seg[0][2]) * dz) / len_sq;
+    if !(-0.02..=1.02).contains(&t) {
+        return false;
+    }
+    let cx = seg[0][0] + t * dx - p[0];
+    let cy = seg[0][1] + t * dy - p[1];
+    let cz = seg[0][2] + t * dz - p[2];
+    (cx * cx + cy * cy + cz * cz) <= tol * tol
+}
+
+fn triangle_contains_edge(tri: [[f64; 3]; 3], edge: [[f64; 3]; 2], tol: f64) -> bool {
+    let mut hits = 0u8;
+    for v in tri {
+        if point_on_segment_3d(v, edge, tol) {
+            hits += 1;
+        }
+    }
+    hits >= 2
+}
+
 /// Projects any supported steel part into `view`'s paper space and classifies each edge as
 /// `hidden = true` (internal or occluded behind a nearer face of the same part) or
-/// `hidden = false` (visible outer contour / front edge), deduplicating coincident 2D lines
-/// so visible edges always take precedence over hidden ones.
+/// `hidden = false` (visible outer contour / front edge).
 pub fn resolve_part_view_classified(
     element: ElementId,
     view: &ViewSpec,
     snapshot: &ViewSnapshot,
 ) -> Result<Vec<(ProjectedEdge, bool)>, CommandError> {
-    let Some(owner) = snapshot.element(&element) else {
-        return Ok(Vec::new());
-    };
-    let Some(world) = any_part_world_edges(element, snapshot) else {
-        return Ok(Vec::new());
-    };
-    let tris = element_world_triangles(snapshot, owner);
-    let mut proj_tris: Vec<[[f64; 3]; 3]> = Vec::with_capacity(tris.len());
-    for tri in &tris {
-        let t0 = projected_with_depth(view.plane, tri[0]);
-        let t1 = projected_with_depth(view.plane, tri[1]);
-        let t2 = projected_with_depth(view.plane, tri[2]);
-        let area2 = (t1[0] - t0[0]) * (t2[1] - t0[1]) - (t1[1] - t0[1]) * (t2[0] - t0[0]);
-        if area2.abs() > 1e-4 {
-            proj_tris.push([t0, t1, t2]);
-        }
-    }
-
-    let mut raw: Vec<(ProjectedEdge, bool)> = Vec::with_capacity(world.len());
-    for (id, ends) in world {
-        let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
-        let [[ax, ay], [bx, by]] = paper_mm;
-        if (ax - bx).hypot(ay - by) < ABSOLUTE_FLOOR_MM {
-            continue;
-        }
-        let mid = [
-            0.5 * (ends[0][0] + ends[1][0]),
-            0.5 * (ends[0][1] + ends[1][1]),
-            0.5 * (ends[0][2] + ends[1][2]),
-        ];
-        let pm = projected_with_depth(view.plane, mid);
-        let hidden = is_occluded_by_triangles(pm, &proj_tris);
-        raw.push((
-            ProjectedEdge {
-                feature: id,
-                paper_mm,
-            },
-            hidden,
-        ));
-    }
-
-    // Deduplicate coincident 2D projected edges (within 0.05 mm paper tolerance),
-    // keeping visible (`hidden = false`) whenever a visible and hidden edge coincide.
-    let mut out: Vec<(ProjectedEdge, bool)> = Vec::with_capacity(raw.len());
-    for (edge, hidden) in raw {
-        let mut matched = false;
-        for (existing, existing_hidden) in &mut out {
-            if segments_coincide_2d(existing.paper_mm, edge.paper_mm, 0.05) {
-                if !hidden {
-                    *existing_hidden = false;
-                }
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
-            out.push((edge, hidden));
-        }
-    }
-    Ok(out)
+    let classified = resolve_parts_view_classified(&[element], view, snapshot)?;
+    Ok(classified
+        .into_iter()
+        .filter(|(_, _, cat)| *cat != EdgeCategory::Fillet)
+        .map(|(_, edge, cat)| (edge, cat != EdgeCategory::Visible))
+        .collect())
 }
 
 fn projected_with_depth(plane: Plane, [x, y, z]: [f64; 3]) -> [f64; 3] {
