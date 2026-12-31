@@ -1158,7 +1158,7 @@ impl App {
                         group(ui, "Create drawing", &mut |ui| {
                             if tool_button(
                                 ui,
-                                Icon::Sheet,
+                                Icon::SinglePartDrawing,
                                 "Single-part",
                                 bench == Bench::CreateDrawing
                                     && self.drawing_workspace.create.kind
@@ -1174,7 +1174,7 @@ impl App {
                             }
                             if tool_button(
                                 ui,
-                                Icon::Assembly,
+                                Icon::AssemblyDrawing,
                                 "Assembly",
                                 bench == Bench::CreateDrawing
                                     && self.drawing_workspace.create.kind == DrawingKind::Assembly,
@@ -1189,7 +1189,7 @@ impl App {
                             }
                             if tool_button(
                                 ui,
-                                Icon::ViewFrame,
+                                Icon::GaDrawing,
                                 "GA drawing",
                                 bench == Bench::CreateDrawing
                                     && self.drawing_workspace.create.kind

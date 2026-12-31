@@ -17,8 +17,8 @@ use beamcraft_commands::drawing::extras::{
     DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits, DrawingColorMode, DrawingExtras,
     DrawingKind, DrawingMark, DrawingRevision, DrawingTable, DrawingTableScope, DrawingTableSource,
     GridBubbleMode, LeaderMode, LineAppearance, LineColor, LineStyle, MarkElement, MarkFrame,
-    PartRepresentation, SectionCallout, ViewDimension, ViewDisplaySettings, dimension_geometry,
-    witness_segment,
+    PartRepresentation, SectionCallout, ViewDimension, ViewDisplaySettings, angular_dim_geometry,
+    dimension_geometry, radial_dim_geometry, witness_segment,
 };
 use beamcraft_commands::drawing::operations::{Format, ViewOrigin};
 use beamcraft_commands::worker::{
@@ -64,6 +64,8 @@ pub(crate) enum DrawTool {
     DimHorizontal,
     DimVertical,
     DimAligned,
+    DimAngular,
+    DimRadial,
     AddMark,
     InsertTable,
     DraftLine,
@@ -76,7 +78,7 @@ impl DrawTool {
     pub(crate) fn prompt(self, step: &ToolStep) -> &'static str {
         match self {
             Self::Select => {
-                "Select or drag views, dimensions, marks and tables. Middle/right drag pans, scroll zooms, F fits, Del deletes."
+                "Select or drag views, dimensions, marks and tables. Press D for Dimension (DI), F to fit, Del to delete."
             }
             Self::AddView => "Click on the sheet where you want to place the new view.",
             Self::AddSection => match step {
@@ -105,15 +107,40 @@ impl DrawTool {
             },
             Self::DimHorizontal | Self::DimVertical | Self::DimAligned => match step {
                 ToolStep::Idle => {
-                    "Dimension (1/3): Click the first point on a view (snaps to steel vertices)."
+                    "Dimension (DI): Click first reference (End, Mid, Center, Grid or Edge)."
                 }
-                ToolStep::Point1 { .. } => {
-                    "Dimension (2/3): Click the second point on the same view."
+                ToolStep::DimChain { points, .. } if points.len() < 2 => {
+                    "Dimension (DI): Click second reference to measure (Space/Tab cycles H/V/Aligned)."
                 }
-                ToolStep::DimOffset { .. } => {
-                    "Dimension (3/3): Click where to position the dimension line."
+                ToolStep::DimChain { .. } => {
+                    "Chain: Click more references to continue chain, or click empty space / Enter / Right-click to place (Space: orient, Backspace: undo)."
                 }
-                _ => "Click two vertices on a view to place a dimension.",
+                _ => "Click references on a view to place a dimension chain.",
+            },
+            Self::DimAngular => match step {
+                ToolStep::Idle => "Angular (1/4): Click the angle vertex inside a view.",
+                ToolStep::DimAngular { ray_a: None, .. } => {
+                    "Angular (2/4): Click a point along the first ray."
+                }
+                ToolStep::DimAngular { ray_b: None, .. } => {
+                    "Angular (3/4): Click a point along the second ray."
+                }
+                ToolStep::DimAngular { .. } => {
+                    "Angular (4/4): Click to set the dimension arc radius."
+                }
+                _ => "Click vertex and two rays to place an angular dimension.",
+            },
+            Self::DimRadial => match step {
+                ToolStep::Idle => {
+                    "Ø / R (1/3): Click circle centre (or hole center snap). Space toggles Ø / R."
+                }
+                ToolStep::DimRadial { rim: None, .. } => {
+                    "Ø / R (2/3): Click point on circle rim. Space toggles Ø / R."
+                }
+                ToolStep::DimRadial { .. } => {
+                    "Ø / R (3/3): Click where to place the leader text. Space toggles Ø / R."
+                }
+                _ => "Click centre and rim to place a diameter or radial dimension.",
             },
             Self::AddMark => match step {
                 ToolStep::Idle => "Part mark (1/2): Click a steel part inside any view.",
@@ -163,10 +190,28 @@ pub(crate) enum ToolStep {
         center_paper_mm: [f64; 2],
         radius_mm: f64,
     },
-    DimOffset {
+    /// Continuous BIMCraft-style dimension chain: click 2..N references, then click empty space
+    /// (or press Enter / right-click) to place all aligned segments at once.
+    DimChain {
         view_id: DrawingViewId,
-        a_paper_mm: [f64; 2],
-        b_paper_mm: [f64; 2],
+        points: Vec<[f64; 2]>,
+        forced_orient: Option<DimOrientation>,
+        /// Optional fixed offset when continuing an existing dimension chain.
+        locked_offset: Option<f64>,
+    },
+    /// 3-point angular dimension placement (`vertex`, `ray_a`, `ray_b`).
+    DimAngular {
+        view_id: DrawingViewId,
+        vertex: [f64; 2],
+        ray_a: Option<[f64; 2]>,
+        ray_b: Option<[f64; 2]>,
+    },
+    /// Radial / diameter dimension placement (`center`, `rim`).
+    DimRadial {
+        view_id: DrawingViewId,
+        center: [f64; 2],
+        rim: Option<[f64; 2]>,
+        is_diameter: bool,
     },
     MarkPlace {
         view_id: DrawingViewId,
@@ -306,9 +351,18 @@ enum CanvasDrag {
     },
     MoveDim {
         id: String,
+        view_id: DrawingViewId,
         a_paper: [f64; 2],
         b_paper: [f64; 2],
+        vertex_paper: Option<[f64; 2]>,
         orientation: DimOrientation,
+    },
+    /// Dragging a witness anchor grip (`is_end == false` for `from`, `true` for `to`) to retarget
+    /// an existing dimension to a new snapped reference point.
+    MoveDimAnchor {
+        id: String,
+        view_id: DrawingViewId,
+        is_end: bool,
     },
     MoveMark {
         id: String,
@@ -347,6 +401,7 @@ pub(crate) struct DrawingWorkspace {
     pending_view_move: Option<(DrawingViewId, [f64; 2])>,
     pending_table_move: Option<(String, [f64; 2])>,
     pending_dim_offset: Option<(String, f64)>,
+    pending_dim_anchor: Option<(String, bool, [f64; 2])>,
     pending_mark_pos: Option<(String, [f64; 2])>,
     /// Tool settings.
     pub(crate) new_view_model_view: Option<beamcraft_model::id::Uuid7>,
@@ -452,6 +507,7 @@ impl DrawingWorkspace {
             pending_view_move: None,
             pending_table_move: None,
             pending_dim_offset: None,
+            pending_dim_anchor: None,
             pending_mark_pos: None,
             new_view_model_view: None,
             new_view_plane: "top".into(),
@@ -1742,7 +1798,11 @@ impl App {
             }
             if drw_tool_button(
                 ui,
-                Icon::Sheet,
+                if landscape {
+                    Icon::LandscapeSheet
+                } else {
+                    Icon::PortraitSheet
+                },
                 if landscape { "Landscape" } else { "Portrait" },
                 landscape,
                 !busy,
@@ -1760,7 +1820,7 @@ impl App {
             }
             if drw_tool_button(
                 ui,
-                Icon::Wire,
+                Icon::ColorMode,
                 color_mode.label(),
                 color_mode != DrawingColorMode::Color,
                 !busy,
@@ -1801,7 +1861,7 @@ impl App {
             }
             if drw_tool_button(
                 ui,
-                Icon::CutPlane,
+                Icon::SectionCut,
                 "Section",
                 tool == DrawTool::AddSection,
                 !busy,
@@ -1813,7 +1873,7 @@ impl App {
             }
             if drw_tool_button(
                 ui,
-                Icon::Search,
+                Icon::DetailCallout,
                 "Detail",
                 tool == DrawTool::AddDetail,
                 !busy,
@@ -1829,13 +1889,13 @@ impl App {
             {
                 action = Some(EditorAction::ToggleDefaultGrids(!show_grids));
             }
-            if drw_tool_button(ui, Icon::Wire, "Hidden", show_hidden, !busy)
+            if drw_tool_button(ui, Icon::HiddenLines, "Hidden", show_hidden, !busy)
                 .on_hover_text("Toggle hidden and own-hidden lines inside steel parts")
                 .clicked()
             {
                 action = Some(EditorAction::ToggleDefaultHiddenLines(!show_hidden));
             }
-            if drw_tool_button(ui, Icon::Brace, "Fillets", show_fillets, !busy)
+            if drw_tool_button(ui, Icon::FilletLines, "Fillets", show_fillets, !busy)
                 .on_hover_text(
                     "Show or hide fillet radius / inner-contour lines (радиусы скругления)",
                 )
@@ -1854,47 +1914,73 @@ impl App {
         group(ui, "Dimensions", &mut |ui| {
             if drw_tool_button(
                 ui,
-                Icon::Move,
+                Icon::DimAligned,
+                "Aligned",
+                tool == DrawTool::DimAligned,
+                !busy,
+            )
+            .on_hover_text(
+                "Smart chain dimension (shortcut: D). Click 2+ snapped references, then click empty space / Enter to place. Space cycles H / V / Aligned.",
+            )
+            .clicked()
+            {
+                set_tool = Some(DrawTool::DimAligned);
+            }
+            if drw_tool_button(
+                ui,
+                Icon::DimHorizontal,
                 "Horiz.",
                 tool == DrawTool::DimHorizontal,
                 !busy,
             )
-            .on_hover_text("Horizontal model-scale dimension (snaps to steel vertices)")
+            .on_hover_text("Horizontal chain dimension (snaps to End, Mid, Center, Grid, Edge)")
             .clicked()
             {
                 set_tool = Some(DrawTool::DimHorizontal);
             }
             if drw_tool_button(
                 ui,
-                Icon::Column,
+                Icon::DimVertical,
                 "Vert.",
                 tool == DrawTool::DimVertical,
                 !busy,
             )
-            .on_hover_text("Vertical model-scale dimension (snaps to steel vertices)")
+            .on_hover_text("Vertical chain dimension (snaps to End, Mid, Center, Grid, Edge)")
             .clicked()
             {
                 set_tool = Some(DrawTool::DimVertical);
             }
             if drw_tool_button(
                 ui,
-                Icon::Brace,
-                "Aligned",
-                tool == DrawTool::DimAligned,
+                Icon::DimAngular,
+                "Angular",
+                tool == DrawTool::DimAngular,
                 !busy,
             )
-            .on_hover_text("Aligned free model-scale dimension")
+            .on_hover_text("Angular dimension in degrees (pick vertex, ray 1, ray 2, arc radius)")
             .clicked()
             {
-                set_tool = Some(DrawTool::DimAligned);
+                set_tool = Some(DrawTool::DimAngular);
             }
-            if drw_tool_button(ui, Icon::Grid, "Grid dims", grid_dims, !busy)
+            if drw_tool_button(
+                ui,
+                Icon::DimRadial,
+                "Ø / R",
+                tool == DrawTool::DimRadial,
+                !busy,
+            )
+            .on_hover_text("Diameter (Ø) or Radial (R) dimension (Space toggles Ø / R)")
+            .clicked()
+            {
+                set_tool = Some(DrawTool::DimRadial);
+            }
+            if drw_tool_button(ui, Icon::DimGrid, "Grid dims", grid_dims, !busy)
                 .on_hover_text("Toggle automatic grid-to-grid dimension chains")
                 .clicked()
             {
                 action = Some(EditorAction::ToggleDefaultGridDims(!grid_dims));
             }
-            if drw_tool_button(ui, Icon::Fit, "Overall", overall_dims, !busy)
+            if drw_tool_button(ui, Icon::DimOverall, "Overall", overall_dims, !busy)
                 .on_hover_text("Toggle automatic overall horizontal & vertical dimensions")
                 .clicked()
             {
@@ -1915,7 +2001,7 @@ impl App {
             {
                 set_tool = Some(DrawTool::AddMark);
             }
-            if drw_tool_button(ui, Icon::Numbering, "Add marks", false, !busy)
+            if drw_tool_button(ui, Icon::AutoMarks, "Add marks", false, !busy)
                 .on_hover_text("Create editable leader marks for all parts in the active view")
                 .clicked()
             {
@@ -1934,7 +2020,7 @@ impl App {
                 self.drawing_workspace.table_source = DrawingTableSource::PartList;
                 action = Some(EditorAction::PlaceTableTopRight);
             }
-            if drw_tool_button(ui, Icon::Table, "Material BOM", false, !busy)
+            if drw_tool_button(ui, Icon::BomTable, "Material BOM", false, !busy)
                 .on_hover_text("Insert a Material Summary (BOM) table on the sheet")
                 .clicked()
             {
@@ -1950,7 +2036,7 @@ impl App {
             }
             if drw_tool_button(
                 ui,
-                Icon::Callout,
+                Icon::PlaceTable,
                 "Place table",
                 tool == DrawTool::InsertTable,
                 !busy,
@@ -2026,12 +2112,21 @@ impl App {
         let wants_kb = ui.ctx().egui_wants_keyboard_input();
         if !wants_kb {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if self.drawing_workspace.tool != DrawTool::Select {
+                if !matches!(self.drawing_workspace.step, ToolStep::Idle) {
+                    self.drawing_workspace.step = ToolStep::Idle;
+                } else if self.drawing_workspace.tool != DrawTool::Select {
                     self.drawing_workspace.tool = DrawTool::Select;
                     self.drawing_workspace.step = ToolStep::Idle;
                 } else {
                     self.drawing_workspace.selected = None;
                 }
+            }
+            // BIMCraft-style `D` shortcut activates smart Aligned / Chain dimensioning.
+            if ui.input(|i| i.key_pressed(egui::Key::D) && !i.modifiers.ctrl && !i.modifiers.alt)
+                && !self.drawing_workspace.busy()
+            {
+                self.drawing_workspace.tool = DrawTool::DimAligned;
+                self.drawing_workspace.step = ToolStep::Idle;
             }
             if ui.input(|i| i.key_pressed(egui::Key::F)) {
                 self.drawing_workspace.fit_next = true;
@@ -2039,7 +2134,41 @@ impl App {
             if ui.input(|i| i.key_pressed(egui::Key::B)) && !self.drawing_workspace.busy() {
                 action = Some(EditorAction::CycleColorMode);
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            // Space / Tab cycles orientation while placing a dimension chain or toggles Ø / R.
+            if ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Tab)) {
+                match &mut self.drawing_workspace.step {
+                    ToolStep::DimChain { forced_orient, .. } => {
+                        *forced_orient = match *forced_orient {
+                            None => Some(DimOrientation::Horizontal),
+                            Some(DimOrientation::Horizontal) => Some(DimOrientation::Vertical),
+                            Some(DimOrientation::Vertical) => Some(DimOrientation::Aligned),
+                            _ => None,
+                        };
+                    }
+                    ToolStep::DimRadial { is_diameter, .. } => {
+                        *is_diameter = !*is_diameter;
+                    }
+                    _ => {}
+                }
+            }
+            // Backspace pops the last reference point when building a dimension chain.
+            let popped_chain = if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                if let ToolStep::DimChain { points, .. } = &mut self.drawing_workspace.step {
+                    points.pop();
+                    if points.is_empty() {
+                        self.drawing_workspace.step = ToolStep::Idle;
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !popped_chain
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
+                })
                 && self.drawing_workspace.selected.is_some()
                 && !self.drawing_workspace.busy()
             {
@@ -2285,8 +2414,19 @@ impl App {
                 });
                 return;
             }
-            DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned => {
-                kit::type_box(ui, Icon::Move, "Dimension");
+            DrawTool::DimHorizontal
+            | DrawTool::DimVertical
+            | DrawTool::DimAligned
+            | DrawTool::DimAngular
+            | DrawTool::DimRadial => {
+                let (ic, title) = match ws.tool {
+                    DrawTool::DimHorizontal => (Icon::DimHorizontal, "Horizontal dimension"),
+                    DrawTool::DimVertical => (Icon::DimVertical, "Vertical dimension"),
+                    DrawTool::DimAngular => (Icon::DimAngular, "Angular dimension"),
+                    DrawTool::DimRadial => (Icon::DimRadial, "Diameter / Radial dimension"),
+                    _ => (Icon::DimAligned, "Smart chain dimension (D)"),
+                };
+                kit::type_box(ui, ic, title);
                 kit::section(ui, "d-dim", "Format & style", true, |ui| {
                     kit::prop_row(ui, "Arrows", |ui| {
                         egui::ComboBox::from_id_salt("tool-dim-arrow")
@@ -2317,6 +2457,12 @@ impl App {
                         });
                     });
                     super::field(ui, "Prefix", &mut ws.dim_prefix);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(ws.tool.prompt(&ws.step))
+                            .size(11.0)
+                            .color(palette.muted),
+                    );
                 });
                 return;
             }
@@ -2696,7 +2842,7 @@ impl App {
                         ws.dim_edit_offset = format!("{:.1}", dim.offset_mm);
                         ws.dim_edit_fixed = dim.fixed;
                     }
-                    kit::type_box(ui, Icon::Move, "Dimension (Level 3)");
+                    kit::type_box(ui, Icon::DimAligned, "Dimension (Level 3)");
                     if ui.small_button("← Drawing properties").clicked() {
                         ws.selected = None;
                         return;
@@ -2704,15 +2850,22 @@ impl App {
                     ui.add_space(4.0);
                     kit::section(ui, "dim-prop", "Appearance & Units", true, |ui| {
                         kit::prop_row(ui, "Type", |ui| {
+                            let choices: &[DimOrientation] = match dim.orientation {
+                                DimOrientation::Angular => &[DimOrientation::Angular],
+                                DimOrientation::Radial | DimOrientation::Diameter => {
+                                    &[DimOrientation::Diameter, DimOrientation::Radial]
+                                }
+                                _ => &[
+                                    DimOrientation::Horizontal,
+                                    DimOrientation::Vertical,
+                                    DimOrientation::Aligned,
+                                ],
+                            };
                             egui::ComboBox::from_id_salt("dim-ed-orient")
                                 .width(ui.available_width())
                                 .selected_text(ws.dim_edit_orient.label())
                                 .show_ui(ui, |ui| {
-                                    for o in [
-                                        DimOrientation::Horizontal,
-                                        DimOrientation::Vertical,
-                                        DimOrientation::Aligned,
-                                    ] {
+                                    for &o in choices {
                                         ui.selectable_value(&mut ws.dim_edit_orient, o, o.label());
                                     }
                                 });
@@ -3269,6 +3422,7 @@ impl App {
 
         let pending_view_move = self.drawing_workspace.pending_view_move;
         let pending_dim_offset = self.drawing_workspace.pending_dim_offset.clone();
+        let pending_dim_anchor = self.drawing_workspace.pending_dim_anchor.clone();
         let pending_mark_pos = self.drawing_workspace.pending_mark_pos.clone();
         let view_origin = move |v: &CanvasView| -> [f64; 2] {
             if let Some((id, orig)) = pending_view_move
@@ -3387,7 +3541,9 @@ impl App {
         }
 
         // 3. Draw every view (grids, members + plates, auto dims, auto marks, titles).
-        let mut snap_points: Vec<(DrawingViewId, [f64; 2])> = Vec::new();
+        let mut snap_points: Vec<SnapPoint> = Vec::new();
+        let mut snap_edges: Vec<SnapEdge> = Vec::new();
+        let mut snap_circles: Vec<SnapCircle> = Vec::new();
         for view in &canvas.views {
             let orig = view_origin(view);
             let delta = [orig[0] - view.origin[0], orig[1] - view.origin[1]];
@@ -3395,6 +3551,7 @@ impl App {
             let is_selected =
                 self.drawing_workspace.selected == Some(SheetSelection::View(view.id));
             let cfg = canvas.extras.settings_for_view(view.id);
+            let mut view_visible_edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
 
             if (canvas.extras.show_view_frames || is_selected)
                 && let Some([lx, ly, hx, hy]) = view.bounds_mm
@@ -3433,10 +3590,23 @@ impl App {
                 let bubble_stroke = Stroke::new((0.30 * zoom).clamp(0.9, 1.6), grid_color);
                 let bubble_r = 3.5;
                 let bubble_font = FontId::proportional((2.9 * zoom).clamp(7.0, 13.0));
+                let mut v_grid_xs: Vec<f64> = Vec::new();
+                let mut h_grid_ys: Vec<f64> = Vec::new();
                 for g in &view.grid_lines {
                     let ga = shift(g.a_paper_mm);
                     let gb = shift(g.b_paper_mm);
                     paint_dash_dot_line(&painter, to_screen(ga), to_screen(gb), grid_stroke);
+                    snap_edges.push(SnapEdge {
+                        view_id: view.id,
+                        a: ga,
+                        b: gb,
+                        is_grid: true,
+                    });
+                    if (ga[0] - gb[0]).abs() < 0.25 {
+                        v_grid_xs.push(0.5 * (ga[0] + gb[0]));
+                    } else if (ga[1] - gb[1]).abs() < 0.25 {
+                        h_grid_ys.push(0.5 * (ga[1] + gb[1]));
+                    }
                     let dx = gb[0] - ga[0];
                     let dy = gb[1] - ga[1];
                     let len = dx.hypot(dy);
@@ -3465,6 +3635,15 @@ impl App {
                             GridBubbleMode::End => draw_bubble(gb, 1.0),
                             GridBubbleMode::None => {}
                         }
+                    }
+                }
+                for &gx in &v_grid_xs {
+                    for &gy in &h_grid_ys {
+                        snap_points.push(SnapPoint {
+                            view_id: view.id,
+                            pos: [gx, gy],
+                            kind: SnapKind::Grid,
+                        });
                     }
                 }
             }
@@ -3562,6 +3741,7 @@ impl App {
                             cfg.lines.hidden_lines.style,
                             st,
                         );
+                        push_edge_snaps(view.id, a, b, &mut snap_points, &mut snap_edges);
                     }
                 }
                 if exact && cfg.lines.own_hidden_lines.visible {
@@ -3583,6 +3763,7 @@ impl App {
                             cfg.lines.own_hidden_lines.style,
                             st,
                         );
+                        push_edge_snaps(view.id, a, b, &mut snap_points, &mut snap_edges);
                     }
                 }
                 if cfg.lines.visible_lines.visible {
@@ -3604,10 +3785,17 @@ impl App {
                             cfg.lines.visible_lines.style,
                             st,
                         );
-                        snap_points.push((view.id, a));
-                        snap_points.push((view.id, b));
+                        push_edge_snaps(view.id, a, b, &mut snap_points, &mut snap_edges);
+                        view_visible_edges.push((a, b));
                     }
                 }
+                // Detect circular bolt-hole loops for Center snap and 1-click Ø/R dimensioning.
+                detect_circle_snaps(
+                    view.id,
+                    &view_visible_edges,
+                    &mut snap_points,
+                    &mut snap_circles,
+                );
             }
             if cfg.lines.reference_lines.visible || cfg.show_center_lines {
                 let [rr, rg, rb] = cfg.lines.reference_lines.color.rgb();
@@ -3672,6 +3860,17 @@ impl App {
                     for i in 0..pts.len() {
                         if let (Some(&p0), Some(&p1)) = (pts.get(i), pts.get((i + 1) % pts.len())) {
                             painter.line_segment([p0, p1], cut_stroke);
+                        }
+                        if let (Some(&c0), Some(&c1)) =
+                            (contour.get(i), contour.get((i + 1) % contour.len()))
+                        {
+                            push_edge_snaps(
+                                view.id,
+                                shift(c0),
+                                shift(c1),
+                                &mut snap_points,
+                                &mut snap_edges,
+                            );
                         }
                     }
                 }
@@ -3893,25 +4092,30 @@ impl App {
             }
         }
 
-        // 6. User-placed model-scale dimensions (with terminators, units & live drag preview!).
+        // 6. User-placed model-scale dimensions (linear, angular, radial/diameter + live drag & anchor grips!).
         for dim in &canvas.extras.dimensions {
             let Some(view) = canvas.views.iter().find(|v| v.id == dim.view_id) else {
                 continue;
             };
             let orig = view_origin(view);
-            let a = [orig[0] + dim.from_rel_mm[0], orig[1] + dim.from_rel_mm[1]];
-            let b = [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]];
+            let mut a = [orig[0] + dim.from_rel_mm[0], orig[1] + dim.from_rel_mm[1]];
+            let mut b = [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]];
+            if let Some((id, is_end, new_rel)) = &pending_dim_anchor
+                && id == &dim.id
+            {
+                let p = [orig[0] + new_rel[0], orig[1] + new_rel[1]];
+                if *is_end {
+                    b = p;
+                } else {
+                    a = p;
+                }
+            }
             let offset = if let Some((id, off)) = &pending_dim_offset
                 && id == &dim.id
             {
                 *off
             } else {
                 dim.offset_mm
-            };
-            let Some((la, lb, model_mm)) =
-                dimension_geometry(a, b, dim.orientation, offset, view.scale_denominator)
-            else {
-                continue;
             };
             let is_sel =
                 self.drawing_workspace.selected == Some(SheetSelection::Dimension(dim.id.clone()));
@@ -3921,6 +4125,98 @@ impl App {
                 ink(Color32::from_rgb(3, 105, 161))
             };
             let stroke = Stroke::new(if is_sel { 1.7 } else { 1.0 }, color);
+            let paint_grip = |p: [f64; 2]| {
+                let s = to_screen(p);
+                painter.circle_filled(s, 4.5, theme::BRAND);
+                painter.circle_stroke(s, 4.5, Stroke::new(1.4, Color32::WHITE));
+            };
+
+            match dim.orientation {
+                DimOrientation::Angular => {
+                    let Some(v_rel) = dim.vertex_rel_mm else {
+                        continue;
+                    };
+                    let v = [orig[0] + v_rel[0], orig[1] + v_rel[1]];
+                    let Some(geom) = angular_dim_geometry(v, a, b, offset) else {
+                        continue;
+                    };
+                    let w0 = witness_segment(a, geom.arc_start);
+                    let w1 = witness_segment(b, geom.arc_end);
+                    painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], stroke);
+                    painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], stroke);
+                    let pts: Vec<Pos2> = geom.arc_points.iter().map(|p| to_screen(*p)).collect();
+                    painter.add(egui::Shape::line(pts, stroke));
+                    painter.circle_filled(to_screen(geom.arc_start), 2.2, color);
+                    painter.circle_filled(to_screen(geom.arc_end), 2.2, color);
+                    let label = dim.format_label(geom.angle_deg);
+                    if !label.is_empty() {
+                        painter.text(
+                            to_screen(geom.label_pos),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(
+                                (dim.text_height_mm as f32 * zoom).clamp(7.5, 15.0),
+                            ),
+                            color,
+                        );
+                    }
+                    if is_sel {
+                        paint_grip(a);
+                        paint_grip(b);
+                    }
+                    continue;
+                }
+                DimOrientation::Radial | DimOrientation::Diameter => {
+                    let is_diam = dim.orientation == DimOrientation::Diameter;
+                    let Some(geom) =
+                        radial_dim_geometry(a, b, offset, is_diam, view.scale_denominator)
+                    else {
+                        continue;
+                    };
+                    painter.line_segment(
+                        [to_screen(geom.line_start), to_screen(geom.line_end)],
+                        stroke,
+                    );
+                    painter.line_segment(
+                        [to_screen(geom.line_end), to_screen(geom.shelf_end)],
+                        stroke,
+                    );
+                    paint_dim_terminators_2d(
+                        &painter,
+                        geom.line_start,
+                        geom.rim,
+                        dim.arrow_style,
+                        &to_screen,
+                        zoom,
+                        color,
+                    );
+                    let label = dim.format_label(geom.model_mm);
+                    if !label.is_empty() {
+                        let tx = geom.line_end[0].min(geom.shelf_end[0]) + 1.0;
+                        painter.text(
+                            to_screen([tx, geom.line_end[1] + 1.0]),
+                            egui::Align2::LEFT_BOTTOM,
+                            label,
+                            FontId::proportional(
+                                (dim.text_height_mm as f32 * zoom).clamp(7.5, 15.0),
+                            ),
+                            color,
+                        );
+                    }
+                    if is_sel {
+                        paint_grip(a);
+                        paint_grip(b);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+
+            let Some((la, lb, model_mm)) =
+                dimension_geometry(a, b, dim.orientation, offset, view.scale_denominator)
+            else {
+                continue;
+            };
             let w0 = witness_segment(a, la);
             let w1 = witness_segment(b, lb);
             painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], stroke);
@@ -3952,6 +4248,10 @@ impl App {
                     FontId::proportional((dim.text_height_mm as f32 * zoom).clamp(7.5, 15.0)),
                     color,
                 );
+            }
+            if is_sel {
+                paint_grip(a);
+                paint_grip(b);
             }
         }
 
@@ -4090,37 +4390,79 @@ impl App {
             }
         }
 
-        // 10. Pointer hover snap & live rubber-band preview.
+        // 10. Pointer hover snap & live rubber-band preview (BIMCraft-style multi-kind snap + live mm chain).
         let hover_screen = response.hover_pos();
-        let snapped_hover = hover_screen.map(|pos| {
-            let raw = to_paper(pos);
-            let use_snap = matches!(
+        let dragging_anchor = matches!(
+            self.drawing_workspace.drag,
+            Some(CanvasDrag::MoveDimAnchor { .. })
+        );
+        let use_snap = dragging_anchor
+            || matches!(
                 self.drawing_workspace.tool,
                 DrawTool::DimHorizontal
                     | DrawTool::DimVertical
                     | DrawTool::DimAligned
+                    | DrawTool::DimAngular
+                    | DrawTool::DimRadial
                     | DrawTool::AddSection
                     | DrawTool::AddMark
                     | DrawTool::AddDetail
             );
-            if use_snap
-                && let Some((vid, sp)) = nearest_snap(raw, &snap_points, 12.0 / f64::from(zoom))
-            {
-                let s = to_screen(sp);
-                painter.rect_stroke(
-                    Rect::from_center_size(s, vec2(8.0, 8.0)),
-                    0.0,
-                    Stroke::new(1.5, Color32::from_rgb(22, 163, 74)),
-                    StrokeKind::Inside,
-                );
-                (Some(vid), sp)
+        let snap_hit: Option<SnapHit> = hover_screen.and_then(|pos| {
+            if !use_snap {
+                return None;
+            }
+            let raw = to_paper(pos);
+            find_best_snap(raw, &snap_points, &snap_edges, 12.0 / f64::from(zoom))
+        });
+        let snapped_hover = hover_screen.map(|pos| {
+            let raw = to_paper(pos);
+            if let Some(hit) = snap_hit {
+                if let Some(edge) = hit.edge {
+                    painter.line_segment(
+                        [to_screen(edge.a), to_screen(edge.b)],
+                        Stroke::new(2.4, Color32::from_rgba_unmultiplied(0, 180, 216, 175)),
+                    );
+                }
+                paint_snap_marker(&painter, to_screen(hit.pos), hit.kind);
+                (Some(hit.view_id), hit.pos)
             } else {
                 (find_view_at(canvas, raw, &view_origin), raw)
             }
         });
 
+        // Commit an active dimension chain immediately via Enter or quick right-click.
+        if !busy
+            && !ui.ctx().egui_wants_keyboard_input()
+            && let ToolStep::DimChain {
+                view_id,
+                points,
+                forced_orient,
+                locked_offset,
+            } = self.drawing_workspace.step.clone()
+            && points.len() >= 2
+            && (ui.input(|i| i.key_pressed(egui::Key::Enter)) || response.secondary_clicked())
+        {
+            let cur = snapped_hover
+                .map(|(_, p)| p)
+                .unwrap_or_else(|| points.last().copied().unwrap_or([0.0, 0.0]));
+            let orient =
+                resolve_chain_orientation(self.drawing_workspace.tool, forced_orient, &points, cur);
+            let (segments, offset_mm) = build_chain_segments(&points, cur, orient, locked_offset);
+            if !segments.is_empty() {
+                *action = Some(EditorAction::AddDimensionChain {
+                    view_id,
+                    segments,
+                    orientation: orient,
+                    offset_mm,
+                });
+            }
+            self.drawing_workspace.step = ToolStep::Idle;
+        }
+
         if let Some((_, cur_paper)) = snapped_hover {
-            let preview_stroke = Stroke::new(1.4, theme::BRAND);
+            let preview_stroke = Stroke::new(1.5, theme::BRAND);
+            let dim_font = FontId::proportional((2.8 * zoom).clamp(9.0, 14.0));
             match (&self.drawing_workspace.tool, &self.drawing_workspace.step) {
                 (DrawTool::AddView, _) => {
                     let ghost = Rect::from_center_size(
@@ -4236,29 +4578,237 @@ impl App {
                 }
                 (
                     DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned,
-                    ToolStep::Point1 { paper_mm, .. },
+                    ToolStep::DimChain {
+                        view_id,
+                        points,
+                        forced_orient,
+                        locked_offset,
+                    },
                 ) => {
-                    painter
-                        .line_segment([to_screen(*paper_mm), to_screen(cur_paper)], preview_stroke);
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == *view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
+                    for pt in points {
+                        let s = to_screen(*pt);
+                        painter.circle_filled(s, 3.8, Color32::from_rgb(22, 163, 74));
+                        painter.circle_stroke(s, 3.8, Stroke::new(1.2, Color32::WHITE));
+                    }
+                    if points.len() == 1
+                        && let Some(&p0) = points.first()
+                    {
+                        // Live tracking line + real-time model measurement pill before 2nd click!
+                        let dx = (cur_paper[0] - p0[0]).abs();
+                        let dy = (cur_paper[1] - p0[1]).abs();
+                        let orient = resolve_chain_orientation(
+                            self.drawing_workspace.tool,
+                            *forced_orient,
+                            &[p0, cur_paper],
+                            cur_paper,
+                        );
+                        let dist_mm = match orient {
+                            DimOrientation::Horizontal => dx * scale,
+                            DimOrientation::Vertical => dy * scale,
+                            _ => dx.hypot(dy) * scale,
+                        };
+                        painter.line_segment([to_screen(p0), to_screen(cur_paper)], preview_stroke);
+                        if dist_mm >= 0.5 {
+                            let mid_s = to_screen([
+                                0.5 * (p0[0] + cur_paper[0]),
+                                0.5 * (p0[1] + cur_paper[1]),
+                            ]);
+                            let tag = format!("{:.0} mm ({})", dist_mm, orient.label());
+                            paint_hud_pill(&painter, mid_s + vec2(0.0, -14.0), &tag, theme::BRAND);
+                        }
+                    } else if points.len() >= 2 {
+                        let orient = resolve_chain_orientation(
+                            self.drawing_workspace.tool,
+                            *forced_orient,
+                            points,
+                            cur_paper,
+                        );
+                        let (segments, offset) =
+                            build_chain_segments(points, cur_paper, orient, *locked_offset);
+                        for (a, b) in &segments {
+                            if let Some((la, lb, model_mm)) =
+                                dimension_geometry(*a, *b, orient, offset, scale)
+                            {
+                                let w0 = witness_segment(*a, la);
+                                let w1 = witness_segment(*b, lb);
+                                painter.line_segment(
+                                    [to_screen(w0[0]), to_screen(w0[1])],
+                                    preview_stroke,
+                                );
+                                painter.line_segment(
+                                    [to_screen(w1[0]), to_screen(w1[1])],
+                                    preview_stroke,
+                                );
+                                painter
+                                    .line_segment([to_screen(la), to_screen(lb)], preview_stroke);
+                                paint_dim_terminators_2d(
+                                    &painter,
+                                    la,
+                                    lb,
+                                    self.drawing_workspace.dim_arrow,
+                                    &to_screen,
+                                    zoom,
+                                    theme::BRAND,
+                                );
+                                let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
+                                let txt = format!(
+                                    "{}{:.*}",
+                                    self.drawing_workspace.dim_prefix,
+                                    usize::from(self.drawing_workspace.dim_decimals.min(3)),
+                                    model_mm
+                                );
+                                let vertical = (lb[1] - la[1]).abs() > (lb[0] - la[0]).abs();
+                                let (pos, align) = if vertical {
+                                    if offset < 0.0 {
+                                        ([mid[0] - 1.8, mid[1]], egui::Align2::RIGHT_CENTER)
+                                    } else {
+                                        ([mid[0] + 1.8, mid[1]], egui::Align2::LEFT_CENTER)
+                                    }
+                                } else {
+                                    ([mid[0], mid[1] + 1.4], egui::Align2::CENTER_BOTTOM)
+                                };
+                                painter.text(
+                                    to_screen(pos),
+                                    align,
+                                    txt,
+                                    dim_font.clone(),
+                                    theme::BRAND,
+                                );
+                            }
+                        }
+                        if snap_hit.is_none() {
+                            paint_hud_pill(
+                                &painter,
+                                to_screen(cur_paper) + vec2(0.0, -18.0),
+                                &format!(
+                                    "Click to place {} seg(s) · {}",
+                                    segments.len(),
+                                    orient.label()
+                                ),
+                                Color32::from_rgb(22, 163, 74),
+                            );
+                        }
+                    }
                 }
                 (
-                    DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned,
-                    ToolStep::DimOffset {
-                        a_paper_mm,
-                        b_paper_mm,
+                    DrawTool::DimAngular,
+                    ToolStep::DimAngular {
+                        vertex,
+                        ray_a,
+                        ray_b,
                         ..
                     },
                 ) => {
-                    let orient = dim_orientation_for(self.drawing_workspace.tool);
-                    let offset = compute_dim_offset(*a_paper_mm, *b_paper_mm, cur_paper, orient);
-                    if let Some((la, lb, _)) =
-                        dimension_geometry(*a_paper_mm, *b_paper_mm, orient, offset, 1.0)
-                    {
-                        painter
-                            .line_segment([to_screen(*a_paper_mm), to_screen(la)], preview_stroke);
-                        painter
-                            .line_segment([to_screen(*b_paper_mm), to_screen(lb)], preview_stroke);
-                        painter.line_segment([to_screen(la), to_screen(lb)], preview_stroke);
+                    painter.circle_filled(to_screen(*vertex), 3.8, Color32::from_rgb(22, 163, 74));
+                    match (ray_a, ray_b) {
+                        (None, _) => {
+                            painter.line_segment(
+                                [to_screen(*vertex), to_screen(cur_paper)],
+                                preview_stroke,
+                            );
+                        }
+                        (Some(ra), None) => {
+                            painter
+                                .line_segment([to_screen(*vertex), to_screen(*ra)], preview_stroke);
+                            painter.line_segment(
+                                [to_screen(*vertex), to_screen(cur_paper)],
+                                preview_stroke,
+                            );
+                            if let Some(geom) = angular_dim_geometry(*vertex, *ra, cur_paper, 12.0)
+                            {
+                                let pts: Vec<Pos2> =
+                                    geom.arc_points.iter().map(|p| to_screen(*p)).collect();
+                                painter.add(egui::Shape::line(pts, preview_stroke));
+                                paint_hud_pill(
+                                    &painter,
+                                    to_screen(geom.label_pos),
+                                    &format!("{:.1}°", geom.angle_deg),
+                                    theme::BRAND,
+                                );
+                            }
+                        }
+                        (Some(ra), Some(rb)) => {
+                            let r = (cur_paper[0] - vertex[0])
+                                .hypot(cur_paper[1] - vertex[1])
+                                .clamp(5.0, 120.0);
+                            if let Some(geom) = angular_dim_geometry(*vertex, *ra, *rb, r) {
+                                let w0 = witness_segment(*ra, geom.arc_start);
+                                let w1 = witness_segment(*rb, geom.arc_end);
+                                painter.line_segment(
+                                    [to_screen(w0[0]), to_screen(w0[1])],
+                                    preview_stroke,
+                                );
+                                painter.line_segment(
+                                    [to_screen(w1[0]), to_screen(w1[1])],
+                                    preview_stroke,
+                                );
+                                let pts: Vec<Pos2> =
+                                    geom.arc_points.iter().map(|p| to_screen(*p)).collect();
+                                painter.add(egui::Shape::line(pts, preview_stroke));
+                                painter.text(
+                                    to_screen(geom.label_pos),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{:.1}°", geom.angle_deg),
+                                    dim_font,
+                                    theme::BRAND,
+                                );
+                            }
+                        }
+                    }
+                }
+                (
+                    DrawTool::DimRadial,
+                    ToolStep::DimRadial {
+                        view_id,
+                        center,
+                        rim,
+                        is_diameter,
+                    },
+                ) => {
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == *view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
+                    painter.circle_filled(to_screen(*center), 3.8, Color32::from_rgb(22, 163, 74));
+                    let r_pt = rim.unwrap_or(cur_paper);
+                    let r = (r_pt[0] - center[0]).hypot(r_pt[1] - center[1]);
+                    if r > 0.1 {
+                        painter.circle_stroke(
+                            to_screen(*center),
+                            (r as f32) * zoom,
+                            preview_stroke,
+                        );
+                        let ext = if rim.is_some() {
+                            ((cur_paper[0] - center[0]).hypot(cur_paper[1] - center[1]) - r)
+                                .clamp(4.0, 80.0)
+                        } else {
+                            8.0
+                        };
+                        if let Some(geom) =
+                            radial_dim_geometry(*center, r_pt, ext, *is_diameter, scale)
+                        {
+                            painter.line_segment(
+                                [to_screen(geom.line_start), to_screen(geom.line_end)],
+                                preview_stroke,
+                            );
+                            painter.line_segment(
+                                [to_screen(geom.line_end), to_screen(geom.shelf_end)],
+                                preview_stroke,
+                            );
+                            let sym = if *is_diameter { "Ø" } else { "R" };
+                            paint_hud_pill(
+                                &painter,
+                                to_screen(geom.line_end) + vec2(0.0, -14.0),
+                                &format!("{sym}{:.0}", geom.model_mm),
+                                theme::BRAND,
+                            );
+                        }
                     }
                 }
                 (
@@ -4327,6 +4877,111 @@ impl App {
             painter.galley(banner_rect.min + pad, galley, Color32::WHITE);
         }
 
+        // 10c. Floating quick-action bar when a dimension is selected (BIMCraft-style: + Chain, H/V/Align, EQ, Delete).
+        if self.drawing_workspace.tool == DrawTool::Select
+            && !busy
+            && let Some(SheetSelection::Dimension(sel_id)) = self.drawing_workspace.selected.clone()
+            && let Some(dim) = canvas.extras.dimensions.iter().find(|d| d.id == sel_id)
+        {
+            let dim_clone = dim.clone();
+            let bar_pos = pos2(rect.center().x - 150.0, rect.top() + 10.0);
+            egui::Area::new(egui::Id::unique("dim-quick-bar"))
+                .fixed_pos(bar_pos)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 235))
+                        .stroke(Stroke::new(1.0, theme::BRAND))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if dim_clone.orientation.is_linear() {
+                                    if ui
+                                        .small_button("+ Chain")
+                                        .on_hover_text(
+                                            "Continue this dimension chain at the same line offset",
+                                        )
+                                        .clicked()
+                                        && let Some(view) =
+                                            canvas.views.iter().find(|v| v.id == dim_clone.view_id)
+                                    {
+                                        let orig = view_origin(view);
+                                        let end_pt = [
+                                            orig[0] + dim_clone.to_rel_mm[0],
+                                            orig[1] + dim_clone.to_rel_mm[1],
+                                        ];
+                                        self.drawing_workspace.tool = match dim_clone.orientation {
+                                            DimOrientation::Horizontal => DrawTool::DimHorizontal,
+                                            DimOrientation::Vertical => DrawTool::DimVertical,
+                                            _ => DrawTool::DimAligned,
+                                        };
+                                        self.drawing_workspace.step = ToolStep::DimChain {
+                                            view_id: dim_clone.view_id,
+                                            points: vec![end_pt],
+                                            forced_orient: Some(dim_clone.orientation),
+                                            locked_offset: Some(dim_clone.offset_mm),
+                                        };
+                                    }
+                                    for (lbl, o) in [
+                                        ("H", DimOrientation::Horizontal),
+                                        ("V", DimOrientation::Vertical),
+                                        ("Align", DimOrientation::Aligned),
+                                    ] {
+                                        let active = dim_clone.orientation == o;
+                                        if ui.selectable_label(active, lbl).clicked() && !active {
+                                            *action = Some(EditorAction::QuickUpdateDimension {
+                                                id: dim_clone.id.clone(),
+                                                orientation: Some(o),
+                                                toggle_eq: false,
+                                            });
+                                        }
+                                    }
+                                    let is_eq = dim_clone.override_text.trim() == "EQ";
+                                    if ui
+                                        .selectable_label(is_eq, "EQ")
+                                        .on_hover_text("Toggle EQ equal-spacing label")
+                                        .clicked()
+                                    {
+                                        *action = Some(EditorAction::QuickUpdateDimension {
+                                            id: dim_clone.id.clone(),
+                                            orientation: None,
+                                            toggle_eq: true,
+                                        });
+                                    }
+                                } else if matches!(
+                                    dim_clone.orientation,
+                                    DimOrientation::Radial | DimOrientation::Diameter
+                                ) {
+                                    for (lbl, o) in [
+                                        ("Ø", DimOrientation::Diameter),
+                                        ("R", DimOrientation::Radial),
+                                    ] {
+                                        let active = dim_clone.orientation == o;
+                                        if ui.selectable_label(active, lbl).clicked() && !active {
+                                            *action = Some(EditorAction::QuickUpdateDimension {
+                                                id: dim_clone.id.clone(),
+                                                orientation: Some(o),
+                                                toggle_eq: false,
+                                            });
+                                        }
+                                    }
+                                }
+                                ui.separator();
+                                if ui
+                                    .small_button("Del")
+                                    .on_hover_text("Delete dimension segment (Del)")
+                                    .clicked()
+                                {
+                                    *action =
+                                        Some(EditorAction::DeleteDimension(dim_clone.id.clone()));
+                                }
+                            });
+                        });
+                });
+        }
+
         // Cursor hint when hovering/dragging movable sheet objects in Select mode.
         if self.drawing_workspace.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -4335,7 +4990,17 @@ impl App {
             && let Some(hover) = response.hover_pos()
         {
             let p = to_paper(hover);
-            if hit_test_table(canvas, p).is_some()
+            if hit_test_dimension_anchor(
+                canvas,
+                self.drawing_workspace.selected.as_ref(),
+                p,
+                8.5 / f64::from(zoom),
+                &view_origin,
+            )
+            .is_some()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            } else if hit_test_table(canvas, p).is_some()
                 || hit_test_dimension_ref(canvas, p, &view_origin).is_some()
                 || hit_test_mark_ref(canvas, p, &view_origin).is_some()
                 || hit_test_view(canvas, p, &view_origin).is_some()
@@ -4344,7 +5009,7 @@ impl App {
             }
         }
 
-        // 11. Direct manipulation drag: Pan, Table, Dimension offset, Mark label, or View!
+        // 11. Direct manipulation drag: Pan, Dim Anchor Retarget, Table, Dimension offset, Mark, or View!
         let pan_button = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down());
         if response.drag_started() {
             if let Some(pointer) = response.interact_pointer_pos() {
@@ -4354,7 +5019,19 @@ impl App {
                     });
                 } else if self.drawing_workspace.tool == DrawTool::Select && !busy {
                     let p = to_paper(pointer);
-                    if let Some(tbl) = hit_test_table(canvas, p) {
+                    if let Some((dim_id, view_id, is_end)) = hit_test_dimension_anchor(
+                        canvas,
+                        self.drawing_workspace.selected.as_ref(),
+                        p,
+                        8.5 / f64::from(zoom),
+                        &view_origin,
+                    ) {
+                        self.drawing_workspace.drag = Some(CanvasDrag::MoveDimAnchor {
+                            id: dim_id,
+                            view_id,
+                            is_end,
+                        });
+                    } else if let Some(tbl) = hit_test_table(canvas, p) {
                         self.drawing_workspace.selected =
                             Some(SheetSelection::Table(tbl.id.clone()));
                         self.drawing_workspace.drag = Some(CanvasDrag::MoveTable {
@@ -4370,8 +5047,12 @@ impl App {
                             Some(SheetSelection::Dimension(dim.id.clone()));
                         self.drawing_workspace.drag = Some(CanvasDrag::MoveDim {
                             id: dim.id.clone(),
+                            view_id: dim.view_id,
                             a_paper: [orig[0] + dim.from_rel_mm[0], orig[1] + dim.from_rel_mm[1]],
                             b_paper: [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]],
+                            vertex_paper: dim
+                                .vertex_rel_mm
+                                .map(|v| [orig[0] + v[0], orig[1] + v[1]]),
                             orientation: dim.orientation,
                         });
                     } else if let Some(mark) = hit_test_mark_ref(canvas, p, &view_origin) {
@@ -4457,16 +5138,106 @@ impl App {
                 }
                 Some(CanvasDrag::MoveDim {
                     id,
+                    view_id,
                     a_paper,
                     b_paper,
+                    vertex_paper,
                     orientation,
-                    ..
                 }) => {
                     let cur = to_paper(pointer);
-                    let off = (compute_dim_offset(*a_paper, *b_paper, cur, *orientation) * 10.0)
-                        .round()
-                        / 10.0;
+                    let mut off = match orientation {
+                        DimOrientation::Angular => {
+                            let v = vertex_paper.unwrap_or(*a_paper);
+                            (cur[0] - v[0]).hypot(cur[1] - v[1]).clamp(4.0, 150.0)
+                        }
+                        DimOrientation::Radial | DimOrientation::Diameter => {
+                            let r = (b_paper[0] - a_paper[0]).hypot(b_paper[1] - a_paper[1]);
+                            ((cur[0] - a_paper[0]).hypot(cur[1] - a_paper[1]) - r).clamp(3.0, 100.0)
+                        }
+                        _ => compute_dim_offset(*a_paper, *b_paper, cur, *orientation),
+                    };
+                    // Snap linear dimension lines to sibling dimensions in the same view so chains align!
+                    if orientation.is_linear()
+                        && let Some(view) = canvas.views.iter().find(|v| v.id == *view_id)
+                        && let Some((cur_la, cur_lb, _)) =
+                            dimension_geometry(*a_paper, *b_paper, *orientation, off, 1.0)
+                    {
+                        let orig = view_origin(view);
+                        for other in &canvas.extras.dimensions {
+                            if other.id == *id
+                                || other.view_id != *view_id
+                                || other.orientation != *orientation
+                            {
+                                continue;
+                            }
+                            let oa = [
+                                orig[0] + other.from_rel_mm[0],
+                                orig[1] + other.from_rel_mm[1],
+                            ];
+                            let ob = [orig[0] + other.to_rel_mm[0], orig[1] + other.to_rel_mm[1]];
+                            if let Some((ola, olb, _)) =
+                                dimension_geometry(oa, ob, other.orientation, other.offset_mm, 1.0)
+                            {
+                                match orientation {
+                                    DimOrientation::Horizontal
+                                        if (cur_la[1] - ola[1]).abs() <= 2.5 =>
+                                    {
+                                        let base_y = if ola[1] >= 0.5 * (a_paper[1] + b_paper[1]) {
+                                            a_paper[1].max(b_paper[1])
+                                        } else {
+                                            a_paper[1].min(b_paper[1])
+                                        };
+                                        off = ola[1] - base_y;
+                                        let x0 = cur_la[0].min(cur_lb[0]).min(ola[0]).min(olb[0]);
+                                        let x1 = cur_la[0].max(cur_lb[0]).max(ola[0]).max(olb[0]);
+                                        painter.line_segment(
+                                            [to_screen([x0, ola[1]]), to_screen([x1, ola[1]])],
+                                            Stroke::new(0.9, Color32::from_rgb(59, 130, 246)),
+                                        );
+                                        break;
+                                    }
+                                    DimOrientation::Vertical
+                                        if (cur_la[0] - ola[0]).abs() <= 2.5 =>
+                                    {
+                                        let base_x = if ola[0] >= 0.5 * (a_paper[0] + b_paper[0]) {
+                                            a_paper[0].max(b_paper[0])
+                                        } else {
+                                            a_paper[0].min(b_paper[0])
+                                        };
+                                        off = ola[0] - base_x;
+                                        let y0 = cur_la[1].min(cur_lb[1]).min(ola[1]).min(olb[1]);
+                                        let y1 = cur_la[1].max(cur_lb[1]).max(ola[1]).max(olb[1]);
+                                        painter.line_segment(
+                                            [to_screen([ola[0], y0]), to_screen([ola[0], y1])],
+                                            Stroke::new(0.9, Color32::from_rgb(59, 130, 246)),
+                                        );
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    off = (off * 10.0).round() / 10.0;
                     self.drawing_workspace.pending_dim_offset = Some((id.clone(), off));
+                }
+                Some(CanvasDrag::MoveDimAnchor {
+                    id,
+                    view_id,
+                    is_end,
+                }) => {
+                    let target = snapped_hover
+                        .map(|(_, p)| p)
+                        .unwrap_or_else(|| to_paper(pointer));
+                    if let Some(view) = canvas.views.iter().find(|v| v.id == *view_id) {
+                        let orig = view_origin(view);
+                        let rel = [
+                            ((target[0] - orig[0]) * 10.0).round() / 10.0,
+                            ((target[1] - orig[1]) * 10.0).round() / 10.0,
+                        ];
+                        self.drawing_workspace.pending_dim_anchor =
+                            Some((id.clone(), *is_end, rel));
+                    }
                 }
                 Some(CanvasDrag::MoveMark {
                     id,
@@ -4502,6 +5273,17 @@ impl App {
                         *action = Some(EditorAction::MoveDimension(id, off));
                     }
                 }
+                Some(CanvasDrag::MoveDimAnchor { id, is_end, .. }) => {
+                    if let Some((_, _, new_rel_mm)) =
+                        self.drawing_workspace.pending_dim_anchor.take()
+                    {
+                        *action = Some(EditorAction::RetargetDimensionAnchor {
+                            id,
+                            is_end,
+                            new_rel_mm,
+                        });
+                    }
+                }
                 Some(CanvasDrag::MoveMark { id, .. }) => {
                     if let Some((_, rel)) = self.drawing_workspace.pending_mark_pos.take() {
                         *action = Some(EditorAction::MoveMark(id, rel));
@@ -4520,15 +5302,26 @@ impl App {
                 let p = to_paper(click_screen);
                 (find_view_at(canvas, p, &view_origin), p)
             });
-            self.handle_canvas_click(canvas, hit_view, click_paper, &view_origin, action);
+            self.handle_canvas_click(
+                canvas,
+                hit_view,
+                click_paper,
+                snap_hit.is_some(),
+                &snap_circles,
+                &view_origin,
+                action,
+            );
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_canvas_click(
         &mut self,
         canvas: &DrawingCanvas,
         hit_view: Option<DrawingViewId>,
         click_paper: [f64; 2],
+        has_snap: bool,
+        snap_circles: &[SnapCircle],
         view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
         action: &mut Option<EditorAction>,
     ) {
@@ -4712,51 +5505,231 @@ impl App {
                 _ => ws.step = ToolStep::Idle,
             },
             DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned => {
+                let default_forced = match ws.tool {
+                    DrawTool::DimHorizontal => Some(DimOrientation::Horizontal),
+                    DrawTool::DimVertical => Some(DimOrientation::Vertical),
+                    _ => None,
+                };
                 match ws.step.clone() {
                     ToolStep::Idle => {
                         if let Some(vid) = hit_view {
-                            ws.step = ToolStep::Point1 {
-                                view_id: Some(vid),
-                                paper_mm: click_paper,
+                            ws.step = ToolStep::DimChain {
+                                view_id: vid,
+                                points: vec![click_paper],
+                                forced_orient: default_forced,
+                                locked_offset: None,
                             };
                         } else {
-                            ws.note = Some(Err("Click a vertex inside a drawing view.".into()));
+                            ws.note = Some(Err("Click a reference inside a drawing view.".into()));
                         }
                     }
-                    ToolStep::Point1 {
-                        view_id: Some(vid),
-                        paper_mm: a,
-                    } => {
-                        if (click_paper[0] - a[0]).hypot(click_paper[1] - a[1]) < 0.2 {
-                            ws.note = Some(Err("Pick a distinct second point.".into()));
-                            return;
-                        }
-                        ws.step = ToolStep::DimOffset {
-                            view_id: vid,
-                            a_paper_mm: a,
-                            b_paper_mm: click_paper,
-                        };
-                    }
-                    ToolStep::DimOffset {
+                    ToolStep::DimChain {
                         view_id,
-                        a_paper_mm,
-                        b_paper_mm,
+                        mut points,
+                        forced_orient,
+                        locked_offset,
                     } => {
-                        let orient = dim_orientation_for(ws.tool);
-                        let offset =
-                            compute_dim_offset(a_paper_mm, b_paper_mm, click_paper, orient);
-                        *action = Some(EditorAction::AddDimension {
-                            view_id,
-                            a_paper_mm,
-                            b_paper_mm,
-                            orientation: orient,
-                            offset_mm: (offset * 10.0).round() / 10.0,
-                        });
-                        ws.step = ToolStep::Idle;
+                        if points.len() < 2 {
+                            let same = points.iter().any(|p| {
+                                (click_paper[0] - p[0]).hypot(click_paper[1] - p[1]) < 0.2
+                            });
+                            if same {
+                                ws.note = Some(Err("Pick a distinct second reference.".into()));
+                                return;
+                            }
+                            points.push(click_paper);
+                            // When continuing an existing dimension with a locked offset, allow
+                            // chaining more points or clicking empty space to place immediately.
+                            ws.step = ToolStep::DimChain {
+                                view_id,
+                                points,
+                                forced_orient,
+                                locked_offset,
+                            };
+                        } else {
+                            // If clicking a new distinct snapped reference inside the same view,
+                            // extend the chain; otherwise (empty space click) place all segments!
+                            let distinct = points.iter().all(|p| {
+                                (click_paper[0] - p[0]).hypot(click_paper[1] - p[1]) >= 0.4
+                            });
+                            if has_snap && hit_view == Some(view_id) && distinct {
+                                points.push(click_paper);
+                                ws.step = ToolStep::DimChain {
+                                    view_id,
+                                    points,
+                                    forced_orient,
+                                    locked_offset,
+                                };
+                            } else {
+                                let orient = resolve_chain_orientation(
+                                    ws.tool,
+                                    forced_orient,
+                                    &points,
+                                    click_paper,
+                                );
+                                let (segments, offset_mm) = build_chain_segments(
+                                    &points,
+                                    click_paper,
+                                    orient,
+                                    locked_offset,
+                                );
+                                if !segments.is_empty() {
+                                    *action = Some(EditorAction::AddDimensionChain {
+                                        view_id,
+                                        segments,
+                                        orientation: orient,
+                                        offset_mm,
+                                    });
+                                }
+                                ws.step = ToolStep::Idle;
+                            }
+                        }
                     }
                     _ => ws.step = ToolStep::Idle,
                 }
             }
+            DrawTool::DimAngular => match ws.step.clone() {
+                ToolStep::Idle => {
+                    if let Some(vid) = hit_view {
+                        ws.step = ToolStep::DimAngular {
+                            view_id: vid,
+                            vertex: click_paper,
+                            ray_a: None,
+                            ray_b: None,
+                        };
+                    } else {
+                        ws.note = Some(Err("Click an angle vertex inside a drawing view.".into()));
+                    }
+                }
+                ToolStep::DimAngular {
+                    view_id,
+                    vertex,
+                    ray_a: None,
+                    ..
+                } => {
+                    if (click_paper[0] - vertex[0]).hypot(click_paper[1] - vertex[1]) < 0.2 {
+                        return;
+                    }
+                    ws.step = ToolStep::DimAngular {
+                        view_id,
+                        vertex,
+                        ray_a: Some(click_paper),
+                        ray_b: None,
+                    };
+                }
+                ToolStep::DimAngular {
+                    view_id,
+                    vertex,
+                    ray_a: Some(ra),
+                    ray_b: None,
+                } => {
+                    if (click_paper[0] - vertex[0]).hypot(click_paper[1] - vertex[1]) < 0.2 {
+                        return;
+                    }
+                    ws.step = ToolStep::DimAngular {
+                        view_id,
+                        vertex,
+                        ray_a: Some(ra),
+                        ray_b: Some(click_paper),
+                    };
+                }
+                ToolStep::DimAngular {
+                    view_id,
+                    vertex,
+                    ray_a: Some(ra),
+                    ray_b: Some(rb),
+                } => {
+                    let r = ((click_paper[0] - vertex[0]).hypot(click_paper[1] - vertex[1]) * 10.0)
+                        .round()
+                        / 10.0;
+                    *action = Some(EditorAction::AddAngularDimension {
+                        view_id,
+                        vertex_paper_mm: vertex,
+                        a_paper_mm: ra,
+                        b_paper_mm: rb,
+                        radius_mm: r.clamp(4.0, 150.0),
+                    });
+                    ws.step = ToolStep::Idle;
+                }
+                _ => ws.step = ToolStep::Idle,
+            },
+            DrawTool::DimRadial => match ws.step.clone() {
+                ToolStep::Idle => {
+                    if let Some(vid) = hit_view {
+                        // 1-click bolt-hole shortcut: if clicking on a detected hole centre,
+                        // pre-fill both centre and rim so the next click places the leader!
+                        if let Some(circle) = snap_circles.iter().find(|c| {
+                            c.view_id == vid
+                                && (c.center[0] - click_paper[0])
+                                    .hypot(c.center[1] - click_paper[1])
+                                    <= 0.8
+                        }) {
+                            let rim = [
+                                circle.center[0] + circle.radius * 0.707,
+                                circle.center[1] + circle.radius * 0.707,
+                            ];
+                            ws.step = ToolStep::DimRadial {
+                                view_id: vid,
+                                center: circle.center,
+                                rim: Some(rim),
+                                is_diameter: true,
+                            };
+                        } else {
+                            ws.step = ToolStep::DimRadial {
+                                view_id: vid,
+                                center: click_paper,
+                                rim: None,
+                                is_diameter: true,
+                            };
+                        }
+                    } else {
+                        ws.note = Some(Err("Click a circle centre inside a drawing view.".into()));
+                    }
+                }
+                ToolStep::DimRadial {
+                    view_id,
+                    center,
+                    rim: None,
+                    is_diameter,
+                } => {
+                    if (click_paper[0] - center[0]).hypot(click_paper[1] - center[1]) < 0.15 {
+                        return;
+                    }
+                    ws.step = ToolStep::DimRadial {
+                        view_id,
+                        center,
+                        rim: Some(click_paper),
+                        is_diameter,
+                    };
+                }
+                ToolStep::DimRadial {
+                    view_id,
+                    center,
+                    rim: Some(rim),
+                    is_diameter,
+                } => {
+                    let r = (rim[0] - center[0]).hypot(rim[1] - center[1]);
+                    // Aim the leader towards the placement click while preserving exact radius.
+                    let dx = click_paper[0] - center[0];
+                    let dy = click_paper[1] - center[1];
+                    let dist = dx.hypot(dy);
+                    let final_rim = if dist > 0.2 {
+                        [center[0] + (dx / dist) * r, center[1] + (dy / dist) * r]
+                    } else {
+                        rim
+                    };
+                    let offset_mm = (((dist - r).clamp(4.0, 80.0)) * 10.0).round() / 10.0;
+                    *action = Some(EditorAction::AddRadialDimension {
+                        view_id,
+                        center_paper_mm: center,
+                        rim_paper_mm: final_rim,
+                        is_diameter,
+                        offset_mm,
+                    });
+                    ws.step = ToolStep::Idle;
+                }
+                _ => ws.step = ToolStep::Idle,
+            },
             DrawTool::AddMark => match ws.step.clone() {
                 ToolStep::Idle => {
                     if let Some(vid) = hit_view
@@ -5469,6 +6442,42 @@ impl App {
                     self.commit_extras(dir, extras, false, "Dimension moved.");
                 }
             }
+            EditorAction::RetargetDimensionAnchor {
+                id,
+                is_end,
+                new_rel_mm,
+            } => {
+                let mut extras = canvas.extras.clone();
+                if let Some(dim) = extras.dimensions.iter_mut().find(|d| d.id == id) {
+                    if is_end {
+                        dim.to_rel_mm = new_rel_mm;
+                    } else {
+                        dim.from_rel_mm = new_rel_mm;
+                    }
+                    self.commit_extras(dir, extras, false, "Dimension anchor updated.");
+                }
+            }
+            EditorAction::QuickUpdateDimension {
+                id,
+                orientation,
+                toggle_eq,
+            } => {
+                let mut extras = canvas.extras.clone();
+                if let Some(dim) = extras.dimensions.iter_mut().find(|d| d.id == id) {
+                    if let Some(o) = orientation {
+                        dim.orientation = o;
+                    }
+                    if toggle_eq {
+                        if dim.override_text.trim() == "EQ" {
+                            dim.override_text.clear();
+                        } else {
+                            dim.override_text = "EQ".into();
+                        }
+                    }
+                    self.drawing_workspace.dim_edit_id = None;
+                    self.commit_extras(dir, extras, false, "Dimension updated.");
+                }
+            }
             EditorAction::MoveMark(id, text_rel_mm) => {
                 let mut extras = canvas.extras.clone();
                 if let Some(mark) = extras.marks.iter_mut().find(|m| m.id == id) {
@@ -5641,20 +6650,64 @@ impl App {
                     "View deleted.",
                 );
             }
-            EditorAction::AddDimension {
+            EditorAction::AddDimensionChain {
                 view_id,
-                a_paper_mm,
-                b_paper_mm,
+                segments,
                 orientation,
                 offset_mm,
             } => {
                 if let Some(view) = canvas.views.iter().find(|v| v.id == view_id) {
                     let mut extras = canvas.extras.clone();
-                    let next_id = format!("dim-{}", extras.dimensions.len() + 1);
+                    let mut last_id = None;
+                    for (a_paper_mm, b_paper_mm) in segments {
+                        let next_id = next_dim_id(&extras.dimensions);
+                        extras.dimensions.push(ViewDimension {
+                            id: next_id.clone(),
+                            view_id,
+                            orientation,
+                            from_rel_mm: [
+                                a_paper_mm[0] - view.origin[0],
+                                a_paper_mm[1] - view.origin[1],
+                            ],
+                            to_rel_mm: [
+                                b_paper_mm[0] - view.origin[0],
+                                b_paper_mm[1] - view.origin[1],
+                            ],
+                            vertex_rel_mm: None,
+                            offset_mm,
+                            decimal_places: self.drawing_workspace.dim_decimals,
+                            prefix: self.drawing_workspace.dim_prefix.clone(),
+                            suffix: String::new(),
+                            units: self.drawing_workspace.dim_units,
+                            arrow_style: self.drawing_workspace.dim_arrow,
+                            text_height_mm: 2.8,
+                            text_placement: DimTextPlacement::Above,
+                            show_value: true,
+                            override_text: String::new(),
+                            fixed: false,
+                        });
+                        last_id = Some(next_id);
+                    }
+                    if let Some(id) = last_id {
+                        self.drawing_workspace.selected = Some(SheetSelection::Dimension(id));
+                    }
+                    self.commit_extras(dir, extras, false, "Dimension chain added.");
+                }
+            }
+            EditorAction::AddAngularDimension {
+                view_id,
+                vertex_paper_mm,
+                a_paper_mm,
+                b_paper_mm,
+                radius_mm,
+            } => {
+                if let Some(view) = canvas.views.iter().find(|v| v.id == view_id) {
+                    let mut extras = canvas.extras.clone();
+                    let next_id = next_dim_id(&extras.dimensions);
                     extras.dimensions.push(ViewDimension {
-                        id: next_id,
+                        id: next_id.clone(),
                         view_id,
-                        orientation,
+                        orientation: DimOrientation::Angular,
                         from_rel_mm: [
                             a_paper_mm[0] - view.origin[0],
                             a_paper_mm[1] - view.origin[1],
@@ -5663,9 +6716,56 @@ impl App {
                             b_paper_mm[0] - view.origin[0],
                             b_paper_mm[1] - view.origin[1],
                         ],
+                        vertex_rel_mm: Some([
+                            vertex_paper_mm[0] - view.origin[0],
+                            vertex_paper_mm[1] - view.origin[1],
+                        ]),
+                        offset_mm: radius_mm,
+                        decimal_places: 1,
+                        prefix: String::new(),
+                        suffix: "°".into(),
+                        units: self.drawing_workspace.dim_units,
+                        arrow_style: self.drawing_workspace.dim_arrow,
+                        text_height_mm: 2.8,
+                        text_placement: DimTextPlacement::Above,
+                        show_value: true,
+                        override_text: String::new(),
+                        fixed: false,
+                    });
+                    self.drawing_workspace.selected = Some(SheetSelection::Dimension(next_id));
+                    self.commit_extras(dir, extras, false, "Angular dimension added.");
+                }
+            }
+            EditorAction::AddRadialDimension {
+                view_id,
+                center_paper_mm,
+                rim_paper_mm,
+                is_diameter,
+                offset_mm,
+            } => {
+                if let Some(view) = canvas.views.iter().find(|v| v.id == view_id) {
+                    let mut extras = canvas.extras.clone();
+                    let next_id = next_dim_id(&extras.dimensions);
+                    extras.dimensions.push(ViewDimension {
+                        id: next_id.clone(),
+                        view_id,
+                        orientation: if is_diameter {
+                            DimOrientation::Diameter
+                        } else {
+                            DimOrientation::Radial
+                        },
+                        from_rel_mm: [
+                            center_paper_mm[0] - view.origin[0],
+                            center_paper_mm[1] - view.origin[1],
+                        ],
+                        to_rel_mm: [
+                            rim_paper_mm[0] - view.origin[0],
+                            rim_paper_mm[1] - view.origin[1],
+                        ],
+                        vertex_rel_mm: None,
                         offset_mm,
                         decimal_places: self.drawing_workspace.dim_decimals,
-                        prefix: self.drawing_workspace.dim_prefix.clone(),
+                        prefix: String::new(),
                         suffix: String::new(),
                         units: self.drawing_workspace.dim_units,
                         arrow_style: self.drawing_workspace.dim_arrow,
@@ -5675,7 +6775,8 @@ impl App {
                         override_text: String::new(),
                         fixed: false,
                     });
-                    self.commit_extras(dir, extras, false, "Dimension added.");
+                    self.drawing_workspace.selected = Some(SheetSelection::Dimension(next_id));
+                    self.commit_extras(dir, extras, false, "Radial/diameter dimension added.");
                 }
             }
             EditorAction::DeleteDimension(id) => {
@@ -5951,6 +7052,16 @@ enum EditorAction {
     MoveTable(String, [f64; 2]),
     AlignTable(String, TableAnchor),
     MoveDimension(String, f64),
+    RetargetDimensionAnchor {
+        id: String,
+        is_end: bool,
+        new_rel_mm: [f64; 2],
+    },
+    QuickUpdateDimension {
+        id: String,
+        orientation: Option<DimOrientation>,
+        toggle_eq: bool,
+    },
     MoveMark(String, [f64; 2]),
     AddView {
         plane: String,
@@ -5976,11 +7087,24 @@ enum EditorAction {
         origin: [f64; 2],
     },
     DeleteView(DrawingViewId),
-    AddDimension {
+    AddDimensionChain {
         view_id: DrawingViewId,
+        segments: Vec<([f64; 2], [f64; 2])>,
+        orientation: DimOrientation,
+        offset_mm: f64,
+    },
+    AddAngularDimension {
+        view_id: DrawingViewId,
+        vertex_paper_mm: [f64; 2],
         a_paper_mm: [f64; 2],
         b_paper_mm: [f64; 2],
-        orientation: DimOrientation,
+        radius_mm: f64,
+    },
+    AddRadialDimension {
+        view_id: DrawingViewId,
+        center_paper_mm: [f64; 2],
+        rim_paper_mm: [f64; 2],
+        is_diameter: bool,
         offset_mm: f64,
     },
     DeleteDimension(String),
@@ -6473,12 +7597,553 @@ fn screen_to_paper(s: Pos2, center: Pos2, pan: [f64; 2], zoom: f32) -> [f64; 2] 
     ]
 }
 
-fn dim_orientation_for(tool: DrawTool) -> DimOrientation {
-    match tool {
-        DrawTool::DimHorizontal => DimOrientation::Horizontal,
-        DrawTool::DimVertical => DimOrientation::Vertical,
-        _ => DimOrientation::Aligned,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapKind {
+    Grid,
+    Center,
+    End,
+    Mid,
+    Edge,
+}
+
+impl SnapKind {
+    const fn priority(self) -> u8 {
+        match self {
+            Self::Grid => 0,
+            Self::Center => 1,
+            Self::End => 2,
+            Self::Mid => 3,
+            Self::Edge => 4,
+        }
     }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Grid",
+            Self::Center => "Center",
+            Self::End => "End",
+            Self::Mid => "Mid",
+            Self::Edge => "Edge",
+        }
+    }
+
+    const fn color(self) -> Color32 {
+        match self {
+            Self::Grid => Color32::from_rgb(14, 116, 144),
+            Self::Center => Color32::from_rgb(0, 180, 216),
+            Self::End => Color32::from_rgb(22, 163, 74),
+            Self::Mid => Color32::from_rgb(217, 119, 6),
+            Self::Edge => Color32::from_rgb(2, 132, 199),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SnapPoint {
+    view_id: DrawingViewId,
+    pos: [f64; 2],
+    kind: SnapKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SnapEdge {
+    view_id: DrawingViewId,
+    a: [f64; 2],
+    b: [f64; 2],
+    is_grid: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SnapCircle {
+    view_id: DrawingViewId,
+    center: [f64; 2],
+    radius: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SnapHit {
+    view_id: DrawingViewId,
+    pos: [f64; 2],
+    kind: SnapKind,
+    edge: Option<SnapEdge>,
+}
+
+fn push_edge_snaps(
+    view_id: DrawingViewId,
+    a: [f64; 2],
+    b: [f64; 2],
+    points: &mut Vec<SnapPoint>,
+    edges: &mut Vec<SnapEdge>,
+) {
+    points.push(SnapPoint {
+        view_id,
+        pos: a,
+        kind: SnapKind::End,
+    });
+    points.push(SnapPoint {
+        view_id,
+        pos: b,
+        kind: SnapKind::End,
+    });
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    if len >= 0.4 {
+        points.push(SnapPoint {
+            view_id,
+            pos: [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])],
+            kind: SnapKind::Mid,
+        });
+        edges.push(SnapEdge {
+            view_id,
+            a,
+            b,
+            is_grid: false,
+        });
+    }
+}
+
+/// Detects circular bolt-hole loops (closed polygons of 8..=48 short segments with uniform radius)
+/// and registers their exact centres for `Center` snap and 1-click `Ø / R` dimensioning.
+fn detect_circle_snaps(
+    view_id: DrawingViewId,
+    edges: &[([f64; 2], [f64; 2])],
+    points: &mut Vec<SnapPoint>,
+    circles: &mut Vec<SnapCircle>,
+) {
+    // Only short edges can belong to circular bolt-hole approximations.
+    let short: Vec<([f64; 2], [f64; 2])> = edges
+        .iter()
+        .copied()
+        .filter(|(a, b)| {
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            (0.05..=3.0).contains(&l)
+        })
+        .take(512)
+        .collect();
+    let n = short.len();
+    if n < 8 {
+        return;
+    }
+    let mut visited = vec![false; n];
+    let tol = 0.08;
+    for start in 0..n {
+        if visited.get(start).copied().unwrap_or(true) {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut comp_pts: Vec<[f64; 2]> = Vec::new();
+        let mut comp_edges = 0usize;
+        if let Some(slot) = visited.get_mut(start) {
+            *slot = true;
+        }
+        while let Some(idx) = stack.pop() {
+            let Some(&(a, b)) = short.get(idx) else {
+                continue;
+            };
+            comp_edges += 1;
+            comp_pts.push(a);
+            comp_pts.push(b);
+            for j in 0..n {
+                if visited.get(j).copied().unwrap_or(true) {
+                    continue;
+                }
+                let Some(&(ca, cb)) = short.get(j) else {
+                    continue;
+                };
+                let touches = (a[0] - ca[0]).hypot(a[1] - ca[1]) <= tol
+                    || (a[0] - cb[0]).hypot(a[1] - cb[1]) <= tol
+                    || (b[0] - ca[0]).hypot(b[1] - ca[1]) <= tol
+                    || (b[0] - cb[0]).hypot(b[1] - cb[1]) <= tol;
+                if touches {
+                    if let Some(slot) = visited.get_mut(j) {
+                        *slot = true;
+                    }
+                    stack.push(j);
+                }
+            }
+        }
+        if !(8..=48).contains(&comp_edges) {
+            continue;
+        }
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for p in &comp_pts {
+            lo[0] = lo[0].min(p[0]);
+            lo[1] = lo[1].min(p[1]);
+            hi[0] = hi[0].max(p[0]);
+            hi[1] = hi[1].max(p[1]);
+        }
+        let rx = 0.5 * (hi[0] - lo[0]);
+        let ry = 0.5 * (hi[1] - lo[1]);
+        let r = 0.5 * (rx + ry);
+        if r < 0.2 || r > 15.0 || (rx - ry).abs() > r * 0.12 {
+            continue;
+        }
+        let center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+        let all_on_ring = comp_pts.iter().all(|p| {
+            let d = (p[0] - center[0]).hypot(p[1] - center[1]);
+            (d - r).abs() <= r * 0.12 + 0.05
+        });
+        if all_on_ring {
+            points.push(SnapPoint {
+                view_id,
+                pos: center,
+                kind: SnapKind::Center,
+            });
+            circles.push(SnapCircle {
+                view_id,
+                center,
+                radius: r,
+            });
+        }
+    }
+}
+
+fn project_onto_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> ([f64; 2], f64) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-9 {
+        return (a, (p[0] - a[0]).hypot(p[1] - a[1]));
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    let proj = [a[0] + dx * t, a[1] + dy * t];
+    (proj, (p[0] - proj[0]).hypot(p[1] - proj[1]))
+}
+
+fn find_best_snap(
+    point: [f64; 2],
+    points: &[SnapPoint],
+    edges: &[SnapEdge],
+    max_dist_mm: f64,
+) -> Option<SnapHit> {
+    let mut best_pt: Option<(SnapPoint, f64)> = None;
+    for &cand in points {
+        let d = (cand.pos[0] - point[0]).hypot(cand.pos[1] - point[1]);
+        if d > max_dist_mm {
+            continue;
+        }
+        let better = match best_pt {
+            None => true,
+            Some((prev, pd)) => {
+                // Higher priority wins if within close range; otherwise nearest wins.
+                if cand.kind.priority() < prev.kind.priority() && d <= pd + max_dist_mm * 0.25 {
+                    true
+                } else if cand.kind.priority() > prev.kind.priority()
+                    && pd <= d + max_dist_mm * 0.25
+                {
+                    false
+                } else {
+                    d < pd
+                }
+            }
+        };
+        if better {
+            best_pt = Some((cand, d));
+        }
+    }
+
+    // Also find nearest edge (to highlight parent reference line or snap onto an edge/grid).
+    let mut best_edge: Option<(SnapEdge, [f64; 2], f64)> = None;
+    for &edge in edges {
+        let (proj, d) = project_onto_segment(point, edge.a, edge.b);
+        if d <= max_dist_mm && best_edge.is_none_or(|(_, _, bd)| d < bd) {
+            best_edge = Some((edge, proj, d));
+        }
+    }
+
+    if let Some((pt, _)) = best_pt {
+        let edge = best_edge
+            .filter(|(e, _, _)| e.view_id == pt.view_id)
+            .map(|(e, _, _)| e);
+        return Some(SnapHit {
+            view_id: pt.view_id,
+            pos: pt.pos,
+            kind: pt.kind,
+            edge,
+        });
+    }
+    best_edge.map(|(edge, pos, _)| SnapHit {
+        view_id: edge.view_id,
+        pos,
+        kind: if edge.is_grid {
+            SnapKind::Grid
+        } else {
+            SnapKind::Edge
+        },
+        edge: Some(edge),
+    })
+}
+
+fn paint_snap_marker(painter: &egui::Painter, s: Pos2, kind: SnapKind) {
+    let col = kind.color();
+    let st = Stroke::new(1.7, col);
+    match kind {
+        SnapKind::End => {
+            painter.rect_stroke(
+                Rect::from_center_size(s, vec2(9.0, 9.0)),
+                0.0,
+                st,
+                StrokeKind::Inside,
+            );
+        }
+        SnapKind::Mid => {
+            painter.add(egui::Shape::closed_line(
+                vec![s + vec2(0.0, -5.5), s + vec2(5.5, 4.5), s + vec2(-5.5, 4.5)],
+                st,
+            ));
+        }
+        SnapKind::Center => {
+            painter.circle_stroke(s, 5.5, st);
+            painter.line_segment([s + vec2(-7.5, 0.0), s + vec2(7.5, 0.0)], st);
+            painter.line_segment([s + vec2(0.0, -7.5), s + vec2(0.0, 7.5)], st);
+        }
+        SnapKind::Grid => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    s + vec2(0.0, -6.0),
+                    s + vec2(6.0, 0.0),
+                    s + vec2(0.0, 6.0),
+                    s + vec2(-6.0, 0.0),
+                ],
+                st,
+            ));
+        }
+        SnapKind::Edge => {
+            painter.line_segment([s + vec2(-4.5, -4.5), s + vec2(4.5, 4.5)], st);
+            painter.line_segment([s + vec2(-4.5, 4.5), s + vec2(4.5, -4.5)], st);
+        }
+    }
+    paint_hud_pill(painter, s + vec2(22.0, -14.0), kind.label(), col);
+}
+
+fn paint_hud_pill(painter: &egui::Painter, center: Pos2, text: &str, border: Color32) {
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(10.5), Color32::WHITE);
+    let pad = vec2(5.0, 2.0);
+    let rect = Rect::from_center_size(center, galley.size() + pad * 2.0);
+    painter.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(15, 23, 42, 225));
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    painter.galley(rect.min + pad, galley, Color32::WHITE);
+}
+
+fn resolve_chain_orientation(
+    tool: DrawTool,
+    forced: Option<DimOrientation>,
+    points: &[[f64; 2]],
+    cursor: [f64; 2],
+) -> DimOrientation {
+    if let Some(o) = forced {
+        return o;
+    }
+    match tool {
+        DrawTool::DimHorizontal => return DimOrientation::Horizontal,
+        DrawTool::DimVertical => return DimOrientation::Vertical,
+        _ => {}
+    }
+    if points.len() < 2 {
+        return DimOrientation::Horizontal;
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in points {
+        lo[0] = lo[0].min(p[0]);
+        lo[1] = lo[1].min(p[1]);
+        hi[0] = hi[0].max(p[0]);
+        hi[1] = hi[1].max(p[1]);
+    }
+    let dx = hi[0] - lo[0];
+    let dy = hi[1] - lo[1];
+    if dy < 0.35 && dx >= 0.35 {
+        return DimOrientation::Horizontal;
+    }
+    if dx < 0.35 && dy >= 0.35 {
+        return DimOrientation::Vertical;
+    }
+    // Smart Revit/BIMCraft auto-orientation based on where cursor pulls the dimension line:
+    // pulling above/below the points measures Horizontal; pulling left/right measures Vertical.
+    let outside_y = (cursor[1] - hi[1]).max(lo[1] - cursor[1]).max(0.0);
+    let outside_x = (cursor[0] - hi[0]).max(lo[0] - cursor[0]).max(0.0);
+    if outside_y > outside_x + 1.0 {
+        DimOrientation::Horizontal
+    } else if outside_x > outside_y + 1.0 {
+        DimOrientation::Vertical
+    } else if points.len() == 2 && dx > 0.5 && dy > 0.5 {
+        DimOrientation::Aligned
+    } else if dx >= dy {
+        DimOrientation::Horizontal
+    } else {
+        DimOrientation::Vertical
+    }
+}
+
+type PaperSegment = ([f64; 2], [f64; 2]);
+
+/// Builds sorted consecutive chain segments and a unified offset so every segment in the chain
+/// sits on the exact same collinear dimension line!
+fn build_chain_segments(
+    points: &[[f64; 2]],
+    cursor: [f64; 2],
+    orientation: DimOrientation,
+    locked_offset: Option<f64>,
+) -> (Vec<PaperSegment>, f64) {
+    if points.len() < 2 {
+        return (Vec::new(), 8.0);
+    }
+    let mut ordered = points.to_vec();
+    match orientation {
+        DimOrientation::Horizontal => {
+            ordered.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut hi_y = f64::NEG_INFINITY;
+            let mut lo_y = f64::INFINITY;
+            for p in &ordered {
+                hi_y = hi_y.max(p[1]);
+                lo_y = lo_y.min(p[1]);
+            }
+            let target_y = if let Some(off) = locked_offset {
+                if off >= 0.0 { hi_y + off } else { lo_y + off }
+            } else if cursor[1] >= 0.5 * (hi_y + lo_y) {
+                cursor[1].max(hi_y + 4.0)
+            } else {
+                cursor[1].min(lo_y - 4.0)
+            };
+            // To keep all witness tips collinear on `target_y`, project anchors onto their X
+            // and compute the uniform offset against their common baseline.
+            let mut segs = Vec::new();
+            let mut common_y = if target_y >= 0.5 * (hi_y + lo_y) {
+                hi_y
+            } else {
+                lo_y
+            };
+            let off = ((target_y - common_y) * 10.0).round() / 10.0;
+            // If points sit at different Y elevations, keep each point's true Y when 2 points;
+            // for 3+ points keep true Y if all share max/min, else clamp offset per segment.
+            let _ = &mut common_y;
+            for pair in ordered.windows(2) {
+                if let [a, b] = pair
+                    && (b[0] - a[0]).abs() >= 0.1
+                {
+                    segs.push((*a, *b));
+                }
+            }
+            // For 2+ segments with varying Y anchors, store exact aligned Y by setting all
+            // segment offsets using the overall hi_y/lo_y when they match; if they differ,
+            // align the anchors' projection reference cleanly to `common_y` only if needed.
+            if segs.len() >= 2
+                && let Some(first_pt) = ordered.first()
+            {
+                let uniform_y = ordered.iter().all(|p| (p[1] - first_pt[1]).abs() < 0.2);
+                if !uniform_y {
+                    // Use the average Y anchor reference so all segments share one straight dim line.
+                    let base = if off >= 0.0 { hi_y } else { lo_y };
+                    let aligned_segs: Vec<([f64; 2], [f64; 2])> = segs
+                        .into_iter()
+                        .map(|(a, b)| ([a[0], base], [b[0], base]))
+                        .collect();
+                    return (aligned_segs, off);
+                }
+            }
+            (segs, off)
+        }
+        DimOrientation::Vertical => {
+            ordered.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            let mut hi_x = f64::NEG_INFINITY;
+            let mut lo_x = f64::INFINITY;
+            for p in &ordered {
+                hi_x = hi_x.max(p[0]);
+                lo_x = lo_x.min(p[0]);
+            }
+            let target_x = if let Some(off) = locked_offset {
+                if off >= 0.0 { hi_x + off } else { lo_x + off }
+            } else if cursor[0] >= 0.5 * (hi_x + lo_x) {
+                cursor[0].max(hi_x + 4.0)
+            } else {
+                cursor[0].min(lo_x - 4.0)
+            };
+            let base = if target_x >= 0.5 * (hi_x + lo_x) {
+                hi_x
+            } else {
+                lo_x
+            };
+            let off = ((target_x - base) * 10.0).round() / 10.0;
+            let mut segs = Vec::new();
+            for pair in ordered.windows(2) {
+                if let [a, b] = pair
+                    && (b[1] - a[1]).abs() >= 0.1
+                {
+                    segs.push((*a, *b));
+                }
+            }
+            if segs.len() >= 2
+                && let Some(first_pt) = ordered.first()
+            {
+                let uniform_x = ordered.iter().all(|p| (p[0] - first_pt[0]).abs() < 0.2);
+                if !uniform_x {
+                    let aligned_segs: Vec<([f64; 2], [f64; 2])> = segs
+                        .into_iter()
+                        .map(|(a, b)| ([base, a[1]], [base, b[1]]))
+                        .collect();
+                    return (aligned_segs, off);
+                }
+            }
+            (segs, off)
+        }
+        _ => {
+            let Some(&first) = ordered.first() else {
+                return (Vec::new(), 8.0);
+            };
+            let Some(&last) = ordered.last() else {
+                return (Vec::new(), 8.0);
+            };
+            let off = locked_offset.unwrap_or_else(|| {
+                (compute_dim_offset(first, last, cursor, DimOrientation::Aligned) * 10.0).round()
+                    / 10.0
+            });
+            let mut segs = Vec::new();
+            for pair in ordered.windows(2) {
+                if let [a, b] = pair
+                    && (b[0] - a[0]).hypot(b[1] - a[1]) >= 0.1
+                {
+                    segs.push((*a, *b));
+                }
+            }
+            (segs, off)
+        }
+    }
+}
+
+fn next_dim_id(existing: &[ViewDimension]) -> String {
+    let mut n = existing.len() + 1;
+    loop {
+        let cand = format!("dim-{n}");
+        if !existing.iter().any(|d| d.id == cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn hit_test_dimension_anchor(
+    canvas: &DrawingCanvas,
+    selected: Option<&SheetSelection>,
+    point: [f64; 2],
+    tol_mm: f64,
+    view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
+) -> Option<(String, DrawingViewId, bool)> {
+    let Some(SheetSelection::Dimension(sel_id)) = selected else {
+        return None;
+    };
+    let dim = canvas.extras.dimensions.iter().find(|d| d.id == *sel_id)?;
+    let view = canvas.views.iter().find(|v| v.id == dim.view_id)?;
+    let orig = view_origin(view);
+    let a = [orig[0] + dim.from_rel_mm[0], orig[1] + dim.from_rel_mm[1]];
+    let b = [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]];
+    if (point[0] - a[0]).hypot(point[1] - a[1]) <= tol_mm {
+        return Some((dim.id.clone(), dim.view_id, false));
+    }
+    if (point[0] - b[0]).hypot(point[1] - b[1]) <= tol_mm {
+        return Some((dim.id.clone(), dim.view_id, true));
+    }
+    None
 }
 
 fn compute_dim_offset(
@@ -6506,7 +8171,7 @@ fn compute_dim_offset(
                 (click[0] - lo).min(-4.0)
             }
         }
-        DimOrientation::Aligned => {
+        _ => {
             let dx = b[0] - a[0];
             let dy = b[1] - a[1];
             let len = dx.hypot(dy);
@@ -6519,21 +8184,6 @@ fn compute_dim_offset(
             (click[0] - mid[0]) * nx + (click[1] - mid[1]) * ny
         }
     }
-}
-
-fn nearest_snap(
-    point: [f64; 2],
-    candidates: &[(DrawingViewId, [f64; 2])],
-    max_dist_mm: f64,
-) -> Option<(DrawingViewId, [f64; 2])> {
-    let mut best: Option<(DrawingViewId, [f64; 2], f64)> = None;
-    for &(vid, cand) in candidates {
-        let d = (cand[0] - point[0]).hypot(cand[1] - point[1]);
-        if d <= max_dist_mm && best.is_none_or(|(_, _, bd)| d < bd) {
-            best = Some((vid, cand, d));
-        }
-    }
-    best.map(|(vid, pt, _)| (vid, pt))
 }
 
 fn find_view_at(
@@ -6604,16 +8254,44 @@ fn hit_test_dimension_ref<'a>(
         let orig = view_origin(view);
         let a = [orig[0] + dim.from_rel_mm[0], orig[1] + dim.from_rel_mm[1]];
         let b = [orig[0] + dim.to_rel_mm[0], orig[1] + dim.to_rel_mm[1]];
-        if let Some((la, lb, _)) =
-            dimension_geometry(a, b, dim.orientation, dim.offset_mm, view.scale_denominator)
-        {
-            let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
-            if point_to_segment_dist(point, la, lb) <= 5.5
-                || point_to_segment_dist(point, a, la) <= 3.5
-                || point_to_segment_dist(point, b, lb) <= 3.5
-                || (point[0] - mid[0]).hypot(point[1] - (mid[1] + 2.0)) <= 8.0
-            {
-                return Some(dim);
+        match dim.orientation {
+            DimOrientation::Angular => {
+                if let Some(v_rel) = dim.vertex_rel_mm {
+                    let v = [orig[0] + v_rel[0], orig[1] + v_rel[1]];
+                    if let Some(geom) = angular_dim_geometry(v, a, b, dim.offset_mm)
+                        && ((point[0] - geom.label_pos[0]).hypot(point[1] - geom.label_pos[1])
+                            <= 8.0
+                            || geom.arc_points.windows(2).any(|w| {
+                                matches!(w, [p0, p1] if point_to_segment_dist(point, *p0, *p1) <= 4.5)
+                            }))
+                    {
+                        return Some(dim);
+                    }
+                }
+            }
+            DimOrientation::Radial | DimOrientation::Diameter => {
+                let is_diam = dim.orientation == DimOrientation::Diameter;
+                if let Some(geom) =
+                    radial_dim_geometry(a, b, dim.offset_mm, is_diam, view.scale_denominator)
+                    && (point_to_segment_dist(point, geom.line_start, geom.line_end) <= 4.5
+                        || point_to_segment_dist(point, geom.line_end, geom.shelf_end) <= 5.5)
+                {
+                    return Some(dim);
+                }
+            }
+            _ => {
+                if let Some((la, lb, _)) =
+                    dimension_geometry(a, b, dim.orientation, dim.offset_mm, view.scale_denominator)
+                {
+                    let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
+                    if point_to_segment_dist(point, la, lb) <= 5.5
+                        || point_to_segment_dist(point, a, la) <= 3.5
+                        || point_to_segment_dist(point, b, lb) <= 3.5
+                        || (point[0] - mid[0]).hypot(point[1] - (mid[1] + 2.0)) <= 8.0
+                    {
+                        return Some(dim);
+                    }
+                }
             }
         }
     }

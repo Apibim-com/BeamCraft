@@ -338,7 +338,7 @@ impl Default for PartLinesSettings {
     }
 }
 
-/// Orientation of a model-scale linear dimension attached to a drawing view.
+/// Orientation / kind of a model-scale dimension attached to a drawing view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DimOrientation {
     /// Measures horizontal X span between the two anchors.
@@ -348,6 +348,12 @@ pub enum DimOrientation {
     /// Measures true aligned distance between the two anchors.
     #[default]
     Aligned,
+    /// Measures the interior angle in degrees between two rays meeting at `vertex_rel_mm`.
+    Angular,
+    /// Measures circle radius (`R`) from centre (`from_rel_mm`) to rim (`to_rel_mm`).
+    Radial,
+    /// Measures circle diameter (`Ø`) from centre (`from_rel_mm`) to rim (`to_rel_mm`).
+    Diameter,
 }
 
 impl DimOrientation {
@@ -357,7 +363,15 @@ impl DimOrientation {
             Self::Horizontal => "Horizontal",
             Self::Vertical => "Vertical",
             Self::Aligned => "Aligned",
+            Self::Angular => "Angular",
+            Self::Radial => "Radial",
+            Self::Diameter => "Diameter",
         }
+    }
+
+    /// Whether this dimension is a linear span (`Horizontal`, `Vertical` or `Aligned`).
+    pub const fn is_linear(self) -> bool {
+        matches!(self, Self::Horizontal | Self::Vertical | Self::Aligned)
     }
 }
 
@@ -438,7 +452,11 @@ pub struct ViewDimension {
     pub from_rel_mm: [f64; 2],
     /// Second measured point in paper mm relative to the owning view's paper origin.
     pub to_rel_mm: [f64; 2],
-    /// Signed offset of the dimension line from the measured endpoints in paper mm.
+    /// Optional vertex point in paper mm relative to view origin (used by `DimOrientation::Angular`).
+    #[serde(default)]
+    pub vertex_rel_mm: Option<[f64; 2]>,
+    /// Signed offset of the dimension line from the measured endpoints in paper mm
+    /// (or arc radius for `Angular`, leader extension for `Radial`/`Diameter`).
     pub offset_mm: f64,
     /// Decimal places for the numeric label (0..=3).
     pub decimal_places: u8,
@@ -472,8 +490,8 @@ pub struct ViewDimension {
 }
 
 impl ViewDimension {
-    /// Formats the displayed text for `model_mm`.
-    pub fn format_label(&self, model_mm: f64) -> String {
+    /// Formats the displayed text for `value` (millimetres for linear/radial/diameter, degrees for angular).
+    pub fn format_label(&self, value: f64) -> String {
         if !self.override_text.trim().is_empty() {
             return format!(
                 "{}{}{}",
@@ -485,14 +503,29 @@ impl ViewDimension {
         if !self.show_value {
             return format!("{}{}", self.prefix, self.suffix);
         }
-        let (value, dec) = match self.units {
-            DimUnits::Millimetres => (model_mm, usize::from(self.decimal_places.min(3))),
-            DimUnits::Metres => (
-                model_mm / 1000.0,
-                usize::from(self.decimal_places.clamp(2, 3)),
-            ),
+        if self.orientation == DimOrientation::Angular {
+            let dec = usize::from(self.decimal_places.min(2));
+            let deg_suffix = if self.suffix.is_empty() {
+                "°"
+            } else {
+                self.suffix.as_str()
+            };
+            return format!("{}{:.*}{}", self.prefix, dec, value, deg_suffix);
+        }
+        let auto_prefix = if self.prefix.is_empty() {
+            match self.orientation {
+                DimOrientation::Radial => "R",
+                DimOrientation::Diameter => "Ø",
+                _ => "",
+            }
+        } else {
+            self.prefix.as_str()
         };
-        format!("{}{:.*}{}", self.prefix, dec, value, self.suffix)
+        let (scaled, dec) = match self.units {
+            DimUnits::Millimetres => (value, usize::from(self.decimal_places.min(3))),
+            DimUnits::Metres => (value / 1000.0, usize::from(self.decimal_places.clamp(2, 3))),
+        };
+        format!("{}{:.*}{}", auto_prefix, dec, scaled, self.suffix)
     }
 }
 
@@ -1303,6 +1336,60 @@ impl DrawingExtras {
                 origin[1] + dim.from_rel_mm[1],
             ];
             let b = [origin[0] + dim.to_rel_mm[0], origin[1] + dim.to_rel_mm[1]];
+            match dim.orientation {
+                DimOrientation::Angular => {
+                    let Some(v_rel) = dim.vertex_rel_mm else {
+                        continue;
+                    };
+                    let v = [origin[0] + v_rel[0], origin[1] + v_rel[1]];
+                    let Some(geom) = angular_dim_geometry(v, a, b, dim.offset_mm) else {
+                        continue;
+                    };
+                    strokes.push(witness_segment(a, geom.arc_start));
+                    strokes.push(witness_segment(b, geom.arc_end));
+                    for pair in geom.arc_points.windows(2) {
+                        if let [p0, p1] = pair {
+                            strokes.push([*p0, *p1]);
+                        }
+                    }
+                    let label = dim.format_label(geom.angle_deg);
+                    let text_h = dim.text_height_mm.clamp(1.6, 8.0);
+                    let est_w = label.chars().count() as f64 * text_h * 0.65;
+                    if !label.is_empty() {
+                        texts.push(SheetOverlayText {
+                            text: label,
+                            origin_mm: [
+                                geom.label_pos[0] - est_w * 0.5,
+                                geom.label_pos[1] - text_h * 0.35,
+                            ],
+                            height_mm: text_h,
+                        });
+                    }
+                    continue;
+                }
+                DimOrientation::Radial | DimOrientation::Diameter => {
+                    let is_diam = dim.orientation == DimOrientation::Diameter;
+                    let Some(geom) = radial_dim_geometry(a, b, dim.offset_mm, is_diam, scale)
+                    else {
+                        continue;
+                    };
+                    strokes.push([geom.line_start, geom.line_end]);
+                    strokes.push([geom.line_end, geom.shelf_end]);
+                    push_dim_terminators(&mut strokes, geom.line_start, geom.rim, dim.arrow_style);
+                    let label = dim.format_label(geom.model_mm);
+                    let text_h = dim.text_height_mm.clamp(1.6, 8.0);
+                    if !label.is_empty() {
+                        let tx = geom.line_end[0].min(geom.shelf_end[0]) + 1.0;
+                        texts.push(SheetOverlayText {
+                            text: label,
+                            origin_mm: [tx, geom.line_end[1] + 1.0],
+                            height_mm: text_h,
+                        });
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let Some((la, lb, model_mm)) =
                 dimension_geometry(a, b, dim.orientation, dim.offset_mm, scale)
             else {
@@ -1578,7 +1665,133 @@ pub fn dimension_geometry(
             let lb = [b[0] + nx * offset_mm, b[1] + ny * offset_mm];
             Some((la, lb, span * scale))
         }
+        DimOrientation::Angular | DimOrientation::Radial | DimOrientation::Diameter => None,
     }
+}
+
+/// Resolved geometry for an angular dimension in paper mm.
+#[derive(Debug, Clone)]
+pub struct AngularDimGeom {
+    /// Sampled arc polyline in paper mm.
+    pub arc_points: Vec<[f64; 2]>,
+    /// Start point of the arc on ray `vertex -> a`.
+    pub arc_start: [f64; 2],
+    /// End point of the arc on ray `vertex -> b`.
+    pub arc_end: [f64; 2],
+    /// Suggested label anchor just outside the arc midpoint.
+    pub label_pos: [f64; 2],
+    /// Interior angle in degrees `(0..=180)`.
+    pub angle_deg: f64,
+}
+
+/// Computes resolved paper-mm geometry for an angular dimension centred at `vertex`.
+pub fn angular_dim_geometry(
+    vertex: [f64; 2],
+    a: [f64; 2],
+    b: [f64; 2],
+    radius_mm: f64,
+) -> Option<AngularDimGeom> {
+    let ax = a[0] - vertex[0];
+    let ay = a[1] - vertex[1];
+    let bx = b[0] - vertex[0];
+    let by = b[1] - vertex[1];
+    if ax.hypot(ay) < 0.1 || bx.hypot(by) < 0.1 {
+        return None;
+    }
+    let ang_a = ay.atan2(ax);
+    let ang_b = by.atan2(bx);
+    let mut delta = ang_b - ang_a;
+    while delta > std::f64::consts::PI {
+        delta -= std::f64::consts::TAU;
+    }
+    while delta < -std::f64::consts::PI {
+        delta += std::f64::consts::TAU;
+    }
+    let angle_deg = delta.abs().to_degrees();
+    if !angle_deg.is_finite() || angle_deg < 0.1 {
+        return None;
+    }
+    let r = radius_mm.abs().clamp(4.0, 200.0);
+    let steps = 20usize;
+    let mut arc_points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let ang = ang_a + delta * t;
+        arc_points.push([vertex[0] + r * ang.cos(), vertex[1] + r * ang.sin()]);
+    }
+    let arc_start = *arc_points.first()?;
+    let arc_end = *arc_points.last()?;
+    let mid_ang = ang_a + delta * 0.5;
+    let label_pos = [
+        vertex[0] + (r + 3.2) * mid_ang.cos(),
+        vertex[1] + (r + 3.2) * mid_ang.sin(),
+    ];
+    Some(AngularDimGeom {
+        arc_points,
+        arc_start,
+        arc_end,
+        label_pos,
+        angle_deg,
+    })
+}
+
+/// Resolved geometry for a radial or diameter dimension in paper mm.
+#[derive(Debug, Clone, Copy)]
+pub struct RadialDimGeom {
+    /// Start of the dimension line (centre for radial, opposite rim for diameter).
+    pub line_start: [f64; 2],
+    /// Point on the circle rim where the arrow/tick lands.
+    pub rim: [f64; 2],
+    /// End of the inclined leader before the horizontal text shelf.
+    pub line_end: [f64; 2],
+    /// End of the horizontal text shelf.
+    pub shelf_end: [f64; 2],
+    /// Model-space radius (or diameter if `is_diameter`) in millimetres.
+    pub model_mm: f64,
+}
+
+/// Computes resolved paper-mm geometry for a radial (`R`) or diameter (`Ø`) dimension.
+pub fn radial_dim_geometry(
+    center: [f64; 2],
+    rim: [f64; 2],
+    offset_mm: f64,
+    is_diameter: bool,
+    scale_denominator: f64,
+) -> Option<RadialDimGeom> {
+    let scale = if scale_denominator.is_finite() && scale_denominator > 0.0 {
+        scale_denominator
+    } else {
+        1.0
+    };
+    let dx = rim[0] - center[0];
+    let dy = rim[1] - center[1];
+    let r = dx.hypot(dy);
+    if !r.is_finite() || r < 0.1 {
+        return None;
+    }
+    let ux = dx / r;
+    let uy = dy / r;
+    let ext = offset_mm.clamp(3.0, 120.0);
+    let line_start = if is_diameter {
+        [center[0] - ux * r, center[1] - uy * r]
+    } else {
+        center
+    };
+    let line_end = [rim[0] + ux * ext, rim[1] + uy * ext];
+    let shelf_dir = if ux >= 0.0 { 1.0 } else { -1.0 };
+    let shelf_end = [line_end[0] + shelf_dir * 12.0, line_end[1]];
+    let model_mm = if is_diameter {
+        2.0 * r * scale
+    } else {
+        r * scale
+    };
+    Some(RadialDimGeom {
+        line_start,
+        rim,
+        line_end,
+        shelf_end,
+        model_mm,
+    })
 }
 
 /// Computes an extension/witness line segment with gap and overshoot in paper mm.
