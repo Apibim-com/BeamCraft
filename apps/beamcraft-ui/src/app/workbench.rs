@@ -1126,9 +1126,6 @@ impl App {
                         });
                     }
                     if self.ribbon_tab == RibbonTab::Drawings {
-                        if self.drawing_workspace.in_drawing() {
-                            self.drawing_ribbon_groups(ui);
-                        } else {
                         use beamcraft_commands::drawing::extras::DrawingKind;
                         group(ui, "Numbering", &mut |ui| {
                             if tool_button(
@@ -1236,7 +1233,9 @@ impl App {
                                 self.open_tables_manager();
                             }
                         });
-                        }
+                        // Keep sheet-editing groups permanently visible on the Drawings tab
+                        // (enabled on an active drawing sheet, disabled in 3D — Revit style).
+                        self.drawing_ribbon_groups(ui);
                     }
                     if self.ribbon_tab == RibbonTab::Manage {
                         // The catalogues the Steel tools draw on.

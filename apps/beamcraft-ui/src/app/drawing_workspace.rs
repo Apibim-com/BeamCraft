@@ -1643,82 +1643,13 @@ impl App {
         }
     }
 
-    /// Slim Revit-style document tab strip at the top of the central area when a drawing
-    /// or schedule is open, allowing 1-click switching between 3D Model, Drawing and Schedule.
-    pub(crate) fn workspace_tabs_strip(&mut self, ui: &mut Ui) {
-        let has_drawing = self.drawing_workspace.canvas.is_some();
-        let has_schedule = self.tables.has_open_tab;
-        if !has_drawing && !has_schedule {
-            return;
-        }
-        let palette = Palette::current(ui);
-        let mut next_mode = self.drawing_workspace.mode;
-        let mut close_drawing = false;
-        let mut close_schedule = false;
-
-        egui::Frame::new()
-            .fill(palette.head)
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let active_3d = self.drawing_workspace.mode == WorkspaceMode::Model3D;
-                    if tab_pill(ui, Icon::ViewFrame, "3D Model", active_3d, false).0 {
-                        next_mode = WorkspaceMode::Model3D;
-                    }
-                    if let Some(canvas) = &self.drawing_workspace.canvas {
-                        let label =
-                            format!("{} · {}", canvas.extras.kind.badge(), canvas.head.name);
-                        let active = self.drawing_workspace.mode == WorkspaceMode::Drawing;
-                        let (clicked, closed) = tab_pill(ui, Icon::Sheet, &label, active, true);
-                        if clicked {
-                            next_mode = WorkspaceMode::Drawing;
-                        }
-                        if closed {
-                            close_drawing = true;
-                        }
-                    }
-                    if has_schedule {
-                        let label = self
-                            .tables
-                            .data
-                            .as_ref()
-                            .map_or("Schedule", |d| d.title.as_str());
-                        let active = self.drawing_workspace.mode == WorkspaceMode::Schedule;
-                        let (clicked, closed) = tab_pill(ui, Icon::Table, label, active, true);
-                        if clicked {
-                            next_mode = WorkspaceMode::Schedule;
-                        }
-                        if closed {
-                            close_schedule = true;
-                        }
-                    }
-                });
-            });
-
-        self.drawing_workspace.mode = next_mode;
-        if close_drawing {
-            self.drawing_workspace.canvas = None;
-            if self.drawing_workspace.mode == WorkspaceMode::Drawing {
-                self.drawing_workspace.mode = WorkspaceMode::Model3D;
-            }
-        }
-        if close_schedule {
-            self.tables.has_open_tab = false;
-            if self.drawing_workspace.mode == WorkspaceMode::Schedule {
-                self.drawing_workspace.mode = if self.drawing_workspace.canvas.is_some() {
-                    WorkspaceMode::Drawing
-                } else {
-                    WorkspaceMode::Model3D
-                };
-            }
-        }
-    }
-
     /// Drawing sheet tool groups rendered inside the permanent `Drawings` ribbon tab
-    /// (Revit-style: top ribbon tabs never change when switching between 3D and Drawings).
+    /// (Revit-style: ribbon tabs and groups stay identical in 3D and Drawings; sheet tools are
+    /// enabled when a drawing is active and disabled in 3D).
     pub(crate) fn drawing_ribbon_groups(&mut self, ui: &mut Ui) {
         let palette = Palette::current(ui);
-        let busy = self.drawing_workspace.busy();
+        let busy = self.drawing_workspace.busy() || !self.drawing_workspace.in_drawing();
+        let active_sheet = self.drawing_workspace.in_drawing();
         let mut action: Option<EditorAction> = None;
         let stale = self
             .drawing_workspace
@@ -1795,11 +1726,18 @@ impl App {
         };
 
         group(ui, "Sheet & Layout", &mut |ui| {
-            if drw_tool_button(ui, Icon::Select, "Select", tool == DrawTool::Select, true).clicked()
+            if drw_tool_button(
+                ui,
+                Icon::Select,
+                "Select",
+                active_sheet && tool == DrawTool::Select,
+                active_sheet,
+            )
+            .clicked()
             {
                 set_tool = Some(DrawTool::Select);
             }
-            if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true).clicked() {
+            if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, active_sheet).clicked() {
                 self.drawing_workspace.fit_next = true;
             }
             if drw_tool_button(
@@ -6453,55 +6391,6 @@ fn drw_tool_button(
         palette.text,
     );
     response
-}
-
-fn tab_pill(ui: &mut Ui, icon: Icon, label: &str, active: bool, closable: bool) -> (bool, bool) {
-    let palette = Palette::current(ui);
-    let mut clicked = false;
-    let mut closed = false;
-    egui::Frame::new()
-        .fill(if active {
-            palette.surface
-        } else {
-            Color32::TRANSPARENT
-        })
-        .stroke(if active {
-            Stroke::new(1.0, palette.rule)
-        } else {
-            Stroke::NONE
-        })
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                theme::icon(
-                    ui,
-                    icon,
-                    13.0,
-                    if active { theme::BRAND } else { palette.muted },
-                );
-                let text = RichText::new(label).size(11.5).color(if active {
-                    palette.text
-                } else {
-                    palette.muted
-                });
-                if ui.add(egui::Button::new(text).frame(false)).clicked() {
-                    clicked = true;
-                }
-                if closable
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new("×").size(12.0).color(palette.muted))
-                                .frame(false),
-                        )
-                        .clicked()
-                {
-                    closed = true;
-                }
-            });
-        });
-    (clicked, closed)
 }
 
 pub(crate) fn draw_browser_item(

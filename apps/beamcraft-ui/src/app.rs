@@ -3513,12 +3513,7 @@ impl App {
             crate::kit::section(ui, "part-marks", "Position marks", true, |ui| {
                 crate::kit::prop_info(ui, "Part mark", details.mark.as_deref(), "Not numbered");
                 if let Some(row) = self.assembly_for_part(&details.id) {
-                    crate::kit::prop_info(
-                        ui,
-                        "Assembly mark",
-                        asm_mark.as_deref(),
-                        "Not numbered",
-                    );
+                    crate::kit::prop_info(ui, "Assembly mark", asm_mark.as_deref(), "Not numbered");
                     crate::kit::prop_info(ui, "Assembly", Some(row.name.as_str()), "—");
                 }
             });
@@ -5089,7 +5084,8 @@ impl eframe::App for App {
         self.refresh_stale_properties();
         self.poll_part_properties();
         self.poll_colour();
-        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule() {
+        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule()
+        {
             self.selection_shortcuts(ui.ctx());
             self.render_mode_shortcuts(ui.ctx());
             self.view_shortcuts(ui.ctx());
@@ -5103,7 +5099,8 @@ impl eframe::App for App {
         self.poll_view_job();
         self.poll_filter_overlays();
         self.perf_step(ui.ctx(), frame.info().cpu_usage);
-        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule() {
+        if !picking && !self.drawing_workspace.in_drawing() && !self.drawing_workspace.in_schedule()
+        {
             self.construction_keyboard(ui.ctx());
         }
         if self.menu_open {
@@ -5168,18 +5165,17 @@ impl eframe::App for App {
                 self.source.actor.as_deref(),
             );
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.workspace_tabs_strip(ui);
-            match self.drawing_workspace.mode {
-                drawing_workspace::WorkspaceMode::Model3D => {
-                    self.work_area(ui, zoom_in, zoom_out);
-                }
-                drawing_workspace::WorkspaceMode::Drawing => {
-                    self.drawing_central_panel(ui);
-                }
-                drawing_workspace::WorkspaceMode::Schedule => {
-                    self.schedule_central_panel(ui);
-                }
+        egui::CentralPanel::default().show(ui, |ui| match self.drawing_workspace.mode {
+            drawing_workspace::WorkspaceMode::Model3D => {
+                self.work_area(ui, zoom_in, zoom_out);
+            }
+            drawing_workspace::WorkspaceMode::Drawing => {
+                self.unified_document_tab_bar(ui);
+                self.drawing_central_panel(ui);
+            }
+            drawing_workspace::WorkspaceMode::Schedule => {
+                self.unified_document_tab_bar(ui);
+                self.schedule_central_panel(ui);
             }
         });
         ui.ctx().request_repaint();
