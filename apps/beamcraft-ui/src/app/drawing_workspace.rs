@@ -17,10 +17,11 @@ use beamcraft_commands::drawing::extras::{
     DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits, DrawingColorMode, DrawingExtras,
     DrawingKind, DrawingMark, DrawingRevision, DrawingTable, DrawingTableScope, DrawingTableSource,
     GridBubbleMode, LeaderMode, LineAppearance, LineColor, LineStyle, MarkElement, MarkFrame,
-    PartRepresentation, SectionCallout, ViewDimension, ViewDisplaySettings, angular_dim_geometry,
-    dimension_geometry, radial_dim_geometry, witness_segment,
+    PartRepresentation, SectionCallout, ViewDimension, ViewDisplaySettings, ViewLabelAlign,
+    ViewLabelPosition, angular_dim_geometry, dimension_geometry, radial_dim_geometry,
+    witness_segment,
 };
-use beamcraft_commands::drawing::operations::{Format, ViewOrigin};
+use beamcraft_commands::drawing::operations::Format;
 use beamcraft_commands::worker::{
     self, CanvasDrafting, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
     CreateDrawingRequest, DrawingCanvas, DrawingChange, DrawingSheetExport, DrawingSummary,
@@ -83,13 +84,19 @@ impl DrawTool {
             Self::AddView => "Click on the sheet where you want to place the new view.",
             Self::AddSection => match step {
                 ToolStep::Idle => {
-                    "Section (1/3): Click the first point of the cut line across a view."
+                    "Section (1/5): Click the first point of the cut line across a view."
                 }
                 ToolStep::Point1 { .. } => {
-                    "Section (2/3): Click the second point of the cut line across the view."
+                    "Section (2/5): Click the second point of the cut line (Shift snaps H/V)."
+                }
+                ToolStep::SectionDepth1 { .. } => {
+                    "Section (3/5): Click on the side you want to look toward (sets viewing direction & forward depth)."
+                }
+                ToolStep::SectionDepth2 { .. } => {
+                    "Section (4/5): Click the back depth limit behind the cut line (or Enter for 0 mm behind)."
                 }
                 ToolStep::SectionPlace { .. } => {
-                    "Section (3/3): Click on the sheet where to place the section view."
+                    "Section (5/5): Click on the sheet where to place the section view."
                 }
                 _ => "Click to define the section cut line.",
             },
@@ -176,6 +183,25 @@ pub(crate) enum ToolStep {
         view_id: Option<DrawingViewId>,
         paper_mm: [f64; 2],
     },
+    /// Tekla-style section step 3: pick viewing side & forward depth (`depth_forward_mm`).
+    SectionDepth1 {
+        parent_view_id: DrawingViewId,
+        a_paper_mm: [f64; 2],
+        b_paper_mm: [f64; 2],
+        plane: String,
+        cut_mm: f64,
+    },
+    /// Tekla-style section step 4: pick back depth limit (`depth_behind_mm`) behind the cut line.
+    SectionDepth2 {
+        parent_view_id: DrawingViewId,
+        a_paper_mm: [f64; 2],
+        b_paper_mm: [f64; 2],
+        plane: String,
+        cut_mm: f64,
+        side: String,
+        arrow_side: f64,
+        depth_forward_mm: f64,
+    },
     SectionPlace {
         parent_view_id: DrawingViewId,
         a_paper_mm: [f64; 2],
@@ -184,6 +210,8 @@ pub(crate) enum ToolStep {
         cut_mm: f64,
         side: String,
         arrow_side: f64,
+        depth_forward_mm: Option<f64>,
+        depth_behind_mm: f64,
     },
     DetailPlace {
         parent_view_id: DrawingViewId,
@@ -443,6 +471,10 @@ pub(crate) struct DrawingWorkspace {
     view_edit_scale: String,
     view_edit_ox: String,
     view_edit_oy: String,
+    view_edit_cut_mm: String,
+    view_edit_cut_side: String,
+    view_edit_depth_fwd: String,
+    view_edit_depth_bwd: String,
     view_edit_cfg: ViewDisplaySettings,
     /// Selected dimension edit buffer (Level 3 — Dimension properties).
     dim_edit_id: Option<String>,
@@ -545,6 +577,10 @@ impl DrawingWorkspace {
             view_edit_scale: "20".into(),
             view_edit_ox: "0".into(),
             view_edit_oy: "0".into(),
+            view_edit_cut_mm: "0".into(),
+            view_edit_cut_side: "positive".into(),
+            view_edit_depth_fwd: String::new(),
+            view_edit_depth_bwd: "0".into(),
             view_edit_cfg: ViewDisplaySettings::default(),
             dim_edit_id: None,
             dim_edit_orient: DimOrientation::Aligned,
@@ -1431,29 +1467,6 @@ impl App {
         self.spawn_drawing_edit(move |worker, control| {
             worker::delete_drawing_at(worker, store, directory, control)?;
             Ok(WorkspaceReply::Deleted)
-        });
-    }
-
-    fn commit_view_origins(
-        &mut self,
-        directory: PathBuf,
-        expected: beamcraft_model::id::RevisionId,
-        origins: Vec<ViewOrigin>,
-    ) {
-        let model_store = Some(self.source.store.clone());
-        let request = EditDrawing {
-            directory: directory.clone(),
-            expected,
-            actor: self.source.actor.clone(),
-            change: DrawingChange::MoveViews(origins),
-        };
-        self.spawn_drawing_edit(move |worker, control| {
-            let _ = worker::edit_drawing_at(worker, request, control)?;
-            let canvas = worker::open_drawing_at(worker, directory, model_store, control)?;
-            Ok(WorkspaceReply::Canvas(
-                Box::new(canvas),
-                Some("View moved.".into()),
-            ))
         });
     }
 
@@ -2607,7 +2620,16 @@ impl App {
                         ws.view_edit_scale = format!("{}", view.scale_denominator);
                         ws.view_edit_ox = format!("{:.1}", view.origin[0]);
                         ws.view_edit_oy = format!("{:.1}", view.origin[1]);
-                        ws.view_edit_cfg = canvas.extras.settings_for_view(view_id);
+                        ws.view_edit_cut_mm =
+                            view.cut_mm.map_or_else(String::new, |c| format!("{c:.0}"));
+                        ws.view_edit_cut_side =
+                            view.cut_side.clone().unwrap_or_else(|| "positive".into());
+                        let cfg = canvas.extras.settings_for_view(view_id);
+                        ws.view_edit_depth_fwd = cfg
+                            .section_depth_forward_mm
+                            .map_or_else(String::new, |d| format!("{d:.0}"));
+                        ws.view_edit_depth_bwd = format!("{:.0}", cfg.section_depth_behind_mm);
+                        ws.view_edit_cfg = cfg;
                     }
                     let kind_label = match view.kind {
                         CanvasViewKind::Primary => "Primary view (Level 2)",
@@ -2624,6 +2646,7 @@ impl App {
 
                     kit::section(ui, "v-attr", "Attributes", true, |ui| {
                         super::field(ui, "Title", &mut ws.view_edit_title);
+                        edit_view_label_fields(ui, &mut ws.view_edit_cfg);
                         if matches!(view.kind, CanvasViewKind::Primary | CanvasViewKind::Placed) {
                             kit::prop_row(ui, "Projection", |ui| {
                                 egui::ComboBox::from_id_salt("v-edit-plane")
@@ -2691,12 +2714,24 @@ impl App {
                                 );
                             });
                         });
-                        if let Some(cut) = view.cut_mm {
-                            let cut_txt = format!(
-                                "{cut:.0} mm ({})",
-                                view.cut_side.as_deref().unwrap_or("positive")
-                            );
-                            kit::prop_info(ui, "Cut plane", Some(&cut_txt), "—");
+                        if view.kind == CanvasViewKind::Section {
+                            super::field(ui, "Cut plane, mm", &mut ws.view_edit_cut_mm);
+                            kit::prop_row(ui, "Direction", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(
+                                        &mut ws.view_edit_cut_side,
+                                        "positive".to_owned(),
+                                        "Positive (+)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut ws.view_edit_cut_side,
+                                        "negative".to_owned(),
+                                        "Negative (−)",
+                                    );
+                                });
+                            });
+                            super::field(ui, "Depth fwd, mm", &mut ws.view_edit_depth_fwd);
+                            super::field(ui, "Depth bwd, mm", &mut ws.view_edit_depth_bwd);
                         }
                     });
 
@@ -3247,6 +3282,8 @@ impl App {
         });
 
         kit::section(ui, "drw-vdef", "View defaults (all views)", false, |ui| {
+            edit_view_label_fields(ui, &mut ws.default_view_edit);
+            ui.separator();
             edit_view_display_fields(ui, "d-def", &mut ws.default_view_edit);
             ui.separator();
             edit_auto_dim_fields(ui, "d-def", &mut ws.default_view_edit);
@@ -3982,40 +4019,66 @@ impl App {
                 }
             }
 
-            let mut title_drop = if cfg.show_grids {
-                cfg.grid_extension_mm + 9.0
-            } else {
-                6.0
-            };
-            if cfg.auto_dims.overall_dimensions {
-                let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
-                    8.5
-                } else {
-                    0.0
-                };
-                let dim_off = cfg.auto_dims.offset_mm.max(8.0)
-                    + if cfg.show_grids {
-                        cfg.grid_extension_mm + bubble_pad
+            if cfg.label.position != ViewLabelPosition::Hidden {
+                let title_text = cfg
+                    .label
+                    .format_title(view.title.as_deref(), view.scale_denominator);
+                if !title_text.is_empty() {
+                    let mut base_pad = if cfg.show_grids {
+                        cfg.grid_extension_mm + 9.0
                     } else {
-                        0.0
+                        6.0
                     };
-                title_drop = title_drop.max(dim_off + 5.5);
+                    if cfg.auto_dims.overall_dimensions || cfg.auto_dims.grid_dimensions {
+                        let bubble_pad =
+                            if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
+                                8.5
+                            } else {
+                                0.0
+                            };
+                        let dim_off = cfg.auto_dims.offset_mm.max(8.0)
+                            + if cfg.show_grids {
+                                cfg.grid_extension_mm + bubble_pad
+                            } else {
+                                0.0
+                            };
+                        if (cfg.label.position == ViewLabelPosition::Bottom
+                            && cfg.auto_dims.overall_dimensions)
+                            || (cfg.label.position == ViewLabelPosition::Top
+                                && cfg.auto_dims.grid_dimensions)
+                        {
+                            base_pad = base_pad.max(dim_off + 5.5);
+                        }
+                    }
+                    let pad = base_pad + cfg.label.offset_mm;
+                    let (title_pos, align) = match view.bounds_mm {
+                        Some([lx, ly, hx, hy]) => {
+                            let (x, h_align) = match cfg.label.align {
+                                ViewLabelAlign::Left => (lx, egui::Align::LEFT),
+                                ViewLabelAlign::Center => (0.5 * (lx + hx), egui::Align::Center),
+                                ViewLabelAlign::Right => (hx, egui::Align::RIGHT),
+                            };
+                            let (y, v_align) = match cfg.label.position {
+                                ViewLabelPosition::Top => (hy + pad, egui::Align::BOTTOM),
+                                ViewLabelPosition::Bottom | ViewLabelPosition::Hidden => {
+                                    (ly - pad, egui::Align::TOP)
+                                }
+                            };
+                            (shift([x, y]), egui::Align2([h_align, v_align]))
+                        }
+                        None => (orig, egui::Align2::CENTER_TOP),
+                    };
+                    let font_px =
+                        ((cfg.label.text_height_mm.clamp(2.0, 8.0) as f32) * zoom).clamp(8.0, 18.0);
+                    painter.text(
+                        to_screen(title_pos),
+                        align,
+                        title_text,
+                        FontId::proportional(font_px),
+                        Color32::BLACK,
+                    );
+                }
             }
-            let title_pos = match view.bounds_mm {
-                Some([lx, ly, hx, _]) => shift([0.5 * (lx + hx), ly - title_drop]),
-                None => orig,
-            };
-            let title_text = match &view.title {
-                Some(t) => format!("{t}  1:{}", view.scale_denominator),
-                None => format!("1:{}", view.scale_denominator),
-            };
-            painter.text(
-                to_screen(title_pos),
-                egui::Align2::CENTER_TOP,
-                title_text,
-                FontId::proportional((3.4 * zoom).clamp(8.0, 15.0)),
-                Color32::BLACK,
-            );
         }
 
         // 4. Primary associative dimension (suppressed on GA & Assembly sheets when hidden).
@@ -4058,7 +4121,7 @@ impl App {
             );
         }
 
-        // 5. Section callout traces on parent views.
+        // 5. Section callout traces & depth box on parent views.
         for callout in &canvas.extras.section_callouts {
             let Some(parent) = canvas.views.iter().find(|v| v.id == callout.parent_view_id) else {
                 continue;
@@ -4075,14 +4138,47 @@ impl App {
                 let sign = if callout.arrow_side >= 0.0 { 1.0 } else { -1.0 };
                 let nx = -uy * sign;
                 let ny = ux * sign;
-                let sec_col = ink(Color32::from_rgb(185, 28, 28));
-                let stroke = Stroke::new(1.5, sec_col);
+                let is_sel = self.drawing_workspace.selected
+                    == Some(SheetSelection::View(callout.section_id));
+                let sec_col = if is_sel {
+                    theme::BRAND
+                } else {
+                    ink(Color32::from_rgb(185, 28, 28))
+                };
+                // Draw Tekla viewing-depth box when the section view is selected.
+                if is_sel && parent.scale_denominator > 0.0 {
+                    let fwd = callout
+                        .depth_forward_mm
+                        .map(|d| d / parent.scale_denominator)
+                        .unwrap_or(0.0);
+                    let bwd = callout.depth_behind_mm / parent.scale_denominator;
+                    if fwd > 0.2 || bwd > 0.2 {
+                        let p0 = [a[0] - nx * bwd, a[1] - ny * bwd];
+                        let p1 = [b[0] - nx * bwd, b[1] - ny * bwd];
+                        let p2 = [b[0] + nx * fwd, b[1] + ny * fwd];
+                        let p3 = [a[0] + nx * fwd, a[1] + ny * fwd];
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![to_screen(p0), to_screen(p1), to_screen(p2), to_screen(p3)],
+                            Color32::from_rgba_unmultiplied(0, 180, 216, 26),
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 180, 216, 170)),
+                        ));
+                    }
+                }
+                let stroke = Stroke::new(if is_sel { 2.0 } else { 1.5 }, sec_col);
                 paint_dash_dot_line(&painter, to_screen(a), to_screen(b), stroke);
                 for pt in [a, b] {
-                    let tip = [pt[0] + nx * 6.0, pt[1] + ny * 6.0];
+                    let tip = [pt[0] + nx * 6.5, pt[1] + ny * 6.5];
                     painter.line_segment([to_screen(pt), to_screen(tip)], stroke);
+                    // Crisp filled arrowhead pointing in the viewing direction.
+                    let head_l = [tip[0] - nx * 2.2 - ux * 1.1, tip[1] - ny * 2.2 - uy * 1.1];
+                    let head_r = [tip[0] - nx * 2.2 + ux * 1.1, tip[1] - ny * 2.2 + uy * 1.1];
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![to_screen(tip), to_screen(head_l), to_screen(head_r)],
+                        sec_col,
+                        Stroke::NONE,
+                    ));
                     painter.text(
-                        to_screen([tip[0] + nx * 2.5, tip[1] + ny * 2.5]),
+                        to_screen([tip[0] + nx * 2.6, tip[1] + ny * 2.6]),
                         egui::Align2::CENTER_CENTER,
                         &callout.label,
                         FontId::proportional((3.6 * zoom).clamp(9.0, 16.0)),
@@ -4460,6 +4556,35 @@ impl App {
             self.drawing_workspace.step = ToolStep::Idle;
         }
 
+        // Allow pressing Enter during Tekla Section step 4 (`SectionDepth2`) to keep 0 mm behind
+        // and advance immediately to section placement.
+        if !busy
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let ToolStep::SectionDepth2 {
+                parent_view_id,
+                a_paper_mm,
+                b_paper_mm,
+                plane,
+                cut_mm,
+                side,
+                arrow_side,
+                depth_forward_mm,
+            } = self.drawing_workspace.step.clone()
+        {
+            self.drawing_workspace.step = ToolStep::SectionPlace {
+                parent_view_id,
+                a_paper_mm,
+                b_paper_mm,
+                plane,
+                cut_mm,
+                side,
+                arrow_side,
+                depth_forward_mm: (depth_forward_mm > 1.0).then_some(depth_forward_mm),
+                depth_behind_mm: 0.0,
+            };
+        }
+
         if let Some((_, cur_paper)) = snapped_hover {
             let preview_stroke = Stroke::new(1.5, theme::BRAND);
             let dim_font = FontId::proportional((2.8 * zoom).clamp(9.0, 14.0));
@@ -4487,22 +4612,27 @@ impl App {
                 }
                 (DrawTool::AddSection, ToolStep::Point1 { paper_mm, .. }) => {
                     let sec_stroke = Stroke::new(1.8, Color32::from_rgb(220, 38, 38));
-                    paint_dash_dot_line(
-                        &painter,
-                        to_screen(*paper_mm),
-                        to_screen(cur_paper),
-                        sec_stroke,
-                    );
+                    let end = if ui.input(|i| i.modifiers.shift) {
+                        snap_hv(*paper_mm, cur_paper)
+                    } else {
+                        cur_paper
+                    };
+                    paint_dash_dot_line(&painter, to_screen(*paper_mm), to_screen(end), sec_stroke);
                 }
                 (
                     DrawTool::AddSection,
-                    ToolStep::SectionPlace {
+                    ToolStep::SectionDepth1 {
+                        parent_view_id,
                         a_paper_mm,
                         b_paper_mm,
-                        arrow_side,
                         ..
                     },
                 ) => {
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == *parent_view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
                     let sec_col = Color32::from_rgb(220, 38, 38);
                     let sec_stroke = Stroke::new(1.8, sec_col);
                     paint_dash_dot_line(
@@ -4511,24 +4641,117 @@ impl App {
                         to_screen(*b_paper_mm),
                         sec_stroke,
                     );
-                    let dx = b_paper_mm[0] - a_paper_mm[0];
-                    let dy = b_paper_mm[1] - a_paper_mm[1];
-                    let len = dx.hypot(dy);
-                    if len > 0.5 {
-                        let nx = -(dy / len) * arrow_side.signum();
-                        let ny = (dx / len) * arrow_side.signum();
-                        for pt in [*a_paper_mm, *b_paper_mm] {
-                            let tip = [pt[0] + nx * 6.0, pt[1] + ny * 6.0];
-                            painter.line_segment([to_screen(pt), to_screen(tip)], sec_stroke);
-                            painter.text(
-                                to_screen([tip[0] + nx * 2.5, tip[1] + ny * 2.5]),
-                                egui::Align2::CENTER_CENTER,
-                                &self.drawing_workspace.section_label,
-                                FontId::proportional(12.0),
-                                sec_col,
-                            );
-                        }
-                    }
+                    let (arrow_side, fwd_paper) =
+                        section_signed_depth(*a_paper_mm, *b_paper_mm, cur_paper);
+                    let fwd_paper = fwd_paper.abs().max(1.0);
+                    paint_section_depth_box(
+                        &painter,
+                        *a_paper_mm,
+                        *b_paper_mm,
+                        arrow_side,
+                        fwd_paper,
+                        0.0,
+                        &self.drawing_workspace.section_label,
+                        &to_screen,
+                        sec_col,
+                    );
+                    paint_hud_pill(
+                        &painter,
+                        to_screen(cur_paper) + vec2(0.0, -18.0),
+                        &format!("Depth forward: {:.0} mm", fwd_paper * scale),
+                        theme::BRAND,
+                    );
+                }
+                (
+                    DrawTool::AddSection,
+                    ToolStep::SectionDepth2 {
+                        parent_view_id,
+                        a_paper_mm,
+                        b_paper_mm,
+                        arrow_side,
+                        depth_forward_mm,
+                        ..
+                    },
+                ) => {
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == *parent_view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
+                    let sec_col = Color32::from_rgb(220, 38, 38);
+                    let sec_stroke = Stroke::new(1.8, sec_col);
+                    paint_dash_dot_line(
+                        &painter,
+                        to_screen(*a_paper_mm),
+                        to_screen(*b_paper_mm),
+                        sec_stroke,
+                    );
+                    let (cur_side, dist_paper) =
+                        section_signed_depth(*a_paper_mm, *b_paper_mm, cur_paper);
+                    let bwd_paper = if cur_side * *arrow_side < 0.0 {
+                        dist_paper.abs()
+                    } else {
+                        0.0
+                    };
+                    let fwd_paper = *depth_forward_mm / scale.max(1.0);
+                    paint_section_depth_box(
+                        &painter,
+                        *a_paper_mm,
+                        *b_paper_mm,
+                        *arrow_side,
+                        fwd_paper,
+                        bwd_paper,
+                        &self.drawing_workspace.section_label,
+                        &to_screen,
+                        sec_col,
+                    );
+                    paint_hud_pill(
+                        &painter,
+                        to_screen(cur_paper) + vec2(0.0, -18.0),
+                        &format!(
+                            "Fwd: {:.0} mm · Bwd: {:.0} mm (Click / Enter)",
+                            depth_forward_mm,
+                            bwd_paper * scale
+                        ),
+                        theme::BRAND,
+                    );
+                }
+                (
+                    DrawTool::AddSection,
+                    ToolStep::SectionPlace {
+                        parent_view_id,
+                        a_paper_mm,
+                        b_paper_mm,
+                        arrow_side,
+                        depth_forward_mm,
+                        depth_behind_mm,
+                        ..
+                    },
+                ) => {
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == *parent_view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
+                    let sec_col = Color32::from_rgb(220, 38, 38);
+                    let sec_stroke = Stroke::new(1.8, sec_col);
+                    paint_dash_dot_line(
+                        &painter,
+                        to_screen(*a_paper_mm),
+                        to_screen(*b_paper_mm),
+                        sec_stroke,
+                    );
+                    paint_section_depth_box(
+                        &painter,
+                        *a_paper_mm,
+                        *b_paper_mm,
+                        *arrow_side,
+                        depth_forward_mm.unwrap_or(0.0) / scale.max(1.0),
+                        *depth_behind_mm / scale.max(1.0),
+                        &self.drawing_workspace.section_label,
+                        &to_screen,
+                        sec_col,
+                    );
                     let ghost = Rect::from_center_size(
                         to_screen(cur_paper),
                         vec2(
@@ -5003,7 +5226,13 @@ impl App {
             } else if hit_test_table(canvas, p).is_some()
                 || hit_test_dimension_ref(canvas, p, &view_origin).is_some()
                 || hit_test_mark_ref(canvas, p, &view_origin).is_some()
-                || hit_test_view(canvas, p, &view_origin).is_some()
+                || hit_test_view(
+                    canvas,
+                    self.drawing_workspace.selected.as_ref(),
+                    p,
+                    &view_origin,
+                )
+                .is_some()
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
@@ -5063,7 +5292,12 @@ impl App {
                             grab_paper: p,
                             start_rel: mark.text_rel_mm,
                         });
-                    } else if let Some(v) = hit_test_view(canvas, p, &view_origin) {
+                    } else if let Some(v) = hit_test_view(
+                        canvas,
+                        self.drawing_workspace.selected.as_ref(),
+                        p,
+                        &view_origin,
+                    ) {
                         self.drawing_workspace.selected = Some(SheetSelection::View(v.id));
                         if !canvas.extras.status.locked {
                             self.drawing_workspace.drag = Some(CanvasDrag::MoveView {
@@ -5302,11 +5536,13 @@ impl App {
                 let p = to_paper(click_screen);
                 (find_view_at(canvas, p, &view_origin), p)
             });
+            let shift_held = ui.input(|i| i.modifiers.shift);
             self.handle_canvas_click(
                 canvas,
                 hit_view,
                 click_paper,
                 snap_hit.is_some(),
+                shift_held,
                 &snap_circles,
                 &view_origin,
                 action,
@@ -5321,6 +5557,7 @@ impl App {
         hit_view: Option<DrawingViewId>,
         click_paper: [f64; 2],
         has_snap: bool,
+        shift_held: bool,
         snap_circles: &[SnapCircle],
         view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
         action: &mut Option<EditorAction>,
@@ -5334,7 +5571,9 @@ impl App {
                     ws.selected = Some(SheetSelection::Dimension(dim.id.clone()));
                 } else if let Some(mark) = hit_test_mark_ref(canvas, click_paper, view_origin) {
                     ws.selected = Some(SheetSelection::Mark(mark.id.clone()));
-                } else if let Some(v) = hit_test_view(canvas, click_paper, view_origin) {
+                } else if let Some(v) =
+                    hit_test_view(canvas, ws.selected.as_ref(), click_paper, view_origin)
+                {
                     ws.selected = Some(SheetSelection::View(v.id));
                 } else {
                     ws.selected = None;
@@ -5374,14 +5613,19 @@ impl App {
                         ws.step = ToolStep::Idle;
                         return;
                     };
-                    let dx = click_paper[0] - a[0];
-                    let dy = click_paper[1] - a[1];
+                    let b = if shift_held {
+                        snap_hv(a, click_paper)
+                    } else {
+                        click_paper
+                    };
+                    let dx = b[0] - a[0];
+                    let dy = b[1] - a[1];
                     if dx.hypot(dy) < 2.0 {
                         ws.note =
                             Some(Err("Pick a second point further along the cut line.".into()));
                         return;
                     }
-                    let mid = [0.5 * (a[0] + click_paper[0]), 0.5 * (a[1] + click_paper[1])];
+                    let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
                     let parent_plane = parent.plane.as_deref().unwrap_or("front");
                     let vertical_cut = dy.abs() >= dx.abs();
                     let (sec_plane, cut_mm) = match (parent_plane, vertical_cut) {
@@ -5410,20 +5654,80 @@ impl App {
                             (mid[1] - parent.origin[1]) * parent.scale_denominator,
                         ),
                     };
-                    let side = if ws.section_flip {
-                        "negative"
-                    } else {
-                        "positive"
-                    };
-                    let arrow_side = if ws.section_flip { -1.0 } else { 1.0 };
-                    ws.step = ToolStep::SectionPlace {
+                    ws.step = ToolStep::SectionDepth1 {
                         parent_view_id: parent_id,
                         a_paper_mm: a,
-                        b_paper_mm: click_paper,
+                        b_paper_mm: b,
                         plane: sec_plane.to_owned(),
                         cut_mm: cut_mm.round(),
+                    };
+                }
+                ToolStep::SectionDepth1 {
+                    parent_view_id,
+                    a_paper_mm,
+                    b_paper_mm,
+                    plane,
+                    cut_mm,
+                } => {
+                    let Some(parent) = canvas.views.iter().find(|v| v.id == parent_view_id) else {
+                        ws.step = ToolStep::Idle;
+                        return;
+                    };
+                    let (arrow_side, dist_paper) =
+                        section_signed_depth(a_paper_mm, b_paper_mm, click_paper);
+                    let dx = b_paper_mm[0] - a_paper_mm[0];
+                    let dy = b_paper_mm[1] - a_paper_mm[1];
+                    let len = dx.hypot(dy).max(1e-6);
+                    let nx = -(dy / len) * arrow_side;
+                    let ny = (dx / len) * arrow_side;
+                    let vertical_cut = dy.abs() >= dx.abs();
+                    // Determine whether the chosen viewing arrow points along +axis or -axis in 3D!
+                    let positive = if vertical_cut { nx >= 0.0 } else { ny >= 0.0 };
+                    let side = if positive { "positive" } else { "negative" };
+                    let depth_forward_mm = (dist_paper.abs() * parent.scale_denominator).round();
+                    ws.step = ToolStep::SectionDepth2 {
+                        parent_view_id,
+                        a_paper_mm,
+                        b_paper_mm,
+                        plane,
+                        cut_mm,
                         side: side.to_owned(),
                         arrow_side,
+                        depth_forward_mm,
+                    };
+                }
+                ToolStep::SectionDepth2 {
+                    parent_view_id,
+                    a_paper_mm,
+                    b_paper_mm,
+                    plane,
+                    cut_mm,
+                    side,
+                    arrow_side,
+                    depth_forward_mm,
+                } => {
+                    let scale = canvas
+                        .views
+                        .iter()
+                        .find(|v| v.id == parent_view_id)
+                        .map_or(1.0, |v| v.scale_denominator);
+                    let (cur_side, dist_paper) =
+                        section_signed_depth(a_paper_mm, b_paper_mm, click_paper);
+                    let depth_behind_mm = if cur_side * arrow_side < 0.0 {
+                        (dist_paper.abs() * scale).round()
+                    } else {
+                        0.0
+                    };
+                    ws.step = ToolStep::SectionPlace {
+                        parent_view_id,
+                        a_paper_mm,
+                        b_paper_mm,
+                        plane,
+                        cut_mm,
+                        side,
+                        arrow_side,
+                        depth_forward_mm: (depth_forward_mm > 1.0).then_some(depth_forward_mm),
+                        depth_behind_mm,
                     };
                 }
                 ToolStep::SectionPlace {
@@ -5434,6 +5738,8 @@ impl App {
                     cut_mm,
                     side,
                     arrow_side,
+                    depth_forward_mm,
+                    depth_behind_mm,
                 } => {
                     *action = Some(EditorAction::AddSection {
                         parent_view_id,
@@ -5443,6 +5749,8 @@ impl App {
                         cut_mm,
                         side,
                         arrow_side,
+                        depth_forward_mm,
+                        depth_behind_mm,
                         origin: [
                             (click_paper[0] * 10.0).round() / 10.0,
                             (click_paper[1] * 10.0).round() / 10.0,
@@ -5818,6 +6126,7 @@ impl App {
                     scale_denominator: v.scale_denominator,
                     origin: v.origin,
                     title: v.title.clone(),
+                    center_at_origin: false,
                 })
                 .collect();
             let sections = canvas
@@ -5832,6 +6141,7 @@ impl App {
                     scale_denominator: v.scale_denominator,
                     origin: v.origin,
                     title: v.title.clone(),
+                    center_at_origin: false,
                 })
                 .collect();
             let details = canvas
@@ -6156,7 +6466,41 @@ impl App {
                     .unwrap_or(view.origin[1]);
                 let title = self.drawing_workspace.view_edit_title.trim().to_owned();
                 let plane = self.drawing_workspace.view_edit_plane.clone();
-                let cfg = self.drawing_workspace.view_edit_cfg.clone();
+                let mut cfg = self.drawing_workspace.view_edit_cfg.clone();
+                let mut cut_mm_opt: Option<f64> = None;
+                let mut cut_side_opt: Option<String> = None;
+                if view.kind == CanvasViewKind::Section {
+                    if let Ok(c) = self
+                        .drawing_workspace
+                        .view_edit_cut_mm
+                        .trim()
+                        .parse::<f64>()
+                        && c.is_finite()
+                    {
+                        cut_mm_opt = Some(c);
+                    }
+                    let side_tok = if self.drawing_workspace.view_edit_cut_side == "negative" {
+                        "negative"
+                    } else {
+                        "positive"
+                    };
+                    cut_side_opt = Some(side_tok.to_owned());
+                    cfg.section_depth_forward_mm = self
+                        .drawing_workspace
+                        .view_edit_depth_fwd
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|d| d.is_finite() && *d > 0.0);
+                    cfg.section_depth_behind_mm = self
+                        .drawing_workspace
+                        .view_edit_depth_bwd
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|d| d.is_finite() && *d >= 0.0)
+                        .unwrap_or(0.0);
+                }
 
                 let mut extras = canvas.extras.clone();
                 let short_vid = view_id.to_string();
@@ -6174,6 +6518,19 @@ impl App {
                     cfg.auto_dims.grid_dimensions,
                     cfg.auto_dims.overall_dimensions,
                 ));
+                if view.kind == CanvasViewKind::Section {
+                    let prev_side = view.cut_side.as_deref().unwrap_or("positive");
+                    let new_side = cut_side_opt.as_deref().unwrap_or(prev_side);
+                    for callout in &mut extras.section_callouts {
+                        if callout.section_id == view_id {
+                            if new_side != prev_side {
+                                callout.arrow_side = -callout.arrow_side;
+                            }
+                            callout.depth_forward_mm = cfg.section_depth_forward_mm;
+                            callout.depth_behind_mm = cfg.section_depth_behind_mm;
+                        }
+                    }
+                }
                 extras.set_view_settings(view_id, cfg);
 
                 if view.kind == CanvasViewKind::Primary {
@@ -6197,6 +6554,12 @@ impl App {
                             s.scale_denominator = scale;
                             s.origin = [ox, oy];
                             s.title = (!title.is_empty()).then_some(title.clone());
+                            if let Some(c) = cut_mm_opt {
+                                s.cut_mm = c;
+                            }
+                            if let Some(side) = &cut_side_opt {
+                                s.side = side.clone();
+                            }
                         }
                     }
                     for d in &mut details {
@@ -6396,13 +6759,32 @@ impl App {
                     extras.primary_origin_override = Some(origin);
                     self.commit_extras(dir, extras, false, "Primary view moved.");
                 } else {
-                    self.commit_view_origins(
+                    // Single-call save avoids two-process deadline issues and moves views/sections
+                    // cleanly in one worker round-trip!
+                    let (mut views, mut sections, mut details) = current_views();
+                    for v in &mut views {
+                        if v.id == Some(id) {
+                            v.origin = origin;
+                        }
+                    }
+                    for s in &mut sections {
+                        if s.id == Some(id) {
+                            s.origin = origin;
+                        }
+                    }
+                    for d in &mut details {
+                        if d.id == Some(id) {
+                            d.origin = origin;
+                        }
+                    }
+                    self.commit_views_and_extras(
                         dir,
                         expected,
-                        vec![ViewOrigin {
-                            id,
-                            paper_origin_mm: origin,
-                        }],
+                        views,
+                        sections,
+                        details,
+                        None,
+                        "View moved.",
                     );
                 }
             }
@@ -6505,6 +6887,7 @@ impl App {
                     scale_denominator: scale,
                     origin,
                     title: (!title.trim().is_empty()).then_some(title),
+                    center_at_origin: true,
                 });
                 let extras_opt = if let Some(mv_id) = model_view_id {
                     let visible = self.visible_elements_for_view(Some(mv_id));
@@ -6542,6 +6925,8 @@ impl App {
                 cut_mm,
                 side,
                 arrow_side,
+                depth_forward_mm,
+                depth_behind_mm,
                 origin,
             } => {
                 let (views, mut sections, details) = current_views();
@@ -6565,15 +6950,16 @@ impl App {
                     scale_denominator: self.drawing_workspace.section_scale,
                     origin,
                     title: Some(format!("SECTION {label}-{label}")),
+                    center_at_origin: true,
                 });
                 let mut extras = canvas.extras.clone();
-                // Inherit parent view's per-view filter elements on the new section view.
+                // Inherit parent view's per-view filter elements + apply Tekla 4-point depth slab!
                 let parent_cfg = extras.settings_for_view(parent_view_id);
-                if !parent_cfg.filter_element_ids.is_empty() {
-                    let mut sec_cfg = extras.default_view_settings.clone();
-                    sec_cfg.filter_element_ids = parent_cfg.filter_element_ids;
-                    extras.set_view_settings(section_id, sec_cfg);
-                }
+                let mut sec_cfg = extras.default_view_settings.clone();
+                sec_cfg.filter_element_ids = parent_cfg.filter_element_ids;
+                sec_cfg.section_depth_forward_mm = depth_forward_mm;
+                sec_cfg.section_depth_behind_mm = depth_behind_mm;
+                extras.set_view_settings(section_id, sec_cfg);
                 if let Some(parent) = canvas.views.iter().find(|v| v.id == parent_view_id) {
                     extras.section_callouts.push(SectionCallout {
                         id: format!("sec-{}", extras.section_callouts.len() + 1),
@@ -6589,8 +6975,12 @@ impl App {
                         ],
                         label,
                         arrow_side,
+                        depth_forward_mm,
+                        depth_behind_mm,
                     });
                 }
+                self.drawing_workspace.selected = Some(SheetSelection::View(section_id));
+                self.drawing_workspace.view_edit_id = None;
                 self.commit_views_and_extras(
                     dir,
                     expected,
@@ -7078,6 +7468,8 @@ enum EditorAction {
         cut_mm: f64,
         side: String,
         arrow_side: f64,
+        depth_forward_mm: Option<f64>,
+        depth_behind_mm: f64,
         origin: [f64; 2],
     },
     AddDetail {
@@ -7151,6 +7543,52 @@ fn color_for_mode(mode: DrawingColorMode, color: Color32) -> Color32 {
             Color32::from_rgba_unmultiplied(l, l, l, color.a())
         }
         DrawingColorMode::BlackAndWhite => Color32::from_rgba_unmultiplied(0, 0, 0, color.a()),
+    }
+}
+
+fn edit_view_label_fields(ui: &mut Ui, cfg: &mut ViewDisplaySettings) {
+    kit::prop_row(ui, "Label pos", |ui| {
+        ui.horizontal(|ui| {
+            for pos in [
+                ViewLabelPosition::Top,
+                ViewLabelPosition::Bottom,
+                ViewLabelPosition::Hidden,
+            ] {
+                ui.selectable_value(&mut cfg.label.position, pos, pos.label());
+            }
+        });
+    });
+    if cfg.label.position != ViewLabelPosition::Hidden {
+        kit::prop_row(ui, "Label align", |ui| {
+            ui.horizontal(|ui| {
+                for al in [
+                    ViewLabelAlign::Left,
+                    ViewLabelAlign::Center,
+                    ViewLabelAlign::Right,
+                ] {
+                    ui.selectable_value(&mut cfg.label.align, al, al.label());
+                }
+            });
+        });
+        kit::prop_row(ui, "Label scale", |ui| {
+            ui.checkbox(&mut cfg.label.show_scale, "Show scale (1:N)");
+        });
+        kit::prop_row(ui, "Label offset", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut cfg.label.offset_mm)
+                    .range(-25.0..=50.0)
+                    .speed(0.5)
+                    .suffix(" mm"),
+            );
+        });
+        kit::prop_row(ui, "Label height", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut cfg.label.text_height_mm)
+                    .range(2.0..=8.0)
+                    .speed(0.1)
+                    .suffix(" mm"),
+            );
+        });
     }
 }
 
@@ -8186,12 +8624,102 @@ fn compute_dim_offset(
     }
 }
 
+fn snap_hv(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    if (b[0] - a[0]).abs() >= (b[1] - a[1]).abs() {
+        [b[0], a[1]]
+    } else {
+        [a[0], b[1]]
+    }
+}
+
+/// Returns `(arrow_side_sign, signed_perp_distance_mm)` from cut line `a -> b` to `cursor`.
+fn section_signed_depth(a: [f64; 2], b: [f64; 2], cursor: [f64; 2]) -> (f64, f64) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 1e-6 {
+        return (1.0, 0.0);
+    }
+    let nx = -dy / len;
+    let ny = dx / len;
+    let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+    let dist = (cursor[0] - mid[0]) * nx + (cursor[1] - mid[1]) * ny;
+    (if dist >= 0.0 { 1.0 } else { -1.0 }, dist)
+}
+
+/// Paints Tekla-style section direction arrows and shaded viewing-depth box around cut line `a -> b`.
+#[allow(clippy::too_many_arguments)]
+fn paint_section_depth_box(
+    painter: &egui::Painter,
+    a: [f64; 2],
+    b: [f64; 2],
+    arrow_side: f64,
+    fwd_paper: f64,
+    bwd_paper: f64,
+    label: &str,
+    to_screen: &dyn Fn([f64; 2]) -> Pos2,
+    sec_col: Color32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len <= 0.5 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let sign = if arrow_side >= 0.0 { 1.0 } else { -1.0 };
+    let nx = -uy * sign;
+    let ny = ux * sign;
+    if fwd_paper > 0.2 {
+        let p0 = a;
+        let p1 = b;
+        let p2 = [b[0] + nx * fwd_paper, b[1] + ny * fwd_paper];
+        let p3 = [a[0] + nx * fwd_paper, a[1] + ny * fwd_paper];
+        painter.add(egui::Shape::convex_polygon(
+            vec![to_screen(p0), to_screen(p1), to_screen(p2), to_screen(p3)],
+            Color32::from_rgba_unmultiplied(0, 180, 216, 36),
+            Stroke::new(1.1, theme::BRAND),
+        ));
+    }
+    if bwd_paper > 0.2 {
+        let p0 = [a[0] - nx * bwd_paper, a[1] - ny * bwd_paper];
+        let p1 = [b[0] - nx * bwd_paper, b[1] - ny * bwd_paper];
+        let p2 = b;
+        let p3 = a;
+        painter.add(egui::Shape::convex_polygon(
+            vec![to_screen(p0), to_screen(p1), to_screen(p2), to_screen(p3)],
+            Color32::from_rgba_unmultiplied(99, 102, 241, 28),
+            Stroke::new(1.0, Color32::from_rgb(99, 102, 241)),
+        ));
+    }
+    let sec_stroke = Stroke::new(1.8, sec_col);
+    for pt in [a, b] {
+        let tip = [pt[0] + nx * 6.5, pt[1] + ny * 6.5];
+        painter.line_segment([to_screen(pt), to_screen(tip)], sec_stroke);
+        let head_l = [tip[0] - nx * 2.2 - ux * 1.1, tip[1] - ny * 2.2 - uy * 1.1];
+        let head_r = [tip[0] - nx * 2.2 + ux * 1.1, tip[1] - ny * 2.2 + uy * 1.1];
+        painter.add(egui::Shape::convex_polygon(
+            vec![to_screen(tip), to_screen(head_l), to_screen(head_r)],
+            sec_col,
+            Stroke::NONE,
+        ));
+        painter.text(
+            to_screen([tip[0] + nx * 2.6, tip[1] + ny * 2.6]),
+            egui::Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.0),
+            sec_col,
+        );
+    }
+}
+
 fn find_view_at(
     canvas: &DrawingCanvas,
     point: [f64; 2],
     view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
 ) -> Option<DrawingViewId> {
-    hit_test_view(canvas, point, view_origin).map(|v| v.id)
+    hit_test_view(canvas, None, point, view_origin).map(|v| v.id)
 }
 
 fn view_frame_pad(canvas: &DrawingCanvas, view: &CanvasView) -> f64 {
@@ -8203,30 +8731,50 @@ fn view_frame_pad(canvas: &DrawingCanvas, view: &CanvasView) -> f64 {
     }
 }
 
+fn hit_test_view_single(
+    canvas: &DrawingCanvas,
+    view: &CanvasView,
+    point: [f64; 2],
+    view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
+) -> bool {
+    let orig = view_origin(view);
+    let dx = orig[0] - view.origin[0];
+    let dy = orig[1] - view.origin[1];
+    if let Some([lx, ly, hx, hy]) = view.bounds_mm {
+        let pad = view_frame_pad(canvas, view) + 4.0;
+        let cx = 0.5 * (lx + hx) + dx;
+        let cy = 0.5 * (ly + hy) + dy;
+        let half_w = (0.5 * (hx - lx) + pad).max(8.0);
+        let half_h = (0.5 * (hy - ly) + pad).max(8.0);
+        point[0] >= cx - half_w
+            && point[0] <= cx + half_w
+            && point[1] >= cy - half_h
+            && point[1] <= cy + half_h
+    } else {
+        (point[0] - orig[0]).hypot(point[1] - orig[1]) <= 14.0
+    }
+}
+
 fn hit_test_view<'a>(
     canvas: &'a DrawingCanvas,
+    selected: Option<&SheetSelection>,
     point: [f64; 2],
     view_origin: &dyn Fn(&CanvasView) -> [f64; 2],
 ) -> Option<&'a CanvasView> {
-    for view in &canvas.views {
-        let orig = view_origin(view);
-        let dx = orig[0] - view.origin[0];
-        let dy = orig[1] - view.origin[1];
-        if let Some([lx, ly, hx, hy]) = view.bounds_mm {
-            // Match the rendered cyan view frame plus a comfortable grab margin on its border.
-            let pad = view_frame_pad(canvas, view) + 3.5;
-            if point[0] >= lx + dx - pad
-                && point[0] <= hx + dx + pad
-                && point[1] >= ly + dy - pad
-                && point[1] <= hy + dy + pad
-            {
-                return Some(view);
-            }
-        } else if (point[0] - orig[0]).hypot(point[1] - orig[1]) <= 12.0 {
-            return Some(view);
-        }
+    // Check the currently selected view first so dragging a selected section or detail
+    // never gets hijacked by a nearby parent view.
+    if let Some(SheetSelection::View(sel_id)) = selected
+        && let Some(view) = canvas.views.iter().find(|v| v.id == *sel_id)
+        && hit_test_view_single(canvas, view, point, view_origin)
+    {
+        return Some(view);
     }
-    None
+    // Iterate in reverse so sections/details (drawn later) take priority over primary view.
+    canvas
+        .views
+        .iter()
+        .rev()
+        .find(|view| hit_test_view_single(canvas, view, point, view_origin))
 }
 
 fn hit_test_table(canvas: &DrawingCanvas, point: [f64; 2]) -> Option<&DrawingTable> {

@@ -679,6 +679,101 @@ impl Default for AutoDimSettings {
     }
 }
 
+/// Vertical placement of a view's title label relative to its frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewLabelPosition {
+    /// Label sits above the view (GOST / Tekla top-label style).
+    Top,
+    /// Label sits below the view (classic default).
+    #[default]
+    Bottom,
+    /// View label is hidden.
+    Hidden,
+}
+
+impl ViewLabelPosition {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+/// Horizontal alignment of a view's title label relative to its bounding box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewLabelAlign {
+    /// Aligned to the left edge of the view.
+    Left,
+    /// Centred horizontally on the view.
+    #[default]
+    Center,
+    /// Aligned to the right edge of the view.
+    Right,
+}
+
+impl ViewLabelAlign {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        }
+    }
+}
+
+/// View label / title placement and formatting settings (Level 1 default & Level 2 per-view).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewLabelSettings {
+    /// Where the title label sits relative to the view (`Top`, `Bottom`, `Hidden`).
+    #[serde(default)]
+    pub position: ViewLabelPosition,
+    /// Horizontal alignment (`Left`, `Center`, `Right`).
+    #[serde(default)]
+    pub align: ViewLabelAlign,
+    /// Append `1:N` scale suffix after the view title.
+    #[serde(default = "default_true")]
+    pub show_scale: bool,
+    /// Extra vertical offset in paper mm away from the view (`> 0` moves further out).
+    #[serde(default)]
+    pub offset_mm: f64,
+    /// Label text height in paper mm.
+    #[serde(default = "default_view_label_h")]
+    pub text_height_mm: f64,
+}
+
+impl Default for ViewLabelSettings {
+    fn default() -> Self {
+        Self {
+            position: ViewLabelPosition::Bottom,
+            align: ViewLabelAlign::Center,
+            show_scale: true,
+            offset_mm: 0.0,
+            text_height_mm: default_view_label_h(),
+        }
+    }
+}
+
+impl ViewLabelSettings {
+    /// Formats the view label string from an optional title and scale denominator.
+    pub fn format_title(&self, title: Option<&str>, scale_denominator: f64) -> String {
+        let trimmed = title.map(str::trim).filter(|s| !s.is_empty());
+        match (trimmed, self.show_scale) {
+            (Some(t), true) => format!("{t}  1:{scale_denominator}"),
+            (Some(t), false) => t.to_owned(),
+            (None, true) => format!("1:{scale_denominator}"),
+            (None, false) => String::new(),
+        }
+    }
+}
+
+fn default_view_label_h() -> f64 {
+    3.4
+}
+
 /// View-level properties (display, grids, representation, auto marks, auto dimensions).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewDisplaySettings {
@@ -713,6 +808,15 @@ pub struct ViewDisplaySettings {
     /// Whether this view's position is locked against `Arrange views`.
     #[serde(default)]
     pub place_fixed: bool,
+    /// View label / title placement, alignment, scale display and height.
+    #[serde(default)]
+    pub label: ViewLabelSettings,
+    /// Section forward viewing depth in model mm (Tekla "View depth up"); `None` = unlimited.
+    #[serde(default)]
+    pub section_depth_forward_mm: Option<f64>,
+    /// Section backward depth behind the cut plane in model mm (Tekla "View depth down").
+    #[serde(default)]
+    pub section_depth_behind_mm: f64,
     /// Automatic part mark settings for this view.
     #[serde(default)]
     pub auto_marks: AutoMarkSettings,
@@ -738,6 +842,9 @@ impl Default for ViewDisplaySettings {
             lines: PartLinesSettings::default(),
             representation: PartRepresentation::Exact,
             place_fixed: false,
+            label: ViewLabelSettings::default(),
+            section_depth_forward_mm: None,
+            section_depth_behind_mm: 0.0,
             auto_marks: AutoMarkSettings::default(),
             auto_dims: AutoDimSettings::default(),
             filter_element_ids: Vec::new(),
@@ -823,6 +930,12 @@ pub struct SectionCallout {
     pub label: String,
     /// Viewing direction sign (`+1.0` or `-1.0`) perpendicular to `a -> b`.
     pub arrow_side: f64,
+    /// Optional forward viewing depth in model mm (drawn as dashed depth box when selected).
+    #[serde(default)]
+    pub depth_forward_mm: Option<f64>,
+    /// Optional backward depth behind the cut plane in model mm.
+    #[serde(default)]
+    pub depth_behind_mm: f64,
 }
 
 /// Data source backing a table inserted onto a drawing sheet.

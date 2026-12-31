@@ -841,10 +841,27 @@ pub fn resolve_part_section(
     section: &SectionSpec,
     snapshot: &ViewSnapshot,
 ) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    resolve_part_section_with_depth(element, section, None, 0.0, snapshot)
+}
+
+/// Clips any supported steel part against `section`'s cut plane and Tekla-style depth slab
+/// `[-depth_behind_mm, +depth_forward_mm]` (model millimetres along the viewing direction;
+/// `None` forward depth means unlimited).
+pub fn resolve_part_section_with_depth(
+    element: ElementId,
+    section: &SectionSpec,
+    depth_forward_mm: Option<f64>,
+    depth_behind_mm: f64,
+    snapshot: &ViewSnapshot,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
     let Some(world) = any_part_world_edges(element, snapshot) else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let (edges, crossings) = section_member(section, world)?;
+    let min_d = -depth_behind_mm.max(0.0);
+    let max_d = depth_forward_mm
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(f64::INFINITY);
+    let (edges, crossings) = section_member_slab(section, world, min_d, max_d)?;
     Ok((edges, cut_contour(crossings)))
 }
 
@@ -1173,6 +1190,51 @@ fn cut_contour(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
             .then(p[1].total_cmp(&q[1]))
     });
     points
+}
+
+/// Clips one member wireframe against a section depth slab `[min_depth, max_depth]` along the
+/// viewing direction while collecting cut-plane (`depth == 0`) crossings.
+fn section_member_slab(
+    section: &SectionSpec,
+    world: MemberEdges,
+    min_depth: f64,
+    max_depth: f64,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    let mut edges = Vec::with_capacity(world.len());
+    let mut crossings = Vec::new();
+    for (id, ends) in world {
+        let [a, b] = ends;
+        let (da, db) = (section_depth(section, a), section_depth(section, b));
+        if da < 0.0 && db >= 0.0 || da >= 0.0 && db < 0.0 {
+            let t = da / (da - db);
+            let crossing = world_lerp(a, b, t);
+            crossings.push(paper_section(section, crossing)?);
+        }
+        // Clip 1D interval `d(t) = da + t * (db - da)` against `[min_depth, max_depth]`.
+        let dd = db - da;
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        if dd.abs() < 1e-12 {
+            if da < min_depth || da > max_depth {
+                continue;
+            }
+        } else {
+            let ta = (min_depth - da) / dd;
+            let tb = (max_depth - da) / dd;
+            let (lo, hi) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            t0 = t0.max(lo);
+            t1 = t1.min(hi);
+            if t0 > t1 {
+                continue;
+            }
+        }
+        let from = world_lerp(a, b, t0);
+        let to = world_lerp(a, b, t1);
+        edges.push(ProjectedEdge {
+            feature: id,
+            paper_mm: [paper_section(section, from)?, paper_section(section, to)?],
+        });
+    }
+    Ok((edges, crossings))
 }
 
 /// One member's visible-half edges and cut-contour crossings under one section: the same

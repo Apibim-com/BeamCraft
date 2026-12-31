@@ -9,7 +9,8 @@ use crate::drawing::extras::{
     AutoDimSettings, AutoMarkSettings, DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits,
     DrawingExtras, DrawingKind, DrawingTable, DrawingTableScope, DrawingTableSource,
     GridBubbleMode, LineAppearance, LineColor, LineStyle, MarkElement, MarkFrame,
-    PartLinesSettings, PartRepresentation, ViewDimension, ViewDisplaySettings, push_circle_strokes,
+    PartLinesSettings, PartRepresentation, ViewDimension, ViewDisplaySettings, ViewLabelAlign,
+    ViewLabelPosition, push_circle_strokes,
 };
 use crate::drawing::operations::{
     DocumentContext, DocumentEdit, Format, ViewOrigin, capture_drawing, edit_drawing,
@@ -750,6 +751,10 @@ pub struct EditableView {
     pub origin: [f64; 2],
     /// Optional view title.
     pub title: Option<String>,
+    /// When true, `origin` is treated as the desired paper-mm centre of the view's projected
+    /// bounding box rather than model `(0, 0)`.
+    #[serde(default)]
+    pub center_at_origin: bool,
 }
 
 /// Editable section specification sent from the UI to commit via `DocumentEdit::Views`.
@@ -770,6 +775,10 @@ pub struct EditableSection {
     pub origin: [f64; 2],
     /// Optional section title.
     pub title: Option<String>,
+    /// When true, `origin` is treated as the desired paper-mm centre of the section's projected
+    /// bounding box rather than model `(0, 0)`.
+    #[serde(default)]
+    pub center_at_origin: bool,
 }
 
 /// Editable detail specification sent from the UI to commit via `DocumentEdit::Views`.
@@ -2022,15 +2031,20 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
         });
     }
 
-    // Section views (supports both members and plates, respecting per-view filters).
+    // Section views (supports both members and plates, respecting per-view filters & depth slab).
     for section in drawing.sections() {
         let mut edges = Vec::new();
         let mut cut_contours = Vec::new();
+        let cfg = extras.settings_for_view(section.id);
         let sec_elements = elements_for_view(section.id);
         for id in sec_elements {
-            if let Ok((part_edges, contour)) =
-                projection::resolve_part_section(id, section, snapshot)
-            {
+            if let Ok((part_edges, contour)) = projection::resolve_part_section_with_depth(
+                id,
+                section,
+                cfg.section_depth_forward_mm,
+                cfg.section_depth_behind_mm,
+                snapshot,
+            ) {
                 for e in part_edges {
                     edges.push(CanvasEdge {
                         element_id: id,
@@ -2045,7 +2059,6 @@ fn build_canvas(directory: &Path, model_store: Option<&Path>) -> Result<(Reply, 
             }
         }
         let bounds = bounds_of_edges(&edges, &cut_contours);
-        let cfg = extras.settings_for_view(section.id);
         let grid_lines = project_view_grids(
             section.plane,
             section.paper_origin_mm,
@@ -2243,6 +2256,26 @@ pub(super) fn save_views(request: SaveDrawingViews) -> Result<(Reply, Vec<u8>), 
         request.actor.as_deref(),
     )?;
 
+    let any_centered = request.views.iter().any(|v| v.center_at_origin)
+        || request.sections.iter().any(|s| s.center_at_origin);
+    let head_rev = if any_centered {
+        Some(doc_store.head()?)
+    } else {
+        None
+    };
+    let inspect_for_center = match &head_rev {
+        Some(rev) => Some(rev.source.inspect()?),
+        None => None,
+    };
+    let effective_extras = match &request.extras {
+        Some(e) => e.clone(),
+        None => DrawingExtras::load(&request.directory)?,
+    };
+    let base_elements: Vec<ElementId> = match &head_rev {
+        Some(rev) => all_drawing_elements(&rev.drawing, &effective_extras),
+        None => Vec::new(),
+    };
+
     let mut views = Vec::with_capacity(request.views.len());
     for v in request.views {
         let id = match v.id {
@@ -2256,11 +2289,48 @@ pub(super) fn save_views(request: SaveDrawingViews) -> Result<(Reply, Vec<u8>), 
             )
         })?;
         let title = v.title.map(|t| sanitize_drawing_label(&t, "VIEW"));
+        let mut paper_origin_mm = v.origin;
+        if v.center_at_origin
+            && let Some(insp) = &inspect_for_center
+        {
+            let cfg = effective_extras.settings_for_view(id);
+            let elems = if cfg.filter_element_ids.is_empty() {
+                &base_elements
+            } else {
+                &cfg.filter_element_ids
+            };
+            let probe = ViewSpec {
+                id,
+                plane,
+                scale_denominator: v.scale_denominator,
+                paper_origin_mm: [0.0, 0.0],
+                title: None,
+            };
+            let mut edges = Vec::new();
+            for &el in elems {
+                if let Ok(es) = projection::resolve_part_view(el, &probe, &insp.snapshot) {
+                    for e in es {
+                        edges.push(CanvasEdge {
+                            element_id: el,
+                            paper_mm: e.paper_mm,
+                            hidden: false,
+                            category: EdgeLineKind::Visible,
+                        });
+                    }
+                }
+            }
+            if let Some([lx, ly, hx, hy]) = bounds_of_edges(&edges, &[]) {
+                paper_origin_mm = [
+                    ((v.origin[0] - 0.5 * (lx + hx)) * 10.0).round() / 10.0,
+                    ((v.origin[1] - 0.5 * (ly + hy)) * 10.0).round() / 10.0,
+                ];
+            }
+        }
         views.push(ViewSpec {
             id,
             plane,
             scale_denominator: v.scale_denominator,
-            paper_origin_mm: v.origin,
+            paper_origin_mm,
             title,
         });
     }
@@ -2284,13 +2354,62 @@ pub(super) fn save_views(request: SaveDrawingViews) -> Result<(Reply, Vec<u8>), 
             )
         })?;
         let title = s.title.map(|t| sanitize_drawing_label(&t, "SECTION"));
+        let mut paper_origin_mm = s.origin;
+        if s.center_at_origin
+            && let Some(insp) = &inspect_for_center
+        {
+            let cfg = effective_extras.settings_for_view(id);
+            let elems = if cfg.filter_element_ids.is_empty() {
+                &base_elements
+            } else {
+                &cfg.filter_element_ids
+            };
+            let probe = SectionSpec {
+                id,
+                plane,
+                cut_mm: s.cut_mm,
+                side,
+                scale_denominator: s.scale_denominator,
+                paper_origin_mm: [0.0, 0.0],
+                title: None,
+            };
+            let mut edges = Vec::new();
+            let mut contours = Vec::new();
+            for &el in elems {
+                if let Ok((es, contour)) = projection::resolve_part_section_with_depth(
+                    el,
+                    &probe,
+                    cfg.section_depth_forward_mm,
+                    cfg.section_depth_behind_mm,
+                    &insp.snapshot,
+                ) {
+                    for e in es {
+                        edges.push(CanvasEdge {
+                            element_id: el,
+                            paper_mm: e.paper_mm,
+                            hidden: false,
+                            category: EdgeLineKind::Visible,
+                        });
+                    }
+                    if contour.len() >= 3 {
+                        contours.push(contour);
+                    }
+                }
+            }
+            if let Some([lx, ly, hx, hy]) = bounds_of_edges(&edges, &contours) {
+                paper_origin_mm = [
+                    ((s.origin[0] - 0.5 * (lx + hx)) * 10.0).round() / 10.0,
+                    ((s.origin[1] - 0.5 * (ly + hy)) * 10.0).round() / 10.0,
+                ];
+            }
+        }
         sections.push(SectionSpec {
             id,
             plane,
             cut_mm: s.cut_mm,
             side,
             scale_denominator: s.scale_denominator,
-            paper_origin_mm: s.origin,
+            paper_origin_mm,
             title,
         });
     }
@@ -2621,41 +2740,69 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
             }
         }
 
-        let title_text = match &view.title {
-            Some(t) => format!("{t} 1:{}", view.scale_denominator),
-            None => format!("1:{}", view.scale_denominator),
-        };
-        let mut title_drop = if cfg.show_grids {
-            cfg.grid_extension_mm + 9.0
-        } else {
-            8.0
-        };
-        if cfg.auto_dims.overall_dimensions {
-            let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
-                8.5
-            } else {
-                0.0
-            };
-            let dim_off = cfg.auto_dims.offset_mm.max(8.0)
-                + if cfg.show_grids {
-                    cfg.grid_extension_mm + bubble_pad
+        if cfg.label.position != ViewLabelPosition::Hidden {
+            let title_text = cfg
+                .label
+                .format_title(view.title.as_deref(), view.scale_denominator);
+            if !title_text.is_empty() {
+                let text_h = cfg.label.text_height_mm.clamp(2.0, 8.0);
+                let mut base_pad = if cfg.show_grids {
+                    cfg.grid_extension_mm + 9.0
                 } else {
-                    0.0
+                    7.5
                 };
-            title_drop = title_drop.max(dim_off + 6.5);
+                if cfg.auto_dims.overall_dimensions || cfg.auto_dims.grid_dimensions {
+                    let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
+                        8.5
+                    } else {
+                        0.0
+                    };
+                    let dim_off = cfg.auto_dims.offset_mm.max(8.0)
+                        + if cfg.show_grids {
+                            cfg.grid_extension_mm + bubble_pad
+                        } else {
+                            0.0
+                        };
+                    if cfg.label.position == ViewLabelPosition::Bottom
+                        && cfg.auto_dims.overall_dimensions
+                    {
+                        base_pad = base_pad.max(dim_off + 6.5);
+                    } else if cfg.label.position == ViewLabelPosition::Top
+                        && cfg.auto_dims.grid_dimensions
+                    {
+                        base_pad = base_pad.max(dim_off + 5.5);
+                    }
+                }
+                let pad = base_pad + cfg.label.offset_mm;
+                let est_w = title_text.chars().count() as f64 * text_h * 0.62;
+                let title_pos = match view.bounds_mm {
+                    Some([lx, ly, hx, hy]) => {
+                        let x = match cfg.label.align {
+                            ViewLabelAlign::Left => lx,
+                            ViewLabelAlign::Center => 0.5 * (lx + hx) - est_w * 0.5,
+                            ViewLabelAlign::Right => hx - est_w,
+                        };
+                        let y = match cfg.label.position {
+                            ViewLabelPosition::Top => hy + pad,
+                            ViewLabelPosition::Bottom | ViewLabelPosition::Hidden => ly - pad,
+                        };
+                        [x, y]
+                    }
+                    None => [
+                        view.origin[0],
+                        match cfg.label.position {
+                            ViewLabelPosition::Top => view.origin[1] + pad,
+                            _ => view.origin[1] - pad,
+                        },
+                    ],
+                };
+                view_titles.push(SheetOverlayText {
+                    text: title_text,
+                    origin_mm: title_pos,
+                    height_mm: text_h,
+                });
+            }
         }
-        let title_pos = match view.bounds_mm {
-            Some([lx, ly, hx, _]) => [
-                0.5 * (lx + hx) - title_text.len() as f64 * 1.1,
-                ly - title_drop,
-            ],
-            None => [view.origin[0], view.origin[1] - title_drop],
-        };
-        view_titles.push(SheetOverlayText {
-            text: title_text,
-            origin_mm: title_pos,
-            height_mm: 3.4,
-        });
         if canvas.extras.show_auto_marks && cfg.auto_marks.enabled {
             let mh = cfg.auto_marks.text_height_mm.clamp(1.8, 8.0);
             for part in &canvas.parts {
@@ -3103,6 +3250,7 @@ mod tests {
                     scale_denominator: v.scale_denominator,
                     origin: v.origin,
                     title: v.title.clone(),
+                    center_at_origin: false,
                 })
                 .collect(),
             sections: vec![EditableSection {
@@ -3113,6 +3261,7 @@ mod tests {
                 scale_denominator: 20.0,
                 origin: [60.0, 120.0],
                 title: Some("SECTION A-A".into()),
+                center_at_origin: false,
             }],
             details: Vec::new(),
             extras: Some(extras),
