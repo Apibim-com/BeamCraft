@@ -3737,9 +3737,14 @@ impl App {
                 6.0
             };
             if cfg.auto_dims.overall_dimensions {
-                let dim_off = cfg.auto_dims.offset_mm.max(6.0)
+                let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
+                    8.5
+                } else {
+                    0.0
+                };
+                let dim_off = cfg.auto_dims.offset_mm.max(8.0)
                     + if cfg.show_grids {
-                        cfg.grid_extension_mm + 4.0
+                        cfg.grid_extension_mm + bubble_pad
                     } else {
                         0.0
                     };
@@ -3873,11 +3878,20 @@ impl App {
             let label = dim.format_label(model_mm);
             if !label.is_empty() {
                 let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
-                let (pos, align) = match dim.text_placement {
-                    DimTextPlacement::Above => {
-                        ([mid[0], mid[1] + 1.4], egui::Align2::CENTER_BOTTOM)
+                let vertical = (lb[1] - la[1]).abs() > (lb[0] - la[0]).abs();
+                let (pos, align) = if vertical {
+                    if offset < 0.0 {
+                        ([mid[0] - 1.8, mid[1]], egui::Align2::RIGHT_CENTER)
+                    } else {
+                        ([mid[0] + 1.8, mid[1]], egui::Align2::LEFT_CENTER)
                     }
-                    DimTextPlacement::Centered => (mid, egui::Align2::CENTER_CENTER),
+                } else {
+                    match dim.text_placement {
+                        DimTextPlacement::Above => {
+                            ([mid[0], mid[1] + 1.4], egui::Align2::CENTER_BOTTOM)
+                        }
+                        DimTextPlacement::Centered => (mid, egui::Align2::CENTER_CENTER),
+                    }
                 };
                 painter.text(
                     to_screen(pos),

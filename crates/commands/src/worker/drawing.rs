@@ -577,6 +577,10 @@ pub fn generate_auto_dimensions(
     };
 
     if include_grids && cfg.show_grids {
+        let bubble_clear = match cfg.grid_bubbles {
+            GridBubbleMode::None => 0.0,
+            _ => 7.5,
+        };
         let mut v_axes: Vec<&CanvasGridLine> = view
             .grid_lines
             .iter()
@@ -587,12 +591,14 @@ pub fn generate_auto_dimensions(
             if let [g0, g1] = pair {
                 let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
                 if span_mm >= 1.0 {
+                    let a_start = [g0.b_paper_mm[0], g0.b_paper_mm[1] + bubble_clear];
+                    let b_start = [g1.b_paper_mm[0], g1.b_paper_mm[1] + bubble_clear];
                     out.push(make_dim(
                         format!("auto-grid-h-{short}-{i}"),
                         DimOrientation::Horizontal,
-                        g0.b_paper_mm,
-                        g1.b_paper_mm,
-                        cfg.auto_dims.offset_mm.max(8.0),
+                        a_start,
+                        b_start,
+                        cfg.auto_dims.offset_mm.max(6.0),
                     ));
                 }
             }
@@ -607,12 +613,14 @@ pub fn generate_auto_dimensions(
             if let [g0, g1] = pair {
                 let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
                 if span_mm >= 1.0 {
+                    let a_start = [g0.a_paper_mm[0] - bubble_clear, g0.a_paper_mm[1]];
+                    let b_start = [g1.a_paper_mm[0] - bubble_clear, g1.a_paper_mm[1]];
                     out.push(make_dim(
                         format!("auto-grid-v-{short}-{i}"),
                         DimOrientation::Vertical,
-                        g0.a_paper_mm,
-                        g1.a_paper_mm,
-                        -cfg.auto_dims.offset_mm.max(8.0),
+                        a_start,
+                        b_start,
+                        -cfg.auto_dims.offset_mm.max(6.0),
                     ));
                 }
             }
@@ -622,9 +630,14 @@ pub fn generate_auto_dimensions(
     if include_overall && let Some([bx0, by0, bx1, by1]) = view.bounds_mm {
         let span_x = (bx1 - bx0) * view.scale_denominator;
         let span_y = (by1 - by0) * view.scale_denominator;
+        let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
+            8.5
+        } else {
+            0.0
+        };
         let off = cfg.auto_dims.offset_mm.max(8.0)
             + if cfg.show_grids {
-                cfg.grid_extension_mm + 4.0
+                cfg.grid_extension_mm + bubble_pad
             } else {
                 0.0
             };
@@ -2389,10 +2402,7 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
                 }
             }
         };
-        let rev = published_drawings(&doc_store)?
-            .into_iter()
-            .find(|rev| rev.version == Some(version))
-            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "published version not found"))?;
+        let rev = doc_store.head()?;
         (rev, version.to_string())
     };
     let drawing = &revision.drawing;
@@ -2527,9 +2537,14 @@ pub(super) fn export_sheet(request: DrawingSheetExport) -> Result<(Reply, Vec<u8
             8.0
         };
         if cfg.auto_dims.overall_dimensions {
-            let dim_off = cfg.auto_dims.offset_mm.max(6.0)
+            let bubble_pad = if cfg.show_grids && cfg.grid_bubbles != GridBubbleMode::None {
+                8.5
+            } else {
+                0.0
+            };
+            let dim_off = cfg.auto_dims.offset_mm.max(8.0)
                 + if cfg.show_grids {
-                    cfg.grid_extension_mm + 4.0
+                    cfg.grid_extension_mm + bubble_pad
                 } else {
                     0.0
                 };

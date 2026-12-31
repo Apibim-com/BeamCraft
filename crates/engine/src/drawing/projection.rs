@@ -662,16 +662,28 @@ pub fn resolve_part_detail(
     Ok(mapped)
 }
 
+/// Interactive drawing views (plates with bolt holes, fitted members) admit up to 512 boundary edges
+/// while frozen D01–D05 `member_edges` keeps `BOUNDARY_WIREFRAME_BUDGET = 64`.
+const INTERACTIVE_BOUNDARY_BUDGET: usize = 512;
+
 fn any_part_world_edges(element: ElementId, snapshot: &ViewSnapshot) -> Option<MemberEdges> {
     let owner = snapshot.element(&element)?;
     match BodyKind::of(owner.kind)? {
-        BodyKind::Member => match member_edges(element, snapshot).ok()? {
-            MemberWireframe::Box(edges) | MemberWireframe::Boundary(edges) => Some(edges),
-        },
+        BodyKind::Member => {
+            if BoxFeatures::world(snapshot, owner).is_none()
+                && let Ok(boundary) = face_boundary_edges(owner, snapshot)
+                && boundary.len() <= INTERACTIVE_BOUNDARY_BUDGET
+            {
+                return Some(boundary);
+            }
+            match member_edges(element, snapshot).ok()? {
+                MemberWireframe::Box(edges) | MemberWireframe::Boundary(edges) => Some(edges),
+            }
+        }
         BodyKind::Plate => {
             if BoxFeatures::world(snapshot, owner).is_none()
                 && let Ok(boundary) = face_boundary_edges(owner, snapshot)
-                && boundary.len() <= BOUNDARY_WIREFRAME_BUDGET
+                && boundary.len() <= INTERACTIVE_BOUNDARY_BUDGET
             {
                 return Some(boundary);
             }

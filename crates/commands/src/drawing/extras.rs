@@ -684,7 +684,7 @@ impl DrawingTable {
 
     /// Computes sensible default column widths in paper millimetres from the content.
     pub fn default_widths(headers: &[String], rows: &[Vec<String>], text_h: f64) -> Vec<f64> {
-        let char_w = text_h * 0.72;
+        let char_w = text_h * 0.90;
         headers
             .iter()
             .enumerate()
@@ -695,7 +695,7 @@ impl DrawingTable {
                         max_chars = max_chars.max(cell.chars().count());
                     }
                 }
-                ((max_chars as f64 * char_w) + 5.0).clamp(12.0, 48.0)
+                ((max_chars as f64 * char_w) + 5.5).clamp(13.0, 62.0)
             })
             .collect()
     }
@@ -1129,14 +1129,24 @@ impl DrawingExtras {
                 let text_h = dim.text_height_mm.clamp(1.6, 8.0);
                 let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
                 let est_w = label.chars().count() as f64 * text_h * 0.65;
-                let offset_n = match dim.text_placement {
-                    DimTextPlacement::Above => 1.5,
-                    DimTextPlacement::Centered => 0.0,
+                let text_origin = if dy.abs() > dx.abs() {
+                    // Vertical dimension: place label cleanly beside the line so it never strikes through it.
+                    let x = if dim.offset_mm < 0.0 {
+                        mid[0] - est_w - 2.2
+                    } else {
+                        mid[0] + 2.2
+                    };
+                    [x, mid[1] - text_h * 0.45]
+                } else {
+                    let offset_n = match dim.text_placement {
+                        DimTextPlacement::Above => 1.6,
+                        DimTextPlacement::Centered => 0.0,
+                    };
+                    [
+                        mid[0] + nx * offset_n - est_w * 0.5,
+                        mid[1] + ny * offset_n - text_h * 0.25,
+                    ]
                 };
-                let text_origin = [
-                    mid[0] + nx * offset_n - est_w * 0.5,
-                    mid[1] + ny * offset_n - text_h * 0.25,
-                ];
                 if !label.is_empty() {
                     texts.push(SheetOverlayText {
                         text: label,
@@ -1496,7 +1506,7 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
 }
 
 fn clip_text_to_width(text: &str, max_width_mm: f64, text_h: f64) -> String {
-    let char_w = (text_h * 0.68).max(0.5);
+    let char_w = (text_h * 0.85).max(0.5);
     let max_chars = (max_width_mm / char_w).floor().max(1.0) as usize;
     let count = text.chars().count();
     if count <= max_chars {
