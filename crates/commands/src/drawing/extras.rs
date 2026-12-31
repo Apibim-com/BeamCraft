@@ -2,12 +2,17 @@
 // SPDX-FileCopyrightText: 2026 Apibim
 
 //! Interactive drawing sheet extensions stored beside a verified `DocumentStore`:
+//! 3-level drawing/view/object properties (orientation, status flags, revisions,
+//! grid & representation settings, automatic dimensioning & mark composition),
 //! model-scale view dimensions, part marks with leaders, section cut callout traces
 //! and inserted schedule/BOM tables (#847).
 
-use beamcraft_engine::drawing::sheet::{SheetOverlayLayer, SheetOverlayText};
+use beamcraft_engine::drawing::sheet::{
+    SheetOverlayLayer, SheetOverlayText, TITLE_BLOCK_HEIGHT_MM, TITLE_BLOCK_WIDTH_MM,
+};
 use beamcraft_model::error::ErrorCode;
 use beamcraft_model::id::{DrawingViewId, ElementId};
+use beamcraft_model::sheet::Sheet;
 use serde::{Deserialize, Serialize};
 use session::Refusal;
 use std::collections::BTreeMap;
@@ -26,8 +31,10 @@ pub const MAX_DRAWING_MARKS: usize = 256;
 pub const MAX_SECTION_CALLOUTS: usize = 32;
 /// Maximum number of inserted tables per drawing.
 pub const MAX_DRAWING_TABLES: usize = 16;
+/// Maximum number of revision rows per drawing.
+pub const MAX_REVISIONS: usize = 32;
 
-/// Category of structural detailing drawing (Tekla-style classification).
+/// Category of structural detailing drawing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DrawingKind {
     /// Single-part workshop drawing (W).
@@ -59,6 +66,87 @@ impl DrawingKind {
     }
 }
 
+/// Screen colour mode for drawing display (switched via `B` or sheet properties).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrawingColorMode {
+    /// Full engineering colour mode.
+    #[default]
+    Color,
+    /// Grayscale engineering view.
+    Grayscale,
+    /// High-contrast monochrome print preview.
+    BlackAndWhite,
+}
+
+impl DrawingColorMode {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Color => "Color",
+            Self::Grayscale => "Grayscale",
+            Self::BlackAndWhite => "Black & white",
+        }
+    }
+
+    /// Cycles to the next colour mode (`B` shortcut).
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Color => Self::Grayscale,
+            Self::Grayscale => Self::BlackAndWhite,
+            Self::BlackAndWhite => Self::Color,
+        }
+    }
+}
+
+/// Where circular axis bubbles appear along projected grid lines in a drawing view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GridBubbleMode {
+    /// Axis bubbles at both ends of every grid line.
+    #[default]
+    Both,
+    /// Axis bubbles only at the start end.
+    Start,
+    /// Axis bubbles only at the far end.
+    End,
+    /// Grid lines without bubbles.
+    None,
+}
+
+impl GridBubbleMode {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Both ends",
+            Self::Start => "Start only",
+            Self::End => "End only",
+            Self::None => "No bubbles",
+        }
+    }
+}
+
+/// Representation of steel parts inside a drawing view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartRepresentation {
+    /// Exact solid projection edges.
+    #[default]
+    Exact,
+    /// Simplified outer outline.
+    Outline,
+    /// Stick / centreline symbol.
+    Symbol,
+}
+
+impl PartRepresentation {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Exact => "Exact",
+            Self::Outline => "Outline",
+            Self::Symbol => "Symbol",
+        }
+    }
+}
+
 /// Orientation of a model-scale linear dimension attached to a drawing view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DimOrientation {
@@ -82,6 +170,69 @@ impl DimOrientation {
     }
 }
 
+/// Arrowhead terminator style for linear dimensions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DimArrowStyle {
+    /// Architectural / structural 45° diagonal tick (GOST / Tekla default).
+    #[default]
+    Tick,
+    /// Classic pointed engineering arrow.
+    FilledArrow,
+    /// Filled dot terminator.
+    Dot,
+}
+
+impl DimArrowStyle {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tick => "Slash tick",
+            Self::FilledArrow => "Arrow",
+            Self::Dot => "Dot",
+        }
+    }
+}
+
+/// Measurement units displayed on a dimension label.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DimUnits {
+    /// Millimetres (e.g. `5000`).
+    #[default]
+    Millimetres,
+    /// Metres (e.g. `5.000`).
+    Metres,
+}
+
+impl DimUnits {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Millimetres => "mm",
+            Self::Metres => "m",
+        }
+    }
+}
+
+/// Text placement relative to the dimension line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DimTextPlacement {
+    /// Text sits just above the dimension line.
+    #[default]
+    Above,
+    /// Text sits centred on the dimension line.
+    Centered,
+}
+
+impl DimTextPlacement {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Above => "Above line",
+            Self::Centered => "On line",
+        }
+    }
+}
+
 /// One model-scale dimension attached to a drawing view (moves with the view).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewDimension {
@@ -98,7 +249,7 @@ pub struct ViewDimension {
     pub to_rel_mm: [f64; 2],
     /// Signed offset of the dimension line from the measured endpoints in paper mm.
     pub offset_mm: f64,
-    /// Decimal places for the millimetre label (0..=3).
+    /// Decimal places for the numeric label (0..=3).
     pub decimal_places: u8,
     /// Optional prefix (for example `Ø`).
     #[serde(default)]
@@ -106,6 +257,52 @@ pub struct ViewDimension {
     /// Optional suffix.
     #[serde(default)]
     pub suffix: String,
+    /// Units used to format the dimension value.
+    #[serde(default)]
+    pub units: DimUnits,
+    /// Arrowhead terminator style.
+    #[serde(default)]
+    pub arrow_style: DimArrowStyle,
+    /// Dimension text height in paper mm.
+    #[serde(default = "default_dim_text_h")]
+    pub text_height_mm: f64,
+    /// Text placement relative to the dimension line.
+    #[serde(default)]
+    pub text_placement: DimTextPlacement,
+    /// Whether to display the measured value (false hides numeric value).
+    #[serde(default = "default_true")]
+    pub show_value: bool,
+    /// Optional manual override text replacing the numeric measurement.
+    #[serde(default)]
+    pub override_text: String,
+    /// Fixed placement (skipped by automatic rearrange).
+    #[serde(default)]
+    pub fixed: bool,
+}
+
+impl ViewDimension {
+    /// Formats the displayed text for `model_mm`.
+    pub fn format_label(&self, model_mm: f64) -> String {
+        if !self.override_text.trim().is_empty() {
+            return format!(
+                "{}{}{}",
+                self.prefix,
+                self.override_text.trim(),
+                self.suffix
+            );
+        }
+        if !self.show_value {
+            return format!("{}{}", self.prefix, self.suffix);
+        }
+        let (value, dec) = match self.units {
+            DimUnits::Millimetres => (model_mm, usize::from(self.decimal_places.min(3))),
+            DimUnits::Metres => (
+                model_mm / 1000.0,
+                usize::from(self.decimal_places.clamp(2, 3)),
+            ),
+        };
+        format!("{}{:.*}{}", self.prefix, dec, value, self.suffix)
+    }
 }
 
 /// Frame drawn around a part mark's text.
@@ -116,6 +313,8 @@ pub enum MarkFrame {
     Underline,
     /// Text enclosed in a rectangular box.
     Box,
+    /// Text enclosed in a circular callout.
+    Circle,
     /// Text without box or shelf.
     None,
 }
@@ -126,9 +325,225 @@ impl MarkFrame {
         match self {
             Self::Underline => "Shelf",
             Self::Box => "Box",
+            Self::Circle => "Circle",
             Self::None => "Plain",
         }
     }
+}
+
+/// Leader line mode for part marks and associative notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeaderMode {
+    /// Always draw a leader line from anchor to text.
+    #[default]
+    Always,
+    /// Place mark near the part without a leader line.
+    None,
+    /// Place mark centred along the part without a leader.
+    InsidePart,
+}
+
+impl LeaderMode {
+    /// Display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Leader line",
+            Self::None => "No leader",
+            Self::InsidePart => "Along part",
+        }
+    }
+}
+
+/// Composable attribute tokens for automatic part marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarkElement {
+    /// Approved part position (e.g. `B1`, `C1`, `PL1`).
+    Position,
+    /// Profile designation (e.g. `20Sh1`).
+    Profile,
+    /// Material grade (e.g. `С255`).
+    Material,
+    /// Part length in mm.
+    Length,
+    /// Authored part name (e.g. `К1`, `Б1`).
+    Name,
+    /// Net mass in kg.
+    Mass,
+}
+
+impl MarkElement {
+    /// All available mark elements in UI display order.
+    pub const ALL: [Self; 6] = [
+        Self::Position,
+        Self::Name,
+        Self::Profile,
+        Self::Material,
+        Self::Length,
+        Self::Mass,
+    ];
+
+    /// Short display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Position => "Position",
+            Self::Name => "Name",
+            Self::Profile => "Profile",
+            Self::Material => "Material",
+            Self::Length => "Length",
+            Self::Mass => "Mass",
+        }
+    }
+}
+
+/// View-level automatic part mark rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoMarkSettings {
+    /// Whether automatic part marks are drawn on the view.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Ordered list of attributes combined into each mark.
+    #[serde(default = "default_mark_elements")]
+    pub elements: Vec<MarkElement>,
+    /// Frame style around each automatic mark.
+    #[serde(default = "default_auto_mark_frame")]
+    pub frame: MarkFrame,
+    /// Leader line behaviour.
+    #[serde(default = "default_auto_leader")]
+    pub leader: LeaderMode,
+    /// Text height in paper mm.
+    #[serde(default = "default_mark_text_h")]
+    pub text_height_mm: f64,
+}
+
+impl Default for AutoMarkSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            elements: default_mark_elements(),
+            frame: MarkFrame::None,
+            leader: LeaderMode::None,
+            text_height_mm: default_mark_text_h(),
+        }
+    }
+}
+
+/// View-level automatic dimensioning rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoDimSettings {
+    /// Auto-dimension grid-to-grid spacings (e.g. `5000`, `4000`).
+    #[serde(default)]
+    pub grid_dimensions: bool,
+    /// Auto-dimension overall horizontal & vertical extents of visible parts.
+    #[serde(default)]
+    pub overall_dimensions: bool,
+    /// Offset distance outside view bounds / grid lines in paper mm.
+    #[serde(default = "default_auto_dim_offset")]
+    pub offset_mm: f64,
+    /// Arrow style for automatic dimensions.
+    #[serde(default)]
+    pub arrow_style: DimArrowStyle,
+}
+
+impl Default for AutoDimSettings {
+    fn default() -> Self {
+        Self {
+            grid_dimensions: false,
+            overall_dimensions: false,
+            offset_mm: default_auto_dim_offset(),
+            arrow_style: DimArrowStyle::Tick,
+        }
+    }
+}
+
+/// View-level properties (display, grids, representation, auto marks, auto dimensions).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewDisplaySettings {
+    /// Show projected structural grid lines in this view.
+    #[serde(default = "default_true")]
+    pub show_grids: bool,
+    /// Where to draw axis bubbles along grid lines.
+    #[serde(default)]
+    pub grid_bubbles: GridBubbleMode,
+    /// Extension of grid lines beyond the structural bounding box in paper mm.
+    #[serde(default = "default_grid_ext")]
+    pub grid_extension_mm: f64,
+    /// Show member centre lines.
+    #[serde(default)]
+    pub show_center_lines: bool,
+    /// Show bolts and bolt holes.
+    #[serde(default = "default_true")]
+    pub show_bolts: bool,
+    /// Show welds.
+    #[serde(default)]
+    pub show_welds: bool,
+    /// Show hidden lines as dashed.
+    #[serde(default)]
+    pub show_hidden_lines: bool,
+    /// Part geometry representation mode.
+    #[serde(default)]
+    pub representation: PartRepresentation,
+    /// Whether this view's position is locked against `Arrange views`.
+    #[serde(default)]
+    pub place_fixed: bool,
+    /// Automatic part mark settings for this view.
+    #[serde(default)]
+    pub auto_marks: AutoMarkSettings,
+    /// Automatic dimensioning settings for this view.
+    #[serde(default)]
+    pub auto_dims: AutoDimSettings,
+    /// Optional per-view subset of model parts (populated when a filtered 3D Model View is
+    /// placed onto a drawing). Empty means the view draws all parts belonging to the drawing.
+    #[serde(default, with = "crate::view::identity::list")]
+    pub filter_element_ids: Vec<ElementId>,
+}
+
+impl Default for ViewDisplaySettings {
+    fn default() -> Self {
+        Self {
+            show_grids: true,
+            grid_bubbles: GridBubbleMode::Both,
+            grid_extension_mm: default_grid_ext(),
+            show_center_lines: false,
+            show_bolts: true,
+            show_welds: false,
+            show_hidden_lines: false,
+            representation: PartRepresentation::Exact,
+            place_fixed: false,
+            auto_marks: AutoMarkSettings::default(),
+            auto_dims: AutoDimSettings::default(),
+            filter_element_ids: Vec::new(),
+        }
+    }
+}
+
+/// Drawing lifecycle flags (`31.2`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawingStatusFlags {
+    /// Prevent accidental edits/deletion.
+    #[serde(default)]
+    pub locked: bool,
+    /// Keep manual annotations frozen during model updates.
+    #[serde(default)]
+    pub frozen: bool,
+    /// Marked ready for issue.
+    #[serde(default)]
+    pub ready_for_issue: bool,
+    /// Drawing has been formally issued.
+    #[serde(default)]
+    pub issued: bool,
+}
+
+/// One revision entry recorded on the drawing (`31.3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawingRevision {
+    /// Revision mark (e.g. `0`, `1`, `A`, `B`).
+    pub mark: String,
+    /// Revision date string (e.g. `2026-12-31`).
+    pub date: String,
+    /// Author / checker initials.
+    pub author: String,
+    /// Description of the change.
+    pub description: String,
 }
 
 /// One part or assembly mark with a leader line attached to a drawing view.
@@ -152,6 +567,12 @@ pub struct DrawingMark {
     pub text_height_mm: f64,
     /// Leader frame style.
     pub frame: MarkFrame,
+    /// Leader line visibility mode.
+    #[serde(default)]
+    pub leader: LeaderMode,
+    /// Whether to paint an opaque background mask behind the mark text.
+    #[serde(default = "default_true")]
+    pub background_opaque: bool,
 }
 
 /// Section cut line and direction arrows drawn on a parent view for a placed section.
@@ -274,7 +695,7 @@ impl DrawingTable {
                         max_chars = max_chars.max(cell.chars().count());
                     }
                 }
-                ((max_chars as f64 * char_w) + 5.0).clamp(12.0, 52.0)
+                ((max_chars as f64 * char_w) + 5.0).clamp(12.0, 48.0)
             })
             .collect()
     }
@@ -297,7 +718,55 @@ pub struct DrawingExtras {
     /// D01 placeholder member is omitted from views and tables.
     #[serde(default)]
     pub plate_only: bool,
-    /// Whether automatic per-member position marks are shown on the interactive canvas.
+    /// Sheet orientation: `true` for landscape (wide, standard for A3/A2/A1/A0), `false` for portrait.
+    #[serde(default)]
+    pub landscape: bool,
+    /// Optional drawing subtitles (`Title 1..3`) and sheet number (`31.1`).
+    #[serde(default)]
+    pub title_1: String,
+    /// Second subtitle line.
+    #[serde(default)]
+    pub title_2: String,
+    /// Third subtitle line.
+    #[serde(default)]
+    pub title_3: String,
+    /// Sheet number label (e.g. `1`, `1/3`).
+    #[serde(default = "default_sheet_num")]
+    pub sheet_number: String,
+    /// Drawing lifecycle flags (Locked, Frozen, Ready for issue, Issued).
+    #[serde(default)]
+    pub status: DrawingStatusFlags,
+    /// Recorded drawing revisions (`31.3`).
+    #[serde(default)]
+    pub revisions: Vec<DrawingRevision>,
+    /// Screen display colour mode (`Color`, `Grayscale`, `Black & white`).
+    #[serde(default)]
+    pub color_mode: DrawingColorMode,
+    /// Whether view boundary frames are visible on screen.
+    #[serde(default = "default_true")]
+    pub show_view_frames: bool,
+    /// Hide the D01 single-member primary dimension (true on GA & Assembly drawings).
+    #[serde(default)]
+    pub hide_primary_dim: bool,
+    /// Optional primary view origin override (allows dragging the primary view on the sheet).
+    #[serde(default)]
+    pub primary_origin_override: Option<[f64; 2]>,
+    /// Optional primary view scale denominator override (`1:N`).
+    #[serde(default)]
+    pub primary_scale_override: Option<f64>,
+    /// Optional primary view projection override (`front`, `top`, `right`).
+    #[serde(default)]
+    pub primary_plane_override: Option<String>,
+    /// Optional primary view title override.
+    #[serde(default)]
+    pub primary_title_override: Option<String>,
+    /// Drawing-level default view settings (inherited by views without per-view overrides).
+    #[serde(default)]
+    pub default_view_settings: ViewDisplaySettings,
+    /// Per-view display, grid, mark and auto-dimensioning overrides keyed by `DrawingViewId`.
+    #[serde(default)]
+    pub view_settings: BTreeMap<String, ViewDisplaySettings>,
+    /// Legacy toggle kept for compatibility with `default_view_settings.auto_marks.enabled`.
     #[serde(default = "default_true")]
     pub show_auto_marks: bool,
     /// Model-scale dimensions attached to views.
@@ -318,6 +787,38 @@ fn default_true() -> bool {
     true
 }
 
+fn default_dim_text_h() -> f64 {
+    2.8
+}
+
+fn default_mark_text_h() -> f64 {
+    2.8
+}
+
+fn default_auto_dim_offset() -> f64 {
+    10.0
+}
+
+fn default_grid_ext() -> f64 {
+    10.0
+}
+
+fn default_sheet_num() -> String {
+    "1".to_owned()
+}
+
+fn default_mark_elements() -> Vec<MarkElement> {
+    vec![MarkElement::Position]
+}
+
+fn default_auto_mark_frame() -> MarkFrame {
+    MarkFrame::None
+}
+
+fn default_auto_leader() -> LeaderMode {
+    LeaderMode::None
+}
+
 impl Default for DrawingExtras {
     fn default() -> Self {
         Self {
@@ -325,6 +826,22 @@ impl Default for DrawingExtras {
             assembly_name: None,
             extra_part_ids: Vec::new(),
             plate_only: false,
+            landscape: false,
+            title_1: String::new(),
+            title_2: String::new(),
+            title_3: String::new(),
+            sheet_number: default_sheet_num(),
+            status: DrawingStatusFlags::default(),
+            revisions: Vec::new(),
+            color_mode: DrawingColorMode::Color,
+            show_view_frames: true,
+            hide_primary_dim: false,
+            primary_origin_override: None,
+            primary_scale_override: None,
+            primary_plane_override: None,
+            primary_title_override: None,
+            default_view_settings: ViewDisplaySettings::default(),
+            view_settings: BTreeMap::new(),
             show_auto_marks: true,
             dimensions: Vec::new(),
             marks: Vec::new(),
@@ -335,6 +852,29 @@ impl Default for DrawingExtras {
 }
 
 impl DrawingExtras {
+    /// Returns `[width_mm, height_mm]` taking `self.landscape` into account.
+    pub fn sheet_dimensions_mm(&self, size: Sheet) -> [f64; 2] {
+        let [w, h] = size.size_mm();
+        if self.landscape {
+            [w.max(h), w.min(h)]
+        } else {
+            [w.min(h), w.max(h)]
+        }
+    }
+
+    /// Returns effective view display settings for `view_id` (per-view override or drawing default).
+    pub fn settings_for_view(&self, view_id: DrawingViewId) -> ViewDisplaySettings {
+        self.view_settings
+            .get(&view_id.to_string())
+            .cloned()
+            .unwrap_or_else(|| self.default_view_settings.clone())
+    }
+
+    /// Sets per-view display settings for `view_id`.
+    pub fn set_view_settings(&mut self, view_id: DrawingViewId, settings: ViewDisplaySettings) {
+        self.view_settings.insert(view_id.to_string(), settings);
+    }
+
     /// Reads `drawing-extras.json` from `directory`, returning default empty extras when
     /// the file has not been written yet.
     pub fn load(directory: &Path) -> Result<Self, Refusal> {
@@ -369,6 +909,7 @@ impl DrawingExtras {
             || self.marks.len() > MAX_DRAWING_MARKS
             || self.section_callouts.len() > MAX_SECTION_CALLOUTS
             || self.tables.len() > MAX_DRAWING_TABLES
+            || self.revisions.len() > MAX_REVISIONS
         {
             return Err(Refusal::new(
                 ErrorCode::LimitExceeded,
@@ -422,11 +963,57 @@ impl DrawingExtras {
         })
     }
 
-    /// Resolves all interactive dimensions, leader marks, section callout traces and tables
-    /// into deterministic paper-millimetre vector layers for SVG and PDF sheet export.
+    /// Builds a revision table anchored immediately above the title block when revisions exist.
+    pub fn revision_table(&self, sheet_size_mm: [f64; 2], inset_mm: f64) -> Option<DrawingTable> {
+        if self.revisions.is_empty() {
+            return None;
+        }
+        let col_widths_mm = vec![14.0, 24.0, 22.0, TITLE_BLOCK_WIDTH_MM - 60.0];
+        let rows: Vec<Vec<String>> = self
+            .revisions
+            .iter()
+            .map(|r| {
+                vec![
+                    r.mark.clone(),
+                    r.date.clone(),
+                    r.author.clone(),
+                    r.description.clone(),
+                ]
+            })
+            .collect();
+        let mut table = DrawingTable {
+            id: "revision-table".to_owned(),
+            title: "REVISIONS".to_owned(),
+            source: DrawingTableSource::Custom,
+            scope: DrawingTableScope::DrawingElements,
+            origin_mm: [0.0, 0.0],
+            headers: vec![
+                "REV".into(),
+                "DATE".into(),
+                "BY".into(),
+                "DESCRIPTION".into(),
+            ],
+            col_widths_mm,
+            rows,
+            totals: None,
+            row_height_mm: 5.0,
+            header_height_mm: 5.5,
+            text_height_mm: 2.2,
+            show_title: true,
+        };
+        let x0 = sheet_size_mm[0] - inset_mm - TITLE_BLOCK_WIDTH_MM;
+        let y_top = inset_mm + TITLE_BLOCK_HEIGHT_MM + table.total_height_mm();
+        table.origin_mm = [x0, y_top];
+        Some(table)
+    }
+
+    /// Resolves all interactive dimensions, leader marks, section callout traces, revision
+    /// table and inserted tables into deterministic paper-millimetre vector layers for SVG/PDF.
     pub fn to_overlay_layers(
         &self,
         view_frames: &BTreeMap<DrawingViewId, ([f64; 2], f64)>,
+        sheet_size_mm: [f64; 2],
+        inset_mm: f64,
     ) -> Vec<SheetOverlayLayer> {
         let mut layers = Vec::new();
         if let Some(layer) = self.section_callout_layer(view_frames) {
@@ -437,6 +1024,9 @@ impl DrawingExtras {
         }
         if let Some(layer) = self.mark_layer(view_frames) {
             layers.push(layer);
+        }
+        if let Some(rev) = self.revision_table(sheet_size_mm, inset_mm) {
+            layers.push(table_layer(&rev));
         }
         for table in &self.tables {
             layers.push(table_layer(table));
@@ -474,9 +1064,7 @@ impl DrawingExtras {
             let nx = -uy * sign;
             let ny = ux * sign;
 
-            // Main cut line.
             strokes.push([a, b]);
-            // Arrow stems + arrowheads at both ends indicating viewing direction.
             let arrow_len = 6.0;
             let head_len = 2.5;
             let head_w = 1.0;
@@ -524,12 +1112,11 @@ impl DrawingExtras {
             else {
                 continue;
             };
-            // Extension lines with gap and overshoot.
             strokes.push(witness_segment(a, la));
             strokes.push(witness_segment(b, lb));
-            // Dimension line.
             strokes.push([la, lb]);
-            // Tick/arrow heads.
+            push_dim_terminators(&mut strokes, la, lb, dim.arrow_style);
+
             let dx = lb[0] - la[0];
             let dy = lb[1] - la[1];
             let len = dx.hypot(dy);
@@ -538,43 +1125,25 @@ impl DrawingExtras {
                 let uy = dy / len;
                 let nx = -uy;
                 let ny = ux;
-                let head = 2.5_f64.min(len * 0.4);
-                let wing = head * 0.33;
-                strokes.push([
-                    la,
-                    [la[0] + ux * head + nx * wing, la[1] + uy * head + ny * wing],
-                ]);
-                strokes.push([
-                    la,
-                    [la[0] + ux * head - nx * wing, la[1] + uy * head - ny * wing],
-                ]);
-                strokes.push([
-                    lb,
-                    [lb[0] - ux * head + nx * wing, lb[1] - uy * head + ny * wing],
-                ]);
-                strokes.push([
-                    lb,
-                    [lb[0] - ux * head - nx * wing, lb[1] - uy * head - ny * wing],
-                ]);
-                let label = format!(
-                    "{}{:.*}{}",
-                    dim.prefix,
-                    usize::from(dim.decimal_places.min(3)),
-                    model_mm,
-                    dim.suffix
-                );
-                let text_h = 2.8;
+                let label = dim.format_label(model_mm);
+                let text_h = dim.text_height_mm.clamp(1.6, 8.0);
                 let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
                 let est_w = label.chars().count() as f64 * text_h * 0.65;
+                let offset_n = match dim.text_placement {
+                    DimTextPlacement::Above => 1.5,
+                    DimTextPlacement::Centered => 0.0,
+                };
                 let text_origin = [
-                    mid[0] + nx * 1.5 - est_w * 0.5,
-                    mid[1] + ny * 1.5 - text_h * 0.25,
+                    mid[0] + nx * offset_n - est_w * 0.5,
+                    mid[1] + ny * offset_n - text_h * 0.25,
                 ];
-                texts.push(SheetOverlayText {
-                    text: label,
-                    origin_mm: text_origin,
-                    height_mm: text_h,
-                });
+                if !label.is_empty() {
+                    texts.push(SheetOverlayText {
+                        text: label,
+                        origin_mm: text_origin,
+                        height_mm: text_h,
+                    });
+                }
             }
         }
         if strokes.is_empty() && texts.is_empty() {
@@ -612,13 +1181,14 @@ impl DrawingExtras {
             let shelf_end = [pos[0] + dir * est_w, pos[1]];
             let text_x = pos[0].min(shelf_end[0]) + 1.2;
 
-            // Leader segment + small anchor diamond.
-            strokes.push([anchor, pos]);
-            let d = 0.7;
-            strokes.push([[anchor[0] - d, anchor[1]], [anchor[0], anchor[1] + d]]);
-            strokes.push([[anchor[0], anchor[1] + d], [anchor[0] + d, anchor[1]]]);
-            strokes.push([[anchor[0] + d, anchor[1]], [anchor[0], anchor[1] - d]]);
-            strokes.push([[anchor[0], anchor[1] - d], [anchor[0] - d, anchor[1]]]);
+            if mark.leader == LeaderMode::Always {
+                strokes.push([anchor, pos]);
+                let d = 0.7;
+                strokes.push([[anchor[0] - d, anchor[1]], [anchor[0], anchor[1] + d]]);
+                strokes.push([[anchor[0], anchor[1] + d], [anchor[0] + d, anchor[1]]]);
+                strokes.push([[anchor[0] + d, anchor[1]], [anchor[0], anchor[1] - d]]);
+                strokes.push([[anchor[0], anchor[1] - d], [anchor[0] - d, anchor[1]]]);
+            }
 
             match mark.frame {
                 MarkFrame::Underline => {
@@ -644,6 +1214,17 @@ impl DrawingExtras {
                         height_mm: h,
                     });
                 }
+                MarkFrame::Circle => {
+                    let r = (est_w * 0.5).max(h * 0.9);
+                    let cx = pos[0] + dir * r;
+                    let cy = pos[1] + h * 0.5;
+                    push_circle_strokes(&mut strokes, [cx, cy], r, 24);
+                    texts.push(SheetOverlayText {
+                        text: mark.text.clone(),
+                        origin_mm: [cx - est_w * 0.4, cy - h * 0.4],
+                        height_mm: h,
+                    });
+                }
                 MarkFrame::None => {
                     texts.push(SheetOverlayText {
                         text: mark.text.clone(),
@@ -662,6 +1243,78 @@ impl DrawingExtras {
             strokes,
             texts,
         })
+    }
+}
+
+/// Appends circle outline strokes in paper mm.
+pub fn push_circle_strokes(
+    strokes: &mut Vec<[[f64; 2]; 2]>,
+    center: [f64; 2],
+    radius: f64,
+    segments: usize,
+) {
+    let steps = segments.max(8);
+    for i in 0..steps {
+        let a0 = (i as f64) * std::f64::consts::TAU / (steps as f64);
+        let a1 = ((i + 1) as f64) * std::f64::consts::TAU / (steps as f64);
+        strokes.push([
+            [center[0] + radius * a0.cos(), center[1] + radius * a0.sin()],
+            [center[0] + radius * a1.cos(), center[1] + radius * a1.sin()],
+        ]);
+    }
+}
+
+/// Appends terminator strokes (slash tick, pointed arrow, or dot) at `la` and `lb`.
+pub fn push_dim_terminators(
+    strokes: &mut Vec<[[f64; 2]; 2]>,
+    la: [f64; 2],
+    lb: [f64; 2],
+    style: DimArrowStyle,
+) {
+    let dx = lb[0] - la[0];
+    let dy = lb[1] - la[1];
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 0.1 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    match style {
+        DimArrowStyle::Tick => {
+            let t = 1.6_f64.min(len * 0.35);
+            let tx = (ux + nx) * (t * 0.707);
+            let ty = (uy + ny) * (t * 0.707);
+            for pt in [la, lb] {
+                strokes.push([[pt[0] - tx, pt[1] - ty], [pt[0] + tx, pt[1] + ty]]);
+            }
+        }
+        DimArrowStyle::FilledArrow => {
+            let head = 2.5_f64.min(len * 0.4);
+            let wing = head * 0.33;
+            strokes.push([
+                la,
+                [la[0] + ux * head + nx * wing, la[1] + uy * head + ny * wing],
+            ]);
+            strokes.push([
+                la,
+                [la[0] + ux * head - nx * wing, la[1] + uy * head - ny * wing],
+            ]);
+            strokes.push([
+                lb,
+                [lb[0] - ux * head + nx * wing, lb[1] - uy * head + ny * wing],
+            ]);
+            strokes.push([
+                lb,
+                [lb[0] - ux * head - nx * wing, lb[1] - uy * head - ny * wing],
+            ]);
+        }
+        DimArrowStyle::Dot => {
+            for pt in [la, lb] {
+                push_circle_strokes(strokes, pt, 0.8, 10);
+            }
+        }
     }
 }
 
@@ -722,7 +1375,8 @@ pub fn dimension_geometry(
     }
 }
 
-fn witness_segment(anchor: [f64; 2], tip: [f64; 2]) -> [[f64; 2]; 2] {
+/// Computes an extension/witness line segment with gap and overshoot in paper mm.
+pub fn witness_segment(anchor: [f64; 2], tip: [f64; 2]) -> [[f64; 2]; 2] {
     let dx = tip[0] - anchor[0];
     let dy = tip[1] - anchor[1];
     let len = dx.hypot(dy);
@@ -748,7 +1402,6 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
     let text_h = table.text_height_mm.clamp(1.6, 6.0);
     let pad_x = 1.5;
 
-    // Outer border.
     strokes.push([[x0, y_top], [x0 + width, y_top]]);
     strokes.push([[x0 + width, y_top], [x0 + width, y_bottom]]);
     strokes.push([[x0 + width, y_bottom], [x0, y_bottom]]);
@@ -768,7 +1421,6 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
     }
 
     let grid_top = y;
-    // Column vertical dividers (from below title bar to bottom).
     let mut col_x = x0;
     for w in &table.col_widths_mm {
         col_x += *w;
@@ -777,7 +1429,6 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
         }
     }
 
-    // Header row.
     if !table.headers.is_empty() {
         let next_y = y - table.header_height_mm;
         strokes.push([[x0, next_y], [x0 + width, next_y]]);
@@ -796,7 +1447,6 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
         y = next_y;
     }
 
-    // Body rows.
     for row in &table.rows {
         let next_y = y - table.row_height_mm;
         strokes.push([[x0, next_y], [x0 + width, next_y]]);
@@ -818,7 +1468,6 @@ fn table_layer(table: &DrawingTable) -> SheetOverlayLayer {
         y = next_y;
     }
 
-    // Totals row.
     if let Some(totals) = &table.totals {
         let next_y = y - table.row_height_mm;
         let baseline = next_y + (table.row_height_mm - text_h) * 0.5;

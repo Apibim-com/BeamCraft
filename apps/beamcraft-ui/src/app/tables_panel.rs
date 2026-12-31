@@ -224,9 +224,8 @@ impl App {
         }
     }
 
-    /// Opens the full-screen Schedules workspace and switches Project Browser to `Schedules`.
+    /// Opens the full-screen Schedules workspace without changing the left Project Browser tab.
     pub(crate) fn open_tables_manager(&mut self) {
-        self.views.tab = crate::views::BrowserTab::Schedules;
         self.tables.has_open_tab = true;
         self.tables.builder.open = false;
         self.drawing_workspace.mode = WorkspaceMode::Schedule;
@@ -476,13 +475,14 @@ impl App {
         let mut delete_schedule: Option<String> = None;
         let mut refresh = false;
 
+        ui.set_max_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             kit::search_field(
                 ui,
                 &mut self.tables.browser_search,
                 "Search schedules",
-                52.0,
+                60.0,
             );
             if theme::icon_button(ui, Icon::Plus, "New custom schedule", store_free && !busy)
                 .clicked()

@@ -14,15 +14,17 @@ use crate::kit;
 use crate::theme::{self, Icon, Kind, Palette};
 use crate::tools::ToolError;
 use beamcraft_commands::drawing::extras::{
-    DimOrientation, DrawingExtras, DrawingKind, DrawingMark, DrawingTable, DrawingTableScope,
-    DrawingTableSource, MarkFrame, SectionCallout, ViewDimension, dimension_geometry,
+    DimArrowStyle, DimOrientation, DimTextPlacement, DimUnits, DrawingColorMode, DrawingExtras,
+    DrawingKind, DrawingMark, DrawingRevision, DrawingTable, DrawingTableScope, DrawingTableSource,
+    GridBubbleMode, LeaderMode, MarkElement, MarkFrame, PartRepresentation, SectionCallout,
+    ViewDimension, ViewDisplaySettings, dimension_geometry, witness_segment,
 };
 use beamcraft_commands::drawing::operations::{Format, ViewOrigin};
 use beamcraft_commands::worker::{
-    self, CanvasDrafting, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
+    self, CanvasDrafting, CanvasGridLine, CanvasLayer, CanvasPartInfo, CanvasView, CanvasViewKind,
     CreateDrawingRequest, DrawingCanvas, DrawingChange, DrawingSheetExport, DrawingSummary,
     EditDrawing, EditableDetail, EditableSection, EditableView, Paper, RefreshDrawingRequest,
-    SaveDrawingDrafting, SaveDrawingExtras, SaveDrawingViews,
+    SaveDrawingDrafting, SaveDrawingExtras, SaveDrawingViews, format_part_mark_elements,
 };
 use beamcraft_engine::drawing::sheet::{TITLE_BLOCK_HEIGHT_MM, TITLE_BLOCK_WIDTH_MM};
 use beamcraft_host::control::Cancellation;
@@ -254,6 +256,8 @@ pub(crate) struct CreateForm {
     pub(crate) name: String,
     pub(crate) assembly_name: Option<String>,
     pub(crate) element_ids: Vec<ElementId>,
+    /// Model view whose visibility, view filters and depth drive a GA drawing.
+    pub(crate) source_view_id: Option<beamcraft_model::id::Uuid7>,
     pub(crate) plane: String,
     pub(crate) sheet_size: Sheet,
     pub(crate) scale: String,
@@ -270,13 +274,14 @@ impl Default for CreateForm {
             name: "PART 1".into(),
             assembly_name: None,
             element_ids: Vec::new(),
+            source_view_id: None,
             plane: "front".into(),
             sheet_size: Sheet::A3,
             scale: "Auto".into(),
             project: "BEAMCRAFT".into(),
             author: "ENGINEER".into(),
-            include_second_view: true,
-            include_part_list: true,
+            include_second_view: false,
+            include_part_list: false,
         }
     }
 }
@@ -349,6 +354,7 @@ pub(crate) struct DrawingWorkspace {
     pending_dim_offset: Option<(String, f64)>,
     pending_mark_pos: Option<(String, [f64; 2])>,
     /// Tool settings.
+    pub(crate) new_view_model_view: Option<beamcraft_model::id::Uuid7>,
     pub(crate) new_view_plane: String,
     pub(crate) new_view_scale: f64,
     pub(crate) new_view_title: String,
@@ -360,16 +366,69 @@ pub(crate) struct DrawingWorkspace {
     pub(crate) mark_template: MarkTemplate,
     pub(crate) mark_custom_text: String,
     pub(crate) mark_frame: MarkFrame,
+    pub(crate) mark_leader: LeaderMode,
     pub(crate) dim_decimals: u8,
     pub(crate) dim_prefix: String,
+    pub(crate) dim_units: DimUnits,
+    pub(crate) dim_arrow: DimArrowStyle,
     pub(crate) table_source: DrawingTableSource,
     pub(crate) table_scope: DrawingTableScope,
     pub(crate) draft_text: String,
-    /// Sheet furniture edit form synced from the open canvas.
+    /// Sheet furniture & drawing-level edit form synced from the open canvas.
     pub(crate) sheet_size: Sheet,
+    pub(crate) sheet_landscape: bool,
     pub(crate) sheet_frame: String,
     pub(crate) sheet_project: String,
     pub(crate) sheet_author: String,
+    pub(crate) title_1: String,
+    pub(crate) title_2: String,
+    pub(crate) title_3: String,
+    pub(crate) sheet_number: String,
+    /// Drawing-level default view settings editor buffer.
+    pub(crate) default_view_edit: ViewDisplaySettings,
+    /// Selected view edit buffer (Level 2 — View properties).
+    view_edit_id: Option<DrawingViewId>,
+    view_edit_title: String,
+    view_edit_plane: String,
+    view_edit_scale: String,
+    view_edit_ox: String,
+    view_edit_oy: String,
+    view_edit_cfg: ViewDisplaySettings,
+    /// Selected dimension edit buffer (Level 3 — Dimension properties).
+    dim_edit_id: Option<String>,
+    dim_edit_orient: DimOrientation,
+    dim_edit_arrow: DimArrowStyle,
+    dim_edit_units: DimUnits,
+    dim_edit_decimals: u8,
+    dim_edit_text_h: String,
+    dim_edit_placement: DimTextPlacement,
+    dim_edit_show_val: bool,
+    dim_edit_prefix: String,
+    dim_edit_suffix: String,
+    dim_edit_override: String,
+    dim_edit_offset: String,
+    dim_edit_fixed: bool,
+    /// Selected mark edit buffer (Level 3 — Mark properties).
+    mark_edit_id: Option<String>,
+    mark_edit_text: String,
+    mark_edit_frame: MarkFrame,
+    mark_edit_leader: LeaderMode,
+    mark_edit_text_h: String,
+    mark_edit_opaque: bool,
+    /// Selected table edit buffer (Level 3 — Table properties).
+    table_edit_id: Option<String>,
+    table_edit_title: String,
+    table_edit_scope: DrawingTableScope,
+    table_edit_text_h: String,
+    table_edit_row_h: String,
+    table_edit_show_title: bool,
+    /// Revision quick-add form fields.
+    rev_mark: String,
+    rev_date: String,
+    rev_author: String,
+    rev_desc: String,
+    /// Part currently highlighted from the Drawing Content Manager.
+    pub(crate) highlighted_part: Option<ElementId>,
     /// Export destination folder.
     pub(crate) export_dir: String,
     /// Status note shown in the main status bar.
@@ -393,13 +452,14 @@ impl DrawingWorkspace {
             step: ToolStep::Idle,
             selected: None,
             zoom_px_per_mm: 2.0,
-            pan_paper_mm: [148.5, 210.0],
+            pan_paper_mm: [210.0, 148.5],
             fit_next: true,
             drag: None,
             pending_view_move: None,
             pending_table_move: None,
             pending_dim_offset: None,
             pending_mark_pos: None,
+            new_view_model_view: None,
             new_view_plane: "top".into(),
             new_view_scale: 20.0,
             new_view_title: "TOP VIEW".into(),
@@ -411,15 +471,61 @@ impl DrawingWorkspace {
             mark_template: MarkTemplate::MarkAndProfile,
             mark_custom_text: String::new(),
             mark_frame: MarkFrame::Underline,
+            mark_leader: LeaderMode::Always,
             dim_decimals: 0,
             dim_prefix: String::new(),
+            dim_units: DimUnits::Millimetres,
+            dim_arrow: DimArrowStyle::Tick,
             table_source: DrawingTableSource::PartList,
             table_scope: DrawingTableScope::DrawingElements,
             draft_text: "NOTE".into(),
             sheet_size: Sheet::A3,
+            sheet_landscape: true,
             sheet_frame: "10".into(),
             sheet_project: "BEAMCRAFT".into(),
             sheet_author: "ENGINEER".into(),
+            title_1: String::new(),
+            title_2: String::new(),
+            title_3: String::new(),
+            sheet_number: "1".into(),
+            default_view_edit: ViewDisplaySettings::default(),
+            view_edit_id: None,
+            view_edit_title: String::new(),
+            view_edit_plane: "top".into(),
+            view_edit_scale: "20".into(),
+            view_edit_ox: "0".into(),
+            view_edit_oy: "0".into(),
+            view_edit_cfg: ViewDisplaySettings::default(),
+            dim_edit_id: None,
+            dim_edit_orient: DimOrientation::Aligned,
+            dim_edit_arrow: DimArrowStyle::Tick,
+            dim_edit_units: DimUnits::Millimetres,
+            dim_edit_decimals: 0,
+            dim_edit_text_h: "2.8".into(),
+            dim_edit_placement: DimTextPlacement::Above,
+            dim_edit_show_val: true,
+            dim_edit_prefix: String::new(),
+            dim_edit_suffix: String::new(),
+            dim_edit_override: String::new(),
+            dim_edit_offset: "10".into(),
+            dim_edit_fixed: false,
+            mark_edit_id: None,
+            mark_edit_text: String::new(),
+            mark_edit_frame: MarkFrame::Underline,
+            mark_edit_leader: LeaderMode::Always,
+            mark_edit_text_h: "3.0".into(),
+            mark_edit_opaque: true,
+            table_edit_id: None,
+            table_edit_title: String::new(),
+            table_edit_scope: DrawingTableScope::DrawingElements,
+            table_edit_text_h: "2.2".into(),
+            table_edit_row_h: "5.0".into(),
+            table_edit_show_title: true,
+            rev_mark: "0".into(),
+            rev_date: "2026-12-31".into(),
+            rev_author: "ENG".into(),
+            rev_desc: "Issued for review".into(),
+            highlighted_part: None,
             export_dir: String::new(),
             note: None,
             list_job: None,
@@ -459,6 +565,19 @@ impl DrawingWorkspace {
             self.sheet_project.clone_from(&paper.project);
             self.sheet_author.clone_from(&paper.author);
         }
+        self.sheet_landscape = canvas.extras.landscape;
+        self.title_1.clone_from(&canvas.extras.title_1);
+        self.title_2.clone_from(&canvas.extras.title_2);
+        self.title_3.clone_from(&canvas.extras.title_3);
+        self.sheet_number.clone_from(&canvas.extras.sheet_number);
+        self.default_view_edit = canvas.extras.default_view_settings.clone();
+        self.rev_mark = canvas.extras.revisions.len().to_string();
+        // Force object edit buffers to refresh from updated canvas.
+        self.view_edit_id = None;
+        self.dim_edit_id = None;
+        self.mark_edit_id = None;
+        self.table_edit_id = None;
+
         let next_idx = canvas.extras.section_callouts.len();
         let letter = char::from(b'A' + (next_idx as u8 % 26));
         self.section_label = letter.to_string();
@@ -466,9 +585,15 @@ impl DrawingWorkspace {
             "DETAIL {}",
             char::from(b'A' + (canvas.head.details.len() as u8 % 26))
         );
-        self.new_view_scale = canvas.head.primary.scale_denominator;
-        self.section_scale = canvas.head.primary.scale_denominator;
-        self.detail_scale = (canvas.head.primary.scale_denominator * 0.5).max(1.0);
+        let primary_scale = canvas
+            .views
+            .first()
+            .map_or(canvas.head.primary.scale_denominator, |v| {
+                v.scale_denominator
+            });
+        self.new_view_scale = primary_scale;
+        self.section_scale = primary_scale;
+        self.detail_scale = (primary_scale * 0.5).max(1.0);
     }
 }
 
@@ -480,11 +605,86 @@ impl App {
         self.drawings_refresh_list();
     }
 
+    fn plane_for_model_view(view: &beamcraft_engine::views::ModelView) -> &'static str {
+        let [nx, ny, nz] = view.plane.normal();
+        if nz.abs() >= nx.abs() && nz.abs() >= ny.abs() {
+            "top"
+        } else if ny.abs() >= nx.abs() {
+            "front"
+        } else {
+            "right"
+        }
+    }
+
+    /// Returns all steel parts (beams, columns, plates) currently visible in `view_id`,
+    /// respecting its View Filters (`overlay.hidden()`), `hidden_kinds`, depth slab and work area.
+    fn visible_elements_for_view(
+        &self,
+        view_id: Option<beamcraft_model::id::Uuid7>,
+    ) -> Vec<ElementId> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let view = view_id
+            .and_then(|id| self.views.book.get(&id))
+            .or_else(|| self.views.active_view());
+        let hidden_by_filter = view
+            .and_then(|v| self.views.overlays.get(&v.id))
+            .map(|o| o.overlay.hidden());
+        let mut out = Vec::new();
+        for el in loaded.snapshot.elements() {
+            if !matches!(
+                el.kind,
+                beamcraft_engine::ElementKind::Beam
+                    | beamcraft_engine::ElementKind::Column
+                    | beamcraft_engine::ElementKind::Plate
+            ) {
+                continue;
+            }
+            if hidden_by_filter.is_some_and(|set| set.contains(&el.id)) {
+                continue;
+            }
+            if let Some(v) = view {
+                if v.opacity == 0.0 || !v.shows_kind(el.kind) {
+                    continue;
+                }
+                let b = el.full.world_bounds;
+                if let Some(area) = v.work_area
+                    && (b.max[0] < area.min[0]
+                        || b.min[0] > area.max[0]
+                        || b.max[1] < area.min[1]
+                        || b.min[1] > area.max[1]
+                        || b.max[2] < area.min[2]
+                        || b.min[2] > area.max[2])
+                {
+                    continue;
+                }
+                if let Some([above, below]) = v.depth {
+                    let mut min_d = f64::INFINITY;
+                    let mut max_d = f64::NEG_INFINITY;
+                    for x in [b.min[0], b.max[0]] {
+                        for y in [b.min[1], b.max[1]] {
+                            for z in [b.min[2], b.max[2]] {
+                                let d = v.plane_distance([x, y, z]);
+                                min_d = min_d.min(d);
+                                max_d = max_d.max(d);
+                            }
+                        }
+                    }
+                    if max_d < -below || min_d > above {
+                        continue;
+                    }
+                }
+            }
+            out.push(el.id);
+        }
+        out
+    }
+
     /// Prepares the native Create Drawing inspector panel (`Bench::CreateDrawing`) from the
-    /// current 3D selection / assembly / model.
+    /// active Model View (for GA drawings) or current 3D selection / assembly.
     pub(crate) fn start_create_drawing(&mut self, kind: DrawingKind) {
         self.drawing_workspace.mode = WorkspaceMode::Model3D;
-        self.views.tab = crate::views::BrowserTab::Drawings;
         self.ensure_drawing_export_dir();
         self.drawings_refresh_list();
 
@@ -501,6 +701,18 @@ impl App {
             .as_deref()
             .unwrap_or("ENGINEER")
             .to_uppercase();
+
+        let active_view_id = self.views.active_view().map(|v| v.id);
+        let active_view_plane = self
+            .views
+            .active_view()
+            .map(Self::plane_for_model_view)
+            .unwrap_or("top");
+        let active_view_name = self
+            .views
+            .active_view()
+            .map(|v| v.name.to_uppercase())
+            .unwrap_or_else(|| format!("GA {}", self.drawing_workspace.list.len() + 1));
 
         let (element_ids, suggested_name, assembly_name) = match kind {
             DrawingKind::SinglePart => {
@@ -548,18 +760,11 @@ impl App {
                     )
                 }
             }
-            DrawingKind::GeneralArrangement => {
-                let ids: Vec<ElementId> = self
-                    .selection_ids()
-                    .iter()
-                    .filter_map(|s| ElementId::parse(s).ok())
-                    .collect();
-                (
-                    ids,
-                    format!("GA PLAN {}", self.drawing_workspace.list.len() + 1),
-                    None,
-                )
-            }
+            DrawingKind::GeneralArrangement => (
+                self.visible_elements_for_view(active_view_id),
+                active_view_name,
+                None,
+            ),
         };
 
         self.drawing_workspace.create = CreateForm {
@@ -567,8 +772,9 @@ impl App {
             name: suggested_name,
             assembly_name,
             element_ids,
+            source_view_id: active_view_id,
             plane: if kind == DrawingKind::GeneralArrangement {
-                "top".into()
+                active_view_plane.to_owned()
             } else {
                 "front".into()
             },
@@ -581,7 +787,7 @@ impl App {
             project: project_name,
             author: author_name,
             include_second_view: kind != DrawingKind::GeneralArrangement,
-            include_part_list: true,
+            include_part_list: false,
         };
         self.set_bench(super::workbench::Bench::CreateDrawing);
     }
@@ -590,111 +796,130 @@ impl App {
     pub(crate) fn create_drawing_panel(&mut self, ui: &mut Ui) {
         let palette = Palette::current(ui);
         ui.set_max_width(ui.available_width());
-        let heading = format!("New {} drawing", self.drawing_workspace.create.kind.label());
-        kit::type_box(ui, Icon::Sheet, &heading);
+        let heading = match self.drawing_workspace.create.kind {
+            DrawingKind::SinglePart => "New single-part drawing",
+            DrawingKind::Assembly => "New assembly drawing",
+            DrawingKind::GeneralArrangement => "New GA drawing",
+        };
+        kit::type_box(ui, Icon::Sheet, heading);
 
-        let selected_3d: Vec<ElementId> = self
-            .selection_ids()
+        let mut model_views: Vec<(beamcraft_model::id::Uuid7, String, &'static str, usize)> = self
+            .views
+            .book
+            .views()
             .iter()
-            .filter_map(|s| ElementId::parse(s).ok())
+            .map(|v| {
+                (
+                    v.id,
+                    v.name.clone(),
+                    Self::plane_for_model_view(v),
+                    v.overrides.len(),
+                )
+            })
             .collect();
-        let column_ids: Vec<ElementId> = self
-            .loaded
-            .as_ref()
-            .map(|l| {
-                l.snapshot
-                    .elements()
-                    .iter()
-                    .filter(|e| e.kind == beamcraft_engine::ElementKind::Column)
-                    .map(|e| e.id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let beam_ids: Vec<ElementId> = self
-            .loaded
-            .as_ref()
-            .map(|l| {
-                l.snapshot
-                    .elements()
-                    .iter()
-                    .filter(|e| e.kind == beamcraft_engine::ElementKind::Beam)
-                    .map(|e| e.id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        model_views.sort_by(|a, b| a.1.cmp(&b.1));
+
+        let ga_view_id = self.drawing_workspace.create.source_view_id;
+        let ga_visible_count =
+            if self.drawing_workspace.create.kind == DrawingKind::GeneralArrangement {
+                self.visible_elements_for_view(ga_view_id).len()
+            } else {
+                0
+            };
+        let mut open_filters = false;
+        let mut open_view_props: Option<beamcraft_model::id::Uuid7> = None;
 
         let form = &mut self.drawing_workspace.create;
-        kit::section(ui, "cr-drw", "Type & Scope", true, |ui| {
+        let kind_short = |k: DrawingKind| match k {
+            DrawingKind::SinglePart => "Single-part (W)",
+            DrawingKind::Assembly => "Assembly (A)",
+            DrawingKind::GeneralArrangement => "GA drawing",
+        };
+        kit::section(ui, "cr-drw", "Drawing", true, |ui| {
             kit::prop_row(ui, "Kind", |ui| {
                 egui::ComboBox::from_id_salt("cr-drw-kind")
                     .width(ui.available_width())
-                    .selected_text(form.kind.label())
+                    .selected_text(kind_short(form.kind))
                     .show_ui(ui, |ui| {
                         for k in [
                             DrawingKind::SinglePart,
                             DrawingKind::Assembly,
                             DrawingKind::GeneralArrangement,
                         ] {
-                            ui.selectable_value(&mut form.kind, k, k.label());
+                            ui.selectable_value(&mut form.kind, k, kind_short(k));
                         }
                     });
             });
-            let scope_text = if form.element_ids.is_empty() {
-                "All parts in model".to_owned()
-            } else if let Some(asm) = &form.assembly_name {
-                format!("{asm} ({} parts)", form.element_ids.len())
-            } else {
-                format!("{} part(s)", form.element_ids.len())
-            };
-            kit::prop_info(ui, "Scope", Some(&scope_text), "—");
-            if form.kind == DrawingKind::GeneralArrangement {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .small_button("All parts")
-                        .on_hover_text("Include all beams, columns and plates in the model")
-                        .clicked()
-                    {
-                        form.element_ids.clear();
-                        form.assembly_name = None;
-                    }
-                    if ui
-                        .add_enabled(
-                            !selected_3d.is_empty(),
-                            egui::Button::new(format!("Selected ({})", selected_3d.len())).small(),
-                        )
-                        .on_hover_text("Use currently selected elements in 3D")
-                        .clicked()
-                    {
-                        form.element_ids = selected_3d.clone();
-                        form.assembly_name = None;
-                    }
-                    if ui
-                        .add_enabled(
-                            !column_ids.is_empty(),
-                            egui::Button::new(format!("Columns ({})", column_ids.len())).small(),
-                        )
-                        .on_hover_text("Columns plan (all columns in model)")
-                        .clicked()
-                    {
-                        form.element_ids = column_ids.clone();
-                        form.assembly_name = None;
-                        form.plane = "top".into();
-                        form.name = "COLUMNS PLAN".into();
-                    }
-                    if ui
-                        .add_enabled(
-                            !beam_ids.is_empty(),
-                            egui::Button::new(format!("Beams ({})", beam_ids.len())).small(),
-                        )
-                        .on_hover_text("Framing / roof beams plan (all beams in model)")
-                        .clicked()
-                    {
-                        form.element_ids = beam_ids.clone();
-                        form.assembly_name = None;
-                        form.plane = "top".into();
-                        form.name = "BEAMS PLAN".into();
-                    }
-                });
+            match form.kind {
+                DrawingKind::GeneralArrangement => {
+                    let selected_label = form
+                        .source_view_id
+                        .and_then(|id| model_views.iter().find(|(vid, _, _, _)| *vid == id))
+                        .map(|(_, name, _, _)| name.clone())
+                        .unwrap_or_else(|| "Active 3D view".to_owned());
+                    let active_filters = form
+                        .source_view_id
+                        .and_then(|id| model_views.iter().find(|(vid, _, _, _)| *vid == id))
+                        .map_or(0, |(_, _, _, f)| *f);
+                    kit::prop_row(ui, "Model view", |ui| {
+                        egui::ComboBox::from_id_salt("cr-drw-model-view")
+                            .width(ui.available_width())
+                            .selected_text(selected_label)
+                            .show_ui(ui, |ui| {
+                                for (vid, vname, vplane, _) in &model_views {
+                                    if ui
+                                        .selectable_label(form.source_view_id == Some(*vid), vname)
+                                        .clicked()
+                                    {
+                                        form.source_view_id = Some(*vid);
+                                        form.plane = (*vplane).to_owned();
+                                        form.name = vname.to_uppercase();
+                                    }
+                                }
+                            });
+                    });
+                    let vis_info = if active_filters > 0 {
+                        format!("{ga_visible_count} visible ({active_filters} filter(s))")
+                    } else {
+                        format!("{ga_visible_count} visible part(s)")
+                    };
+                    kit::prop_info(ui, "From view", Some(&vis_info), "—");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("View filters…")
+                            .on_hover_text("Create or edit filters to control which parts appear in the model view")
+                            .clicked()
+                        {
+                            open_filters = true;
+                        }
+                        if let Some(vid) = form.source_view_id
+                            && ui
+                                .small_button("View properties…")
+                                .on_hover_text("Assign filters, depth and visibility to the model view")
+                                .clicked()
+                        {
+                            open_view_props = Some(vid);
+                        }
+                    });
+                }
+                DrawingKind::SinglePart => {
+                    let info = if form.element_ids.is_empty() {
+                        "Select a part in 3D".to_owned()
+                    } else {
+                        format!("{} selected part(s)", form.element_ids.len())
+                    };
+                    kit::prop_info(ui, "Part", Some(&info), "—");
+                }
+                DrawingKind::Assembly => {
+                    let info = if let Some(asm) = &form.assembly_name {
+                        format!("{asm} ({} parts)", form.element_ids.len())
+                    } else if form.element_ids.is_empty() {
+                        "Select an assembly in 3D".to_owned()
+                    } else {
+                        format!("{} selected part(s)", form.element_ids.len())
+                    };
+                    kit::prop_info(ui, "Assembly", Some(&info), "—");
+                }
             }
             super::field(ui, "Drawing name", &mut form.name);
         });
@@ -740,6 +965,13 @@ impl App {
             ui.add_space(4.0);
             ui.colored_label(palette.error, msg);
         }
+        if open_filters {
+            let first = self.filter_choices().first().map(|f| f.name.clone());
+            self.open_filter_editor(first);
+        }
+        if let Some(vid) = open_view_props {
+            self.edit_view(vid);
+        }
     }
 
     /// Bottom action bar for `Bench::CreateDrawing`.
@@ -768,13 +1000,14 @@ impl App {
         let mut delete_dir: Option<PathBuf> = None;
         let mut refresh_list = false;
 
+        ui.set_max_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             kit::search_field(
                 ui,
                 &mut self.drawing_workspace.browser_search,
                 "Search drawings",
-                48.0,
+                60.0,
             );
             let add = theme::icon_button(ui, Icon::NewView, "Create drawing", !busy);
             egui::Popup::menu(&add).show(|ui| {
@@ -965,6 +1198,19 @@ impl App {
     }
 
     fn submit_create_drawing(&mut self) {
+        let ga_elements = if self.drawing_workspace.create.kind == DrawingKind::GeneralArrangement {
+            let ids = self.visible_elements_for_view(self.drawing_workspace.create.source_view_id);
+            if ids.is_empty() {
+                self.drawing_workspace.note = Some(Err(
+                    "No visible parts in the selected model view (check view filters or depth)."
+                        .into(),
+                ));
+                return;
+            }
+            Some(ids)
+        } else {
+            None
+        };
         let form = &self.drawing_workspace.create;
         let scale_denominator =
             if form.scale.trim().eq_ignore_ascii_case("auto") || form.scale.trim().is_empty() {
@@ -986,7 +1232,7 @@ impl App {
             name: form.name.clone(),
             kind: form.kind,
             assembly_name: form.assembly_name.clone(),
-            element_ids: form.element_ids.clone(),
+            element_ids: ga_elements.unwrap_or_else(|| form.element_ids.clone()),
             plane: form.plane.clone(),
             sheet_size: form.sheet_size,
             scale_denominator,
@@ -1312,16 +1558,7 @@ impl App {
             && let Some(mut table) = self.drawing_workspace.queued_table.take()
             && let Some(canvas) = self.drawing_workspace.canvas.clone()
         {
-            let [sheet_w, sheet_h] = canvas
-                .head
-                .furniture
-                .as_ref()
-                .map_or([297.0, 420.0], |f| f.size.size_mm());
-            let inset = canvas
-                .head
-                .furniture
-                .as_ref()
-                .map_or(DEFAULT_FRAME_INSET_MM, |f| f.frame_inset_mm);
+            let ([sheet_w, sheet_h], inset) = sheet_dims(&canvas);
             let x = (sheet_w - inset - table.total_width_mm() - 2.0).max(inset + 2.0);
             table.origin_mm = [((x * 10.0).round()) / 10.0, sheet_h - inset - 2.0];
             let mut extras = canvas.extras.clone();
@@ -1417,6 +1654,36 @@ impl App {
             .canvas
             .as_ref()
             .is_some_and(|c| c.extras.show_auto_marks);
+        let landscape = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.landscape);
+        let color_mode = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .map_or(DrawingColorMode::Color, |c| c.extras.color_mode);
+        let show_grids = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.default_view_settings.show_grids);
+        let show_frames = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.show_view_frames);
+        let grid_dims = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.default_view_settings.auto_dims.grid_dimensions);
+        let overall_dims = self
+            .drawing_workspace
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.extras.default_view_settings.auto_dims.overall_dimensions);
         let has_sel = self.drawing_workspace.selected.is_some();
 
         egui::Panel::top("ribbon-families")
@@ -1535,13 +1802,49 @@ impl App {
                                         {
                                             set_tool = Some(DrawTool::Select);
                                         }
-                                        if drw_tool_button(ui, Icon::Fit, "Fit sheet", false, true)
+                                        if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true)
                                             .clicked()
                                         {
                                             self.drawing_workspace.fit_next = true;
                                         }
                                     });
-                                    group(ui, "Model sync", &mut |ui| {
+                                    group(ui, "Sheet & Layout", &mut |ui| {
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Sheet,
+                                            if landscape { "Landscape" } else { "Portrait" },
+                                            landscape,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Toggle sheet orientation (Landscape / Portrait)")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ToggleLandscape(!landscape));
+                                        }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Arrange,
+                                            "Arrange",
+                                            false,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Auto-arrange non-fixed views inside the free sheet area")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ArrangeViews);
+                                        }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Wire,
+                                            color_mode.label(),
+                                            color_mode != DrawingColorMode::Color,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Cycle drawing colour mode: Color / Grayscale / Black & white (shortcut: B)")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::CycleColorMode);
+                                        }
                                         if drw_tool_button(
                                             ui,
                                             Icon::Refresh,
@@ -1553,18 +1856,6 @@ impl App {
                                         .clicked()
                                         {
                                             action = Some(EditorAction::Refresh);
-                                        }
-                                        if drw_tool_button(
-                                            ui,
-                                            Icon::Shared,
-                                            "Publish",
-                                            false,
-                                            !busy,
-                                        )
-                                        .on_hover_text("Publish an immutable document version")
-                                        .clicked()
-                                        {
-                                            action = Some(EditorAction::Publish);
                                         }
                                     });
                                     group(ui, "Layout tables", &mut |ui| {
@@ -1624,6 +1915,18 @@ impl App {
                                         }
                                     });
                                     group(ui, "Output", &mut |ui| {
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Shared,
+                                            "Publish",
+                                            false,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Publish an immutable document version")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::Publish);
+                                        }
                                         if drw_tool_button(
                                             ui,
                                             Icon::Sheet,
@@ -1701,6 +2004,30 @@ impl App {
                                     group(ui, "Display", &mut |ui| {
                                         if drw_tool_button(
                                             ui,
+                                            Icon::Grid,
+                                            "Grids",
+                                            show_grids,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Toggle structural grid axes and bubbles in drawing views")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ToggleDefaultGrids(!show_grids));
+                                        }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::ViewFrame,
+                                            "Frames",
+                                            show_frames,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Toggle view boundary frames on screen")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ToggleViewFrames(!show_frames));
+                                        }
+                                        if drw_tool_button(
+                                            ui,
                                             Icon::Numbering,
                                             "Auto marks",
                                             auto_marks,
@@ -1711,13 +2038,24 @@ impl App {
                                         {
                                             action = Some(EditorAction::ToggleAutoMarks(!auto_marks));
                                         }
-                                        if drw_tool_button(ui, Icon::Fit, "Fit sheet", false, true)
+                                        if drw_tool_button(ui, Icon::Fit, "Fit (F)", false, true)
                                             .clicked()
                                         {
                                             self.drawing_workspace.fit_next = true;
                                         }
                                     });
                                     group(ui, "Modify", &mut |ui| {
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Arrange,
+                                            "Arrange",
+                                            false,
+                                            !busy,
+                                        )
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ArrangeViews);
+                                        }
                                         if drw_tool_button(
                                             ui,
                                             Icon::Delete,
@@ -1780,6 +2118,30 @@ impl App {
                                         {
                                             set_tool = Some(DrawTool::DimAligned);
                                         }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Grid,
+                                            "Grid dims",
+                                            grid_dims,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Toggle automatic grid-to-grid dimension chains")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ToggleDefaultGridDims(!grid_dims));
+                                        }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Fit,
+                                            "Overall",
+                                            overall_dims,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Toggle automatic overall horizontal & vertical dimensions")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::ToggleDefaultOverallDims(!overall_dims));
+                                        }
                                     });
                                     group(ui, "Marks", &mut |ui| {
                                         if drw_tool_button(
@@ -1793,6 +2155,18 @@ impl App {
                                         .clicked()
                                         {
                                             set_tool = Some(DrawTool::AddMark);
+                                        }
+                                        if drw_tool_button(
+                                            ui,
+                                            Icon::Numbering,
+                                            "Add marks",
+                                            false,
+                                            !busy,
+                                        )
+                                        .on_hover_text("Create editable leader marks for all parts in the active view")
+                                        .clicked()
+                                        {
+                                            action = Some(EditorAction::AddAllMarks(None));
                                         }
                                         if drw_tool_button(
                                             ui,
@@ -1888,6 +2262,9 @@ impl App {
             if ui.input(|i| i.key_pressed(egui::Key::F)) {
                 self.drawing_workspace.fit_next = true;
             }
+            if ui.input(|i| i.key_pressed(egui::Key::B)) && !self.drawing_workspace.busy() {
+                action = Some(EditorAction::CycleColorMode);
+            }
             if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
                 && self.drawing_workspace.selected.is_some()
                 && !self.drawing_workspace.busy()
@@ -1924,11 +2301,92 @@ impl App {
         let ws = &mut self.drawing_workspace;
 
         // Contextual tool settings block.
+        let model_views_snapshot: Vec<(beamcraft_model::id::Uuid7, String, &'static str, usize)> =
+            if ws.tool == DrawTool::AddView {
+                let mut list: Vec<_> = self
+                    .views
+                    .book
+                    .views()
+                    .iter()
+                    .map(|v| {
+                        (
+                            v.id,
+                            v.name.clone(),
+                            Self::plane_for_model_view(v),
+                            v.overrides.len(),
+                        )
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.1.cmp(&b.1));
+                list
+            } else {
+                Vec::new()
+            };
+        let add_view_visible_count = if ws.tool == DrawTool::AddView {
+            ws.new_view_model_view
+                .map(|vid| self.visible_elements_for_view(Some(vid)).len())
+        } else {
+            None
+        };
+        let ws = &mut self.drawing_workspace;
         match ws.tool {
             DrawTool::AddView => {
-                kit::type_box(ui, Icon::NewView, "Add view");
-                kit::section(ui, "d-tool", "View settings", true, |ui| {
-                    kit::prop_row(ui, "Plane", |ui| {
+                kit::type_box(ui, Icon::NewView, "Add view to sheet");
+                if ui.small_button("← Back to Select").clicked() {
+                    ws.tool = DrawTool::Select;
+                    ws.step = ToolStep::Idle;
+                    return;
+                }
+                ui.add_space(4.0);
+                kit::section(ui, "d-tool", "View source & settings", true, |ui| {
+                    let from_model = ws.new_view_model_view.is_some();
+                    kit::prop_row(ui, "Source", |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(from_model, "3D Model view").clicked()
+                                && ws.new_view_model_view.is_none()
+                                && let Some((vid, vname, vplane, _)) = model_views_snapshot.first()
+                            {
+                                ws.new_view_model_view = Some(*vid);
+                                ws.new_view_plane = (*vplane).to_owned();
+                                ws.new_view_title = vname.to_uppercase();
+                            }
+                            if ui.selectable_label(!from_model, "Orthographic").clicked() {
+                                ws.new_view_model_view = None;
+                            }
+                        });
+                    });
+                    if let Some(sel_vid) = ws.new_view_model_view {
+                        let sel_name = model_views_snapshot
+                            .iter()
+                            .find(|(vid, _, _, _)| *vid == sel_vid)
+                            .map(|(_, n, _, _)| n.clone())
+                            .unwrap_or_else(|| "Select model view".into());
+                        kit::prop_row(ui, "Model view", |ui| {
+                            egui::ComboBox::from_id_salt("add-view-mv")
+                                .width(ui.available_width())
+                                .selected_text(sel_name)
+                                .show_ui(ui, |ui| {
+                                    for (vid, vname, vplane, _) in &model_views_snapshot {
+                                        if ui
+                                            .selectable_label(
+                                                ws.new_view_model_view == Some(*vid),
+                                                vname,
+                                            )
+                                            .clicked()
+                                        {
+                                            ws.new_view_model_view = Some(*vid);
+                                            ws.new_view_plane = (*vplane).to_owned();
+                                            ws.new_view_title = vname.to_uppercase();
+                                        }
+                                    }
+                                });
+                        });
+                        if let Some(cnt) = add_view_visible_count {
+                            let info = format!("{cnt} visible part(s) (with view filters)");
+                            kit::prop_info(ui, "Parts", Some(&info), "—");
+                        }
+                    }
+                    kit::prop_row(ui, "Projection", |ui| {
                         egui::ComboBox::from_id_salt("new-view-plane")
                             .width(ui.available_width())
                             .selected_text(ws.new_view_plane.as_str())
@@ -1941,6 +2399,7 @@ impl App {
                                     if ui
                                         .selectable_value(&mut ws.new_view_plane, p.to_owned(), p)
                                         .clicked()
+                                        && ws.new_view_model_view.is_none()
                                     {
                                         ws.new_view_title = title.to_owned();
                                     }
@@ -1962,11 +2421,43 @@ impl App {
                             });
                     });
                     super::field(ui, "Title", &mut ws.new_view_title);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Click anywhere on the sheet to place, or click below:")
+                            .size(11.0)
+                            .color(palette.muted),
+                    );
+                    ui.add_space(4.0);
+                    if theme::button(ui, Kind::Primary, "Place on sheet", !busy).clicked() {
+                        let ([sw, sh], inset) = sheet_dims(canvas);
+                        let offset = (canvas.views.len() as f64) * 18.0;
+                        let origin = [
+                            (inset + sw * 0.45 + offset).min(sw - inset - 40.0),
+                            (sh * 0.55 - offset * 0.5).max(inset + TITLE_BLOCK_HEIGHT_MM + 30.0),
+                        ];
+                        *action = Some(EditorAction::AddView {
+                            plane: ws.new_view_plane.clone(),
+                            scale: ws.new_view_scale,
+                            origin: [
+                                (origin[0] * 10.0).round() / 10.0,
+                                (origin[1] * 10.0).round() / 10.0,
+                            ],
+                            title: ws.new_view_title.clone(),
+                            model_view_id: ws.new_view_model_view,
+                        });
+                        ws.tool = DrawTool::Select;
+                    }
                 });
                 return;
             }
             DrawTool::AddSection => {
                 kit::type_box(ui, Icon::CutPlane, "Section view");
+                if ui.small_button("← Back to Select").clicked() {
+                    ws.tool = DrawTool::Select;
+                    ws.step = ToolStep::Idle;
+                    return;
+                }
+                ui.add_space(4.0);
                 kit::section(ui, "d-sec", "Cut settings", true, |ui| {
                     super::field(ui, "Label", &mut ws.section_label);
                     kit::prop_row(ui, "Scale", |ui| {
@@ -1982,11 +2473,23 @@ impl App {
                     kit::prop_row(ui, "Direction", |ui| {
                         ui.checkbox(&mut ws.section_flip, "Flip viewing side");
                     });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(ws.tool.prompt(&ws.step))
+                            .size(11.0)
+                            .color(palette.muted),
+                    );
                 });
                 return;
             }
             DrawTool::AddDetail => {
                 kit::type_box(ui, Icon::Search, "Detail view");
+                if ui.small_button("← Back to Select").clicked() {
+                    ws.tool = DrawTool::Select;
+                    ws.step = ToolStep::Idle;
+                    return;
+                }
+                ui.add_space(4.0);
                 kit::section(ui, "d-det", "Detail settings", true, |ui| {
                     super::field(ui, "Title", &mut ws.detail_label);
                     kit::prop_row(ui, "Scale", |ui| {
@@ -1999,15 +2502,42 @@ impl App {
                                 }
                             });
                     });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(ws.tool.prompt(&ws.step))
+                            .size(11.0)
+                            .color(palette.muted),
+                    );
                 });
                 return;
             }
             DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned => {
                 kit::type_box(ui, Icon::Move, "Dimension");
-                kit::section(ui, "d-dim", "Format", true, |ui| {
+                kit::section(ui, "d-dim", "Format & style", true, |ui| {
+                    kit::prop_row(ui, "Arrows", |ui| {
+                        egui::ComboBox::from_id_salt("tool-dim-arrow")
+                            .width(ui.available_width())
+                            .selected_text(ws.dim_arrow.label())
+                            .show_ui(ui, |ui| {
+                                for st in [
+                                    DimArrowStyle::Tick,
+                                    DimArrowStyle::FilledArrow,
+                                    DimArrowStyle::Dot,
+                                ] {
+                                    ui.selectable_value(&mut ws.dim_arrow, st, st.label());
+                                }
+                            });
+                    });
+                    kit::prop_row(ui, "Units", |ui| {
+                        ui.horizontal(|ui| {
+                            for u in [DimUnits::Millimetres, DimUnits::Metres] {
+                                ui.selectable_value(&mut ws.dim_units, u, u.label());
+                            }
+                        });
+                    });
                     kit::prop_row(ui, "Decimals", |ui| {
                         ui.horizontal(|ui| {
-                            for d in 0..=2u8 {
+                            for d in 0..=3u8 {
                                 ui.selectable_value(&mut ws.dim_decimals, d, d.to_string());
                             }
                         });
@@ -2038,11 +2568,31 @@ impl App {
                         super::field(ui, "Text", &mut ws.mark_custom_text);
                     }
                     kit::prop_row(ui, "Frame", |ui| {
-                        ui.horizontal(|ui| {
-                            for frame in [MarkFrame::Underline, MarkFrame::Box, MarkFrame::None] {
-                                ui.selectable_value(&mut ws.mark_frame, frame, frame.label());
-                            }
-                        });
+                        egui::ComboBox::from_id_salt("tool-mark-frame")
+                            .width(ui.available_width())
+                            .selected_text(ws.mark_frame.label())
+                            .show_ui(ui, |ui| {
+                                for frame in [
+                                    MarkFrame::Underline,
+                                    MarkFrame::Box,
+                                    MarkFrame::Circle,
+                                    MarkFrame::None,
+                                ] {
+                                    ui.selectable_value(&mut ws.mark_frame, frame, frame.label());
+                                }
+                            });
+                    });
+                    kit::prop_row(ui, "Leader", |ui| {
+                        egui::ComboBox::from_id_salt("tool-mark-leader")
+                            .width(ui.available_width())
+                            .selected_text(ws.mark_leader.label())
+                            .show_ui(ui, |ui| {
+                                for lm in
+                                    [LeaderMode::Always, LeaderMode::None, LeaderMode::InsidePart]
+                                {
+                                    ui.selectable_value(&mut ws.mark_leader, lm, lm.label());
+                                }
+                            });
                     });
                 });
                 return;
@@ -2126,26 +2676,101 @@ impl App {
             _ => {}
         }
 
-        // Selected object inspector (Revit Properties Palette / Tekla Property Pane).
+        // Level 2 & 3: Selected object inspector (View / Table / Dimension / Mark).
         match ws.selected.clone() {
             Some(SheetSelection::View(view_id)) => {
                 if let Some(view) = canvas.views.iter().find(|v| v.id == view_id) {
+                    if ws.view_edit_id != Some(view_id) {
+                        ws.view_edit_id = Some(view_id);
+                        ws.view_edit_title = view.title.clone().unwrap_or_default();
+                        ws.view_edit_plane = view.plane.clone().unwrap_or_else(|| "top".into());
+                        ws.view_edit_scale = format!("{}", view.scale_denominator);
+                        ws.view_edit_ox = format!("{:.1}", view.origin[0]);
+                        ws.view_edit_oy = format!("{:.1}", view.origin[1]);
+                        ws.view_edit_cfg = canvas.extras.settings_for_view(view_id);
+                    }
                     let kind_label = match view.kind {
-                        CanvasViewKind::Primary => "Primary view",
-                        CanvasViewKind::Placed => "Projected view",
-                        CanvasViewKind::Section => "Section view",
-                        CanvasViewKind::Detail => "Detail view",
+                        CanvasViewKind::Primary => "Primary view (Level 2)",
+                        CanvasViewKind::Placed => "Projected view (Level 2)",
+                        CanvasViewKind::Section => "Section view (Level 2)",
+                        CanvasViewKind::Detail => "Detail view (Level 2)",
                     };
                     kit::type_box(ui, Icon::ViewFrame, kind_label);
-                    kit::section(ui, "v-prop", "Properties", true, |ui| {
-                        kit::prop_info(ui, "Title", view.title.as_deref(), "(untitled)");
-                        if let Some(plane) = &view.plane {
-                            kit::prop_info(ui, "Plane", Some(plane.as_str()), "—");
+                    if ui.small_button("← Drawing properties").clicked() {
+                        ws.selected = None;
+                        return;
+                    }
+                    ui.add_space(4.0);
+
+                    kit::section(ui, "v-attr", "Attributes", true, |ui| {
+                        super::field(ui, "Title", &mut ws.view_edit_title);
+                        if matches!(view.kind, CanvasViewKind::Primary | CanvasViewKind::Placed) {
+                            kit::prop_row(ui, "Projection", |ui| {
+                                egui::ComboBox::from_id_salt("v-edit-plane")
+                                    .width(ui.available_width())
+                                    .selected_text(ws.view_edit_plane.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for (tok, lbl) in [
+                                            ("front", "Front"),
+                                            ("top", "Top / Plan"),
+                                            ("right", "Side"),
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut ws.view_edit_plane,
+                                                tok.to_owned(),
+                                                lbl,
+                                            );
+                                        }
+                                    });
+                            });
                         }
-                        let scale_txt = format!("1:{}", view.scale_denominator);
-                        kit::prop_info(ui, "Scale", Some(&scale_txt), "—");
-                        let orig_txt = format!("{:.1}, {:.1} mm", view.origin[0], view.origin[1]);
-                        kit::prop_info(ui, "Origin", Some(&orig_txt), "—");
+                        kit::prop_row(ui, "Scale 1:", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ws.view_edit_scale)
+                                        .desired_width(54.0),
+                                );
+                                egui::ComboBox::from_id_salt("v-edit-scale-pre")
+                                    .width(64.0)
+                                    .selected_text("Preset")
+                                    .show_ui(ui, |ui| {
+                                        for &s in SCALES {
+                                            if ui
+                                                .selectable_label(false, format!("1:{s}"))
+                                                .clicked()
+                                            {
+                                                ws.view_edit_scale = format!("{s}");
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+                        kit::prop_row(ui, "Placement", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut ws.view_edit_cfg.place_fixed,
+                                    false,
+                                    "Free",
+                                );
+                                ui.selectable_value(
+                                    &mut ws.view_edit_cfg.place_fixed,
+                                    true,
+                                    "Fixed",
+                                );
+                            });
+                        });
+                        kit::prop_row(ui, "Origin, mm", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ws.view_edit_ox)
+                                        .desired_width(52.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ws.view_edit_oy)
+                                        .desired_width(52.0),
+                                );
+                            });
+                        });
                         if let Some(cut) = view.cut_mm {
                             let cut_txt = format!(
                                 "{cut:.0} mm ({})",
@@ -2154,35 +2779,60 @@ impl App {
                             kit::prop_info(ui, "Cut plane", Some(&cut_txt), "—");
                         }
                     });
-                    if view.kind != CanvasViewKind::Primary {
-                        kit::section(ui, "v-scale", "Quick scale", true, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for &s in &[10.0, 15.0, 20.0, 25.0, 50.0, 100.0] {
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new(format!("1:{s}")).small(),
-                                        )
-                                        .clicked()
-                                    {
-                                        *action = Some(EditorAction::RescaleView(view_id, s));
-                                    }
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-                        if theme::button(ui, Kind::Secondary, "Delete view", !busy).clicked() {
+
+                    kit::section(ui, "v-disp", "Display & Grids", true, |ui| {
+                        edit_view_display_fields(ui, "v-ed", &mut ws.view_edit_cfg);
+                    });
+
+                    kit::section(ui, "v-dims", "Auto dimensions", true, |ui| {
+                        edit_auto_dim_fields(ui, "v-ed", &mut ws.view_edit_cfg);
+                    });
+
+                    kit::section(ui, "v-mrks", "Part marks", true, |ui| {
+                        edit_auto_mark_fields(ui, "v-ed", &mut ws.view_edit_cfg);
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::button(ui, Kind::Primary, "Apply view", !busy).clicked() {
+                            *action = Some(EditorAction::ApplyViewSettings(view_id));
+                        }
+                        if theme::button(ui, Kind::Secondary, "+ Mark all", !busy).clicked() {
+                            *action = Some(EditorAction::AddAllMarks(Some(view_id)));
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Reset defaults").small())
+                            .clicked()
+                        {
+                            *action = Some(EditorAction::ResetViewDefaults(view_id));
+                        }
+                        if view.kind != CanvasViewKind::Primary
+                            && theme::button(ui, Kind::Secondary, "Delete view", !busy).clicked()
+                        {
                             *action = Some(EditorAction::DeleteView(view_id));
                         }
-                    }
+                    });
                     return;
                 }
             }
             Some(SheetSelection::Table(ref table_id)) => {
                 if let Some(table) = canvas.extras.tables.iter().find(|t| t.id == *table_id) {
-                    kit::type_box(ui, Icon::Table, "Drawing table");
+                    if ws.table_edit_id.as_deref() != Some(table_id.as_str()) {
+                        ws.table_edit_id = Some(table_id.clone());
+                        ws.table_edit_title = table.title.clone();
+                        ws.table_edit_scope = table.scope;
+                        ws.table_edit_text_h = format!("{:.1}", table.text_height_mm);
+                        ws.table_edit_row_h = format!("{:.1}", table.row_height_mm);
+                        ws.table_edit_show_title = table.show_title;
+                    }
+                    kit::type_box(ui, Icon::Table, "Drawing table (Level 3)");
+                    if ui.small_button("← Drawing properties").clicked() {
+                        ws.selected = None;
+                        return;
+                    }
+                    ui.add_space(4.0);
                     kit::section(ui, "t-prop", "Properties", true, |ui| {
-                        kit::prop_info(ui, "Title", Some(table.title.as_str()), "—");
+                        super::field(ui, "Title", &mut ws.table_edit_title);
                         let dims = format!(
                             "{:.0} × {:.0} mm ({} rows)",
                             table.total_width_mm(),
@@ -2190,8 +2840,29 @@ impl App {
                             table.rows.len()
                         );
                         kit::prop_info(ui, "Size", Some(&dims), "—");
+                        if table.source != DrawingTableSource::Custom {
+                            kit::prop_row(ui, "Scope", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(
+                                        &mut ws.table_edit_scope,
+                                        DrawingTableScope::DrawingElements,
+                                        "Drawing parts",
+                                    );
+                                    ui.selectable_value(
+                                        &mut ws.table_edit_scope,
+                                        DrawingTableScope::WholeModel,
+                                        "Whole model",
+                                    );
+                                });
+                            });
+                        }
+                        super::field(ui, "Text, mm", &mut ws.table_edit_text_h);
+                        super::field(ui, "Row, mm", &mut ws.table_edit_row_h);
+                        kit::prop_row(ui, "Header", |ui| {
+                            ui.checkbox(&mut ws.table_edit_show_title, "Show title bar");
+                        });
                         kit::prop_row(ui, "Align", |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.small_button("Top-right").clicked() {
                                     *action = Some(EditorAction::AlignTable(
                                         table_id.clone(),
@@ -2204,12 +2875,21 @@ impl App {
                                         TableAnchor::AboveTitleBlock,
                                     ));
                                 }
+                                if ui.small_button("Top-left").clicked() {
+                                    *action = Some(EditorAction::AlignTable(
+                                        table_id.clone(),
+                                        TableAnchor::TopLeft,
+                                    ));
+                                }
                             });
                         });
                     });
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if theme::button(ui, Kind::Primary, "Refresh", !busy).clicked() {
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::button(ui, Kind::Primary, "Apply", !busy).clicked() {
+                            *action = Some(EditorAction::ApplyTableProps(table_id.clone()));
+                        }
+                        if theme::button(ui, Kind::Secondary, "Refresh", !busy).clicked() {
                             *action = Some(EditorAction::RefreshTables);
                         }
                         if theme::button(ui, Kind::Secondary, "Delete", !busy).clicked() {
@@ -2227,63 +2907,315 @@ impl App {
             }
             Some(SheetSelection::Dimension(ref dim_id)) => {
                 if let Some(dim) = canvas.extras.dimensions.iter().find(|d| d.id == *dim_id) {
-                    kit::type_box(ui, Icon::Move, "Dimension");
-                    kit::section(ui, "dim-prop", "Properties", true, |ui| {
-                        kit::prop_info(ui, "Type", Some(dim.orientation.label()), "—");
-                        let off = format!("{:.1} mm", dim.offset_mm);
-                        kit::prop_info(ui, "Offset", Some(&off), "—");
+                    if ws.dim_edit_id.as_deref() != Some(dim_id.as_str()) {
+                        ws.dim_edit_id = Some(dim_id.clone());
+                        ws.dim_edit_orient = dim.orientation;
+                        ws.dim_edit_arrow = dim.arrow_style;
+                        ws.dim_edit_units = dim.units;
+                        ws.dim_edit_decimals = dim.decimal_places;
+                        ws.dim_edit_text_h = format!("{:.1}", dim.text_height_mm);
+                        ws.dim_edit_placement = dim.text_placement;
+                        ws.dim_edit_show_val = dim.show_value;
+                        ws.dim_edit_prefix = dim.prefix.clone();
+                        ws.dim_edit_suffix = dim.suffix.clone();
+                        ws.dim_edit_override = dim.override_text.clone();
+                        ws.dim_edit_offset = format!("{:.1}", dim.offset_mm);
+                        ws.dim_edit_fixed = dim.fixed;
+                    }
+                    kit::type_box(ui, Icon::Move, "Dimension (Level 3)");
+                    if ui.small_button("← Drawing properties").clicked() {
+                        ws.selected = None;
+                        return;
+                    }
+                    ui.add_space(4.0);
+                    kit::section(ui, "dim-prop", "Appearance & Units", true, |ui| {
+                        kit::prop_row(ui, "Type", |ui| {
+                            egui::ComboBox::from_id_salt("dim-ed-orient")
+                                .width(ui.available_width())
+                                .selected_text(ws.dim_edit_orient.label())
+                                .show_ui(ui, |ui| {
+                                    for o in [
+                                        DimOrientation::Horizontal,
+                                        DimOrientation::Vertical,
+                                        DimOrientation::Aligned,
+                                    ] {
+                                        ui.selectable_value(&mut ws.dim_edit_orient, o, o.label());
+                                    }
+                                });
+                        });
+                        kit::prop_row(ui, "Arrows", |ui| {
+                            egui::ComboBox::from_id_salt("dim-ed-arrow")
+                                .width(ui.available_width())
+                                .selected_text(ws.dim_edit_arrow.label())
+                                .show_ui(ui, |ui| {
+                                    for st in [
+                                        DimArrowStyle::Tick,
+                                        DimArrowStyle::FilledArrow,
+                                        DimArrowStyle::Dot,
+                                    ] {
+                                        ui.selectable_value(&mut ws.dim_edit_arrow, st, st.label());
+                                    }
+                                });
+                        });
+                        kit::prop_row(ui, "Units", |ui| {
+                            ui.horizontal(|ui| {
+                                for u in [DimUnits::Millimetres, DimUnits::Metres] {
+                                    ui.selectable_value(&mut ws.dim_edit_units, u, u.label());
+                                }
+                            });
+                        });
+                        kit::prop_row(ui, "Decimals", |ui| {
+                            ui.horizontal(|ui| {
+                                for d in 0..=3u8 {
+                                    ui.selectable_value(
+                                        &mut ws.dim_edit_decimals,
+                                        d,
+                                        d.to_string(),
+                                    );
+                                }
+                            });
+                        });
+                        super::field(ui, "Text, mm", &mut ws.dim_edit_text_h);
+                        kit::prop_row(ui, "Placement", |ui| {
+                            ui.horizontal(|ui| {
+                                for p in [DimTextPlacement::Above, DimTextPlacement::Centered] {
+                                    ui.selectable_value(&mut ws.dim_edit_placement, p, p.label());
+                                }
+                            });
+                        });
+                        super::field(ui, "Offset, mm", &mut ws.dim_edit_offset);
+                    });
+                    kit::section(ui, "dim-txt", "Content & Tags", true, |ui| {
+                        kit::prop_row(ui, "Value", |ui| {
+                            ui.checkbox(&mut ws.dim_edit_show_val, "Show numeric value");
+                        });
+                        super::field(ui, "Prefix", &mut ws.dim_edit_prefix);
+                        super::field(ui, "Suffix", &mut ws.dim_edit_suffix);
+                        super::field(ui, "Override", &mut ws.dim_edit_override);
+                        kit::prop_row(ui, "Lock", |ui| {
+                            ui.checkbox(&mut ws.dim_edit_fixed, "Fixed placement");
+                        });
                     });
                     ui.add_space(6.0);
-                    if theme::button(ui, Kind::Secondary, "Delete dimension", !busy).clicked() {
-                        *action = Some(EditorAction::DeleteDimension(dim_id.clone()));
-                    }
+                    ui.horizontal(|ui| {
+                        if theme::button(ui, Kind::Primary, "Apply", !busy).clicked() {
+                            *action = Some(EditorAction::ApplyDimensionProps(dim_id.clone()));
+                        }
+                        if theme::button(ui, Kind::Secondary, "Delete", !busy).clicked() {
+                            *action = Some(EditorAction::DeleteDimension(dim_id.clone()));
+                        }
+                    });
                     return;
                 }
             }
             Some(SheetSelection::Mark(ref mark_id)) => {
                 if let Some(mark) = canvas.extras.marks.iter().find(|m| m.id == *mark_id) {
-                    kit::type_box(ui, Icon::Callout, "Part mark");
-                    kit::section(ui, "mrk-prop", "Properties", true, |ui| {
-                        kit::prop_info(ui, "Text", Some(mark.text.as_str()), "—");
-                        kit::prop_info(ui, "Frame", Some(mark.frame.label()), "—");
+                    if ws.mark_edit_id.as_deref() != Some(mark_id.as_str()) {
+                        ws.mark_edit_id = Some(mark_id.clone());
+                        ws.mark_edit_text = mark.text.clone();
+                        ws.mark_edit_frame = mark.frame;
+                        ws.mark_edit_leader = mark.leader;
+                        ws.mark_edit_text_h = format!("{:.1}", mark.text_height_mm);
+                        ws.mark_edit_opaque = mark.background_opaque;
+                    }
+                    let linked_part = mark
+                        .element_id
+                        .and_then(|eid| canvas.parts.iter().find(|p| p.id == eid));
+                    kit::type_box(ui, Icon::Callout, "Part mark (Level 3)");
+                    if ui.small_button("← Drawing properties").clicked() {
+                        ws.selected = None;
+                        return;
+                    }
+                    ui.add_space(4.0);
+                    kit::section(ui, "mrk-prop", "Content & Style", true, |ui| {
+                        super::field(ui, "Text", &mut ws.mark_edit_text);
+                        if let Some(part) = linked_part {
+                            kit::prop_row(ui, "Insert", |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (lbl, elem) in [
+                                        ("+Pos", MarkElement::Position),
+                                        ("+Profile", MarkElement::Profile),
+                                        ("+Mat", MarkElement::Material),
+                                        ("+Len", MarkElement::Length),
+                                        ("+Name", MarkElement::Name),
+                                    ] {
+                                        if ui.small_button(lbl).clicked() {
+                                            let tok = format_part_mark_elements(part, &[elem]);
+                                            if !tok.is_empty() {
+                                                if !ws.mark_edit_text.is_empty() {
+                                                    ws.mark_edit_text.push_str(" - ");
+                                                }
+                                                ws.mark_edit_text.push_str(&tok);
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        kit::prop_row(ui, "Frame", |ui| {
+                            egui::ComboBox::from_id_salt("mrk-ed-frame")
+                                .width(ui.available_width())
+                                .selected_text(ws.mark_edit_frame.label())
+                                .show_ui(ui, |ui| {
+                                    for frame in [
+                                        MarkFrame::Underline,
+                                        MarkFrame::Box,
+                                        MarkFrame::Circle,
+                                        MarkFrame::None,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut ws.mark_edit_frame,
+                                            frame,
+                                            frame.label(),
+                                        );
+                                    }
+                                });
+                        });
+                        kit::prop_row(ui, "Leader", |ui| {
+                            egui::ComboBox::from_id_salt("mrk-ed-leader")
+                                .width(ui.available_width())
+                                .selected_text(ws.mark_edit_leader.label())
+                                .show_ui(ui, |ui| {
+                                    for lm in [
+                                        LeaderMode::Always,
+                                        LeaderMode::None,
+                                        LeaderMode::InsidePart,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut ws.mark_edit_leader,
+                                            lm,
+                                            lm.label(),
+                                        );
+                                    }
+                                });
+                        });
+                        super::field(ui, "Text, mm", &mut ws.mark_edit_text_h);
+                        kit::prop_row(ui, "Mask", |ui| {
+                            ui.checkbox(&mut ws.mark_edit_opaque, "Opaque background");
+                        });
                     });
                     ui.add_space(6.0);
-                    if theme::button(ui, Kind::Secondary, "Delete mark", !busy).clicked() {
-                        *action = Some(EditorAction::DeleteMark(mark_id.clone()));
-                    }
+                    ui.horizontal(|ui| {
+                        if theme::button(ui, Kind::Primary, "Apply", !busy).clicked() {
+                            *action = Some(EditorAction::ApplyMarkProps(mark_id.clone()));
+                        }
+                        if theme::button(ui, Kind::Secondary, "Delete", !busy).clicked() {
+                            *action = Some(EditorAction::DeleteMark(mark_id.clone()));
+                        }
+                    });
                     return;
                 }
             }
             None => {}
         }
 
-        // Default: Sheet & Drawing properties.
-        let heading = format!("{} drawing", canvas.extras.kind.label());
+        // Level 1: Drawing & Sheet properties (Tekla 3-level hierarchy).
+        let heading = format!("{} drawing (Level 1)", canvas.extras.kind.label());
         kit::type_box(ui, Icon::Sheet, &heading);
-        kit::section(ui, "drw-info", "Document", true, |ui| {
-            kit::prop_info(ui, "Name", Some(canvas.head.name.as_str()), "—");
-            let sync = match canvas.head.freshness {
-                Freshness::Current => "Up to date",
-                Freshness::Stale => "Out of date",
-                _ => canvas.head.freshness.as_str(),
-            };
-            kit::prop_info(ui, "Model sync", Some(sync), "—");
-            let summary = format!(
-                "{} view(s) · {} dim(s) · {} table(s)",
-                canvas.views.len(),
-                canvas.extras.dimensions.len() + usize::from(canvas.primary_dimension.is_some()),
-                canvas.extras.tables.len()
-            );
-            kit::prop_info(ui, "Content", Some(&summary), "—");
-            let mut auto_marks = canvas.extras.show_auto_marks;
-            kit::prop_row(ui, "Auto marks", |ui| {
-                if ui.checkbox(&mut auto_marks, "Show on views").changed() {
-                    *action = Some(EditorAction::ToggleAutoMarks(auto_marks));
+
+        // Views Manager right inside Level 1 so adding/selecting/editing views, sections
+        // and details is always 1 click away.
+        let views_hdr = format!("Views on sheet ({})", canvas.views.len());
+        kit::section(ui, "drw-views", &views_hdr, true, |ui| {
+            for view in &canvas.views {
+                let badge = match view.kind {
+                    CanvasViewKind::Primary => "Base",
+                    CanvasViewKind::Placed => "View",
+                    CanvasViewKind::Section => "Sec",
+                    CanvasViewKind::Detail => "Det",
+                };
+                let title = view.title.as_deref().unwrap_or("Untitled");
+                let cfg = canvas.extras.settings_for_view(view.id);
+                let fix = if cfg.place_fixed { " · Fixed" } else { "" };
+                let row_lbl = format!("[{badge}] {title}  (1:{}{fix})", view.scale_denominator);
+                if ui.selectable_label(false, row_lbl).clicked() {
+                    ws.selected = Some(SheetSelection::View(view.id));
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("+ Model view").small())
+                    .on_hover_text("Place any filtered 3D Model View onto this sheet")
+                    .clicked()
+                {
+                    if ws.new_view_model_view.is_none()
+                        && let Some(first) = self
+                            .views
+                            .active_view()
+                            .or_else(|| self.views.book.views().first())
+                    {
+                        ws.new_view_model_view = Some(first.id);
+                        ws.new_view_plane = Self::plane_for_model_view(first).to_owned();
+                        ws.new_view_title = first.name.to_uppercase();
+                    }
+                    ws.tool = DrawTool::AddView;
+                    ws.step = ToolStep::Idle;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("+ Ortho").small())
+                    .on_hover_text("Place an orthographic projection (Front / Top / Side)")
+                    .clicked()
+                {
+                    ws.new_view_model_view = None;
+                    ws.tool = DrawTool::AddView;
+                    ws.step = ToolStep::Idle;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("+ Section").small())
+                    .on_hover_text("Draw a cut line across a view and place a section view")
+                    .clicked()
+                {
+                    ws.tool = DrawTool::AddSection;
+                    ws.step = ToolStep::Idle;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("+ Detail").small())
+                    .on_hover_text("Draw a detail circle on a view and place a magnified detail")
+                    .clicked()
+                {
+                    ws.tool = DrawTool::AddDetail;
+                    ws.step = ToolStep::Idle;
                 }
             });
         });
 
-        kit::section(ui, "drw-sheet", "Sheet & Title Block", true, |ui| {
+        kit::section(ui, "drw-info", "Document", true, |ui| {
+            kit::prop_info(ui, "Name", Some(canvas.head.name.as_str()), "—");
+            super::field(ui, "Title 1", &mut ws.title_1);
+            super::field(ui, "Title 2", &mut ws.title_2);
+            super::field(ui, "Sheet #", &mut ws.sheet_number);
+            let sync = match canvas.head.freshness {
+                Freshness::Current => "Up to date",
+                Freshness::Stale => "Out of date — click Update",
+                _ => canvas.head.freshness.as_str(),
+            };
+            kit::prop_info(ui, "Model sync", Some(sync), "—");
+            let summary = format!(
+                "{} view(s) · {} dim(s) · {} mark(s) · {} table(s)",
+                canvas.views.len(),
+                canvas.extras.dimensions.len(),
+                canvas.extras.marks.len(),
+                canvas.extras.tables.len()
+            );
+            kit::prop_info(ui, "Content", Some(&summary), "—");
+        });
+
+        kit::section(ui, "drw-status", "Status flags", false, |ui| {
+            let mut st = canvas.extras.status.clone();
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                changed |= ui.checkbox(&mut st.locked, "Locked").changed();
+                changed |= ui.checkbox(&mut st.frozen, "Frozen").changed();
+                changed |= ui.checkbox(&mut st.ready_for_issue, "Ready").changed();
+                changed |= ui.checkbox(&mut st.issued, "Issued").changed();
+            });
+            if changed {
+                *action = Some(EditorAction::SetStatusFlags(st));
+            }
+        });
+
+        kit::section(ui, "drw-sheet", "Sheet & Layout", true, |ui| {
             kit::prop_row(ui, "Size", |ui| {
                 egui::ComboBox::from_id_salt("ed-sheet-size")
                     .width(ui.available_width())
@@ -2294,26 +3226,149 @@ impl App {
                         }
                     });
             });
+            kit::prop_row(ui, "Orient.", |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut ws.sheet_landscape, true, "Landscape");
+                    ui.selectable_value(&mut ws.sheet_landscape, false, "Portrait");
+                });
+            });
             super::field(ui, "Frame, mm", &mut ws.sheet_frame);
             super::field(ui, "Project", &mut ws.sheet_project);
             super::field(ui, "Author", &mut ws.sheet_author);
-            kit::prop_row(ui, "", |ui| {
+            let mut color_mode = canvas.extras.color_mode;
+            kit::prop_row(ui, "Colours", |ui| {
+                egui::ComboBox::from_id_salt("ed-color-mode")
+                    .width(ui.available_width())
+                    .selected_text(color_mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in [
+                            DrawingColorMode::Color,
+                            DrawingColorMode::Grayscale,
+                            DrawingColorMode::BlackAndWhite,
+                        ] {
+                            if ui.selectable_value(&mut color_mode, m, m.label()).changed() {
+                                *action = Some(EditorAction::SetColorMode(color_mode));
+                            }
+                        }
+                    });
+            });
+            let mut show_frames = canvas.extras.show_view_frames;
+            kit::prop_row(ui, "Frames", |ui| {
+                if ui.checkbox(&mut show_frames, "Show view frames").changed() {
+                    *action = Some(EditorAction::ToggleViewFrames(show_frames));
+                }
+            });
+            let mut hide_pdim = canvas.extras.hide_primary_dim;
+            kit::prop_row(ui, "Base dim", |ui| {
+                if ui.checkbox(&mut hide_pdim, "Hide auto base dim").changed() {
+                    *action = Some(EditorAction::ToggleHidePrimaryDim(hide_pdim));
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
                 if theme::button(ui, Kind::Primary, "Apply sheet", !busy).clicked() {
                     *action = Some(EditorAction::ApplySheet);
+                }
+                if theme::button(ui, Kind::Secondary, "Arrange views", !busy).clicked() {
+                    *action = Some(EditorAction::ArrangeViews);
                 }
             });
         });
 
-        if !canvas.parts.is_empty() {
-            kit::section(ui, "drw-parts", "Parts on drawing", false, |ui| {
-                for p in canvas.parts.iter().take(32) {
-                    let m = p.mark.as_deref().unwrap_or("—");
-                    let info = format!("{} · {}", p.profile, p.name);
-                    kit::prop_info(ui, m, Some(&info), "");
+        kit::section(ui, "drw-vdef", "View defaults (all views)", false, |ui| {
+            edit_view_display_fields(ui, "d-def", &mut ws.default_view_edit);
+            ui.separator();
+            edit_auto_dim_fields(ui, "d-def", &mut ws.default_view_edit);
+            ui.separator();
+            edit_auto_mark_fields(ui, "d-def", &mut ws.default_view_edit);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, Kind::Primary, "Apply to all views", !busy).clicked() {
+                    *action = Some(EditorAction::ApplyDefaultViewSettings(true));
                 }
-                if canvas.parts.len() > 32 {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Save defaults").small())
+                    .clicked()
+                {
+                    *action = Some(EditorAction::ApplyDefaultViewSettings(false));
+                }
+            });
+        });
+
+        kit::section(ui, "drw-rev", "Revisions", false, |ui| {
+            if canvas.extras.revisions.is_empty() {
+                ui.label(
+                    RichText::new("No revisions recorded.")
+                        .size(11.0)
+                        .color(palette.muted),
+                );
+            } else {
+                for (idx, rev) in canvas.extras.revisions.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} · {}",
+                                rev.mark, rev.date, rev.description
+                            ))
+                            .size(11.0),
+                        );
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Remove revision")
+                            .clicked()
+                        {
+                            *action = Some(EditorAction::DeleteRevision(idx));
+                        }
+                    });
+                }
+                ui.separator();
+            }
+            super::field(ui, "Rev mark", &mut ws.rev_mark);
+            super::field(ui, "Date", &mut ws.rev_date);
+            super::field(ui, "By", &mut ws.rev_author);
+            super::field(ui, "Note", &mut ws.rev_desc);
+            if theme::button(ui, Kind::Secondary, "+ Add revision", !busy).clicked() {
+                *action = Some(EditorAction::AddRevision);
+            }
+        });
+
+        if !canvas.parts.is_empty() {
+            let title = format!("Drawing content ({} parts)", canvas.parts.len());
+            kit::section(ui, "drw-parts", &title, false, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("+ Mark all parts").small())
+                        .clicked()
+                    {
+                        *action = Some(EditorAction::AddAllMarks(None));
+                    }
+                    if ws.highlighted_part.is_some() && ui.small_button("Clear highlight").clicked()
+                    {
+                        ws.highlighted_part = None;
+                    }
+                });
+                ui.add_space(4.0);
+                for p in canvas.parts.iter().take(48) {
+                    let m = p.mark.as_deref().unwrap_or("—");
+                    let mark_cnt = canvas
+                        .extras
+                        .marks
+                        .iter()
+                        .filter(|mk| mk.element_id == Some(p.id))
+                        .count();
+                    let label = if mark_cnt > 0 {
+                        format!("{m} · {} · {} [{mark_cnt}]", p.profile, p.name)
+                    } else {
+                        format!("{m} · {} · {}", p.profile, p.name)
+                    };
+                    let selected = ws.highlighted_part == Some(p.id);
+                    if ui.selectable_label(selected, label).clicked() {
+                        ws.highlighted_part = if selected { None } else { Some(p.id) };
+                    }
+                }
+                if canvas.parts.len() > 48 {
                     ui.label(
-                        RichText::new(format!("and {} more…", canvas.parts.len() - 32))
+                        RichText::new(format!("and {} more…", canvas.parts.len() - 48))
                             .size(11.0)
                             .color(palette.muted),
                     );
@@ -2321,10 +3376,18 @@ impl App {
             });
         }
 
-        kit::section(ui, "drw-exp", "Export folder", false, |ui| {
+        kit::section(ui, "drw-exp", "Export", false, |ui| {
             super::field(ui, "Folder", &mut ws.export_dir);
             let vers = canvas.versions.len().to_string();
             kit::prop_info(ui, "Published", Some(&vers), "0");
+            ui.horizontal(|ui| {
+                if theme::button(ui, Kind::Secondary, "Export SVG", !busy).clicked() {
+                    *action = Some(EditorAction::Export(Format::Svg));
+                }
+                if theme::button(ui, Kind::Primary, "Export PDF", !busy).clicked() {
+                    *action = Some(EditorAction::Export(Format::Pdf));
+                }
+            });
         });
     }
 
@@ -2335,16 +3398,10 @@ impl App {
         busy: bool,
         action: &mut Option<EditorAction>,
     ) {
-        let [sheet_w, sheet_h] = canvas
-            .head
-            .furniture
-            .as_ref()
-            .map_or([297.0, 420.0], |f| f.size.size_mm());
-        let inset = canvas
-            .head
-            .furniture
-            .as_ref()
-            .map_or(DEFAULT_FRAME_INSET_MM, |f| f.frame_inset_mm);
+        let ([sheet_w, sheet_h], inset) = sheet_dims(canvas);
+        let color_mode = canvas.extras.color_mode;
+        let ink = |c: Color32| color_for_mode(color_mode, c);
+        let highlighted_part = self.drawing_workspace.highlighted_part;
 
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
@@ -2460,13 +3517,26 @@ impl App {
                 Stroke::new(0.7, Color32::BLACK),
             );
             let font_px = (3.0 * zoom).clamp(6.0, 14.0);
+            let primary_scale = canvas
+                .views
+                .first()
+                .map_or(canvas.head.primary.scale_denominator, |v| {
+                    v.scale_denominator
+                });
+            let scale_cell = if canvas.extras.sheet_number.trim().is_empty() {
+                format!("1:{primary_scale}")
+            } else {
+                format!("1:{primary_scale}   ·   SH. {}", canvas.extras.sheet_number)
+            };
+            let drawing_cell = if canvas.extras.title_1.trim().is_empty() {
+                canvas.head.name.clone()
+            } else {
+                format!("{} — {}", canvas.head.name, canvas.extras.title_1.trim())
+            };
             let rows = [
-                (
-                    "SCALE",
-                    format!("1:{}", canvas.head.primary.scale_denominator),
-                ),
+                ("SCALE", scale_cell),
                 ("AUTHOR", furniture.author.clone()),
-                ("DRAWING", canvas.head.name.clone()),
+                ("DRAWING", drawing_cell),
                 ("PROJECT", furniture.project.clone()),
             ];
             for (idx, (label, val)) in rows.iter().enumerate() {
@@ -2487,8 +3557,18 @@ impl App {
                 );
             }
         }
+        if let Some(rev_table) = canvas.extras.revision_table([sheet_w, sheet_h], inset) {
+            paint_table_2d(
+                &painter,
+                &rev_table,
+                rev_table.origin_mm,
+                &to_screen,
+                zoom,
+                false,
+            );
+        }
 
-        // 3. Draw every view (members + plates + section contours + details + titles).
+        // 3. Draw every view (grids, members + plates, auto dims, auto marks, titles).
         let mut snap_points: Vec<(DrawingViewId, [f64; 2])> = Vec::new();
         for view in &canvas.views {
             let orig = view_origin(view);
@@ -2496,9 +3576,16 @@ impl App {
             let shift = |p: [f64; 2]| [p[0] + delta[0], p[1] + delta[1]];
             let is_selected =
                 self.drawing_workspace.selected == Some(SheetSelection::View(view.id));
+            let cfg = canvas.extras.settings_for_view(view.id);
 
-            if let Some([lx, ly, hx, hy]) = view.bounds_mm {
-                let pad = 3.5;
+            if (canvas.extras.show_view_frames || is_selected)
+                && let Some([lx, ly, hx, hy]) = view.bounds_mm
+            {
+                let pad = if cfg.show_grids {
+                    cfg.grid_extension_mm + 4.5
+                } else {
+                    3.5
+                };
                 let vrect = Rect::from_min_max(
                     to_screen(shift([lx - pad, hy + pad])),
                     to_screen(shift([hx + pad, ly - pad])),
@@ -2514,26 +3601,172 @@ impl App {
                     Stroke::new(if is_selected { 1.6 } else { 0.8 }, border_color),
                     StrokeKind::Inside,
                 );
+                if cfg.place_fixed {
+                    painter.text(
+                        vrect.left_top() + vec2(4.0, 2.0),
+                        egui::Align2::LEFT_TOP,
+                        "FIXED",
+                        FontId::proportional(9.0),
+                        Color32::from_gray(110),
+                    );
+                }
             }
 
-            let edge_stroke =
-                Stroke::new((0.35 * zoom).clamp(1.0, 2.4), Color32::from_rgb(15, 23, 42));
-            for edge in &view.edges {
-                let a = shift(edge.paper_mm[0]);
-                let b = shift(edge.paper_mm[1]);
-                painter.line_segment([to_screen(a), to_screen(b)], edge_stroke);
-                snap_points.push((view.id, a));
-                snap_points.push((view.id, b));
+            // 3a. Projected structural grid lines & circular axis bubbles.
+            if cfg.show_grids {
+                let grid_color = ink(Color32::from_rgb(14, 116, 144));
+                let grid_stroke = Stroke::new((0.25 * zoom).clamp(0.7, 1.4), grid_color);
+                let bubble_stroke = Stroke::new((0.30 * zoom).clamp(0.9, 1.6), grid_color);
+                let bubble_r = 3.5;
+                let bubble_font = FontId::proportional((2.9 * zoom).clamp(7.0, 13.0));
+                for g in &view.grid_lines {
+                    let ga = shift(g.a_paper_mm);
+                    let gb = shift(g.b_paper_mm);
+                    paint_dash_dot_line(&painter, to_screen(ga), to_screen(gb), grid_stroke);
+                    let dx = gb[0] - ga[0];
+                    let dy = gb[1] - ga[1];
+                    let len = dx.hypot(dy);
+                    if len > 0.5 {
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let draw_bubble = |end: [f64; 2], sign: f64| {
+                            let c = [end[0] + sign * ux * bubble_r, end[1] + sign * uy * bubble_r];
+                            let sc = to_screen(c);
+                            painter.circle_filled(sc, (bubble_r as f32) * zoom, Color32::WHITE);
+                            painter.circle_stroke(sc, (bubble_r as f32) * zoom, bubble_stroke);
+                            painter.text(
+                                sc,
+                                egui::Align2::CENTER_CENTER,
+                                &g.label,
+                                bubble_font.clone(),
+                                grid_color,
+                            );
+                        };
+                        match cfg.grid_bubbles {
+                            GridBubbleMode::Both => {
+                                draw_bubble(ga, -1.0);
+                                draw_bubble(gb, 1.0);
+                            }
+                            GridBubbleMode::Start => draw_bubble(ga, -1.0),
+                            GridBubbleMode::End => draw_bubble(gb, 1.0),
+                            GridBubbleMode::None => {}
+                        }
+                    }
+                }
             }
 
-            let cut_stroke =
-                Stroke::new((0.6 * zoom).clamp(1.6, 3.2), Color32::from_rgb(0, 60, 140));
+            // 3b. Steel part geometry (Exact / Outline / Symbol + Content Manager highlight).
+            let base_edge_width = match cfg.representation {
+                PartRepresentation::Exact => (0.35 * zoom).clamp(1.0, 2.4),
+                PartRepresentation::Outline => (0.28 * zoom).clamp(0.8, 1.8),
+                PartRepresentation::Symbol => (0.22 * zoom).clamp(0.6, 1.4),
+            };
+            let edge_stroke = Stroke::new(base_edge_width, ink(Color32::from_rgb(15, 23, 42)));
+            let hi_stroke = Stroke::new((0.7 * zoom).clamp(2.2, 3.8), theme::BRAND);
+            if cfg.representation == PartRepresentation::Symbol {
+                for part in &canvas.parts {
+                    let mut lo = [f64::INFINITY; 2];
+                    let mut hi = [f64::NEG_INFINITY; 2];
+                    for edge in &view.edges {
+                        if edge.element_id == part.id {
+                            for p in edge.paper_mm {
+                                let sp = shift(p);
+                                lo[0] = lo[0].min(sp[0]);
+                                lo[1] = lo[1].min(sp[1]);
+                                hi[0] = hi[0].max(sp[0]);
+                                hi[1] = hi[1].max(sp[1]);
+                            }
+                        }
+                    }
+                    if lo[0].is_finite() {
+                        let st = if highlighted_part == Some(part.id) {
+                            hi_stroke
+                        } else {
+                            Stroke::new(
+                                (0.5 * zoom).clamp(1.4, 2.6),
+                                ink(Color32::from_rgb(15, 23, 42)),
+                            )
+                        };
+                        if (hi[0] - lo[0]) >= (hi[1] - lo[1]) {
+                            let my = 0.5 * (lo[1] + hi[1]);
+                            painter
+                                .line_segment([to_screen([lo[0], my]), to_screen([hi[0], my])], st);
+                        } else {
+                            let mx = 0.5 * (lo[0] + hi[0]);
+                            painter
+                                .line_segment([to_screen([mx, lo[1]]), to_screen([mx, hi[1]])], st);
+                        }
+                    }
+                }
+            } else {
+                for edge in &view.edges {
+                    let a = shift(edge.paper_mm[0]);
+                    let b = shift(edge.paper_mm[1]);
+                    let st = if highlighted_part == Some(edge.element_id) {
+                        hi_stroke
+                    } else {
+                        edge_stroke
+                    };
+                    painter.line_segment([to_screen(a), to_screen(b)], st);
+                    snap_points.push((view.id, a));
+                    snap_points.push((view.id, b));
+                }
+            }
+            if cfg.show_center_lines {
+                let cl_stroke = Stroke::new(
+                    (0.2 * zoom).clamp(0.6, 1.1),
+                    ink(Color32::from_rgb(202, 138, 4)),
+                );
+                for part in &canvas.parts {
+                    let mut lo = [f64::INFINITY; 2];
+                    let mut hi = [f64::NEG_INFINITY; 2];
+                    for edge in &view.edges {
+                        if edge.element_id == part.id {
+                            for p in edge.paper_mm {
+                                let sp = shift(p);
+                                lo[0] = lo[0].min(sp[0]);
+                                lo[1] = lo[1].min(sp[1]);
+                                hi[0] = hi[0].max(sp[0]);
+                                hi[1] = hi[1].max(sp[1]);
+                            }
+                        }
+                    }
+                    if lo[0].is_finite() {
+                        let mx = 0.5 * (lo[0] + hi[0]);
+                        let my = 0.5 * (lo[1] + hi[1]);
+                        if (hi[0] - lo[0]) >= (hi[1] - lo[1]) {
+                            paint_dash_dot_line(
+                                &painter,
+                                to_screen([lo[0] - 1.5, my]),
+                                to_screen([hi[0] + 1.5, my]),
+                                cl_stroke,
+                            );
+                        } else {
+                            paint_dash_dot_line(
+                                &painter,
+                                to_screen([mx, lo[1] - 1.5]),
+                                to_screen([mx, hi[1] + 1.5]),
+                                cl_stroke,
+                            );
+                        }
+                    }
+                }
+            }
+
+            let cut_stroke = Stroke::new(
+                (0.6 * zoom).clamp(1.6, 3.2),
+                ink(Color32::from_rgb(0, 60, 140)),
+            );
             for contour in &view.cut_contours {
                 let pts: Vec<Pos2> = contour.iter().map(|p| to_screen(shift(*p))).collect();
                 if pts.len() >= 3 {
                     painter.add(egui::Shape::convex_polygon(
                         pts.clone(),
-                        Color32::from_rgba_unmultiplied(59, 130, 246, 40),
+                        if color_mode == DrawingColorMode::Color {
+                            Color32::from_rgba_unmultiplied(59, 130, 246, 40)
+                        } else {
+                            Color32::from_rgba_unmultiplied(120, 120, 120, 35)
+                        },
                         Stroke::NONE,
                     ));
                     for i in 0..pts.len() {
@@ -2548,7 +3781,7 @@ impl App {
                 painter.circle_stroke(
                     to_screen(shift(dc)),
                     (dr as f32) * zoom,
-                    Stroke::new(1.0, Color32::from_rgb(30, 64, 175)),
+                    Stroke::new(1.0, ink(Color32::from_rgb(30, 64, 175))),
                 );
             }
             if view.kind == CanvasViewKind::Detail
@@ -2559,10 +3792,11 @@ impl App {
                 let p_orig = view_origin(parent);
                 let pd = [p_orig[0] - parent.origin[0], p_orig[1] - parent.origin[1]];
                 let pc = [c[0] + pd[0], c[1] + pd[1]];
+                let det_color = ink(Color32::from_rgb(180, 83, 9));
                 painter.circle_stroke(
                     to_screen(pc),
                     (r as f32) * zoom,
-                    Stroke::new(1.1, Color32::from_rgb(180, 83, 9)),
+                    Stroke::new(1.1, det_color),
                 );
                 if let Some(title) = &view.title {
                     painter.text(
@@ -2570,16 +3804,186 @@ impl App {
                         egui::Align2::LEFT_BOTTOM,
                         title,
                         FontId::proportional((3.2 * zoom).clamp(8.0, 14.0)),
-                        Color32::from_rgb(180, 83, 9),
+                        det_color,
                     );
                 }
             }
 
-            if canvas.extras.show_auto_marks {
+            // 3c. Automatic grid-to-grid and overall dimensions.
+            let auto_dim_color = ink(Color32::from_rgb(3, 105, 161));
+            let auto_dim_stroke = Stroke::new((0.28 * zoom).clamp(0.8, 1.4), auto_dim_color);
+            let auto_dim_font = FontId::proportional((2.6 * zoom).clamp(7.0, 13.0));
+            if cfg.auto_dims.grid_dimensions && cfg.show_grids {
+                let mut v_axes: Vec<&CanvasGridLine> = view
+                    .grid_lines
+                    .iter()
+                    .filter(|g| g.axis == "vertical")
+                    .collect();
+                v_axes.sort_by(|a, b| a.a_paper_mm[0].total_cmp(&b.a_paper_mm[0]));
+                for pair in v_axes.windows(2) {
+                    if let [g0, g1] = pair {
+                        let a_top = shift(g0.b_paper_mm);
+                        let b_top = shift(g1.b_paper_mm);
+                        let y = a_top[1].max(b_top[1]) + cfg.auto_dims.offset_mm.max(6.0);
+                        let la = [a_top[0], y];
+                        let lb = [b_top[0], y];
+                        let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
+                        if span_mm >= 1.0 {
+                            let w0 = witness_segment(a_top, la);
+                            let w1 = witness_segment(b_top, lb);
+                            painter.line_segment(
+                                [to_screen(w0[0]), to_screen(w0[1])],
+                                auto_dim_stroke,
+                            );
+                            painter.line_segment(
+                                [to_screen(w1[0]), to_screen(w1[1])],
+                                auto_dim_stroke,
+                            );
+                            painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
+                            paint_dim_terminators_2d(
+                                &painter,
+                                la,
+                                lb,
+                                cfg.auto_dims.arrow_style,
+                                &to_screen,
+                                zoom,
+                                auto_dim_color,
+                            );
+                            painter.text(
+                                to_screen([0.5 * (la[0] + lb[0]), y + 1.2]),
+                                egui::Align2::CENTER_BOTTOM,
+                                format!("{span_mm:.0}"),
+                                auto_dim_font.clone(),
+                                auto_dim_color,
+                            );
+                        }
+                    }
+                }
+                let mut h_axes: Vec<&CanvasGridLine> = view
+                    .grid_lines
+                    .iter()
+                    .filter(|g| g.axis == "horizontal")
+                    .collect();
+                h_axes.sort_by(|a, b| a.a_paper_mm[1].total_cmp(&b.a_paper_mm[1]));
+                for pair in h_axes.windows(2) {
+                    if let [g0, g1] = pair {
+                        let a_left = shift(g0.a_paper_mm);
+                        let b_left = shift(g1.a_paper_mm);
+                        let x = a_left[0].min(b_left[0]) - cfg.auto_dims.offset_mm.max(6.0);
+                        let la = [x, a_left[1]];
+                        let lb = [x, b_left[1]];
+                        let span_mm = (g1.model_coord_mm - g0.model_coord_mm).abs();
+                        if span_mm >= 1.0 {
+                            let w0 = witness_segment(a_left, la);
+                            let w1 = witness_segment(b_left, lb);
+                            painter.line_segment(
+                                [to_screen(w0[0]), to_screen(w0[1])],
+                                auto_dim_stroke,
+                            );
+                            painter.line_segment(
+                                [to_screen(w1[0]), to_screen(w1[1])],
+                                auto_dim_stroke,
+                            );
+                            painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
+                            paint_dim_terminators_2d(
+                                &painter,
+                                la,
+                                lb,
+                                cfg.auto_dims.arrow_style,
+                                &to_screen,
+                                zoom,
+                                auto_dim_color,
+                            );
+                            painter.text(
+                                to_screen([x - 1.5, 0.5 * (la[1] + lb[1])]),
+                                egui::Align2::RIGHT_CENTER,
+                                format!("{span_mm:.0}"),
+                                auto_dim_font.clone(),
+                                auto_dim_color,
+                            );
+                        }
+                    }
+                }
+            }
+            if cfg.auto_dims.overall_dimensions
+                && let Some([bx0, by0, bx1, by1]) = view.bounds_mm
+            {
+                let [lx, ly] = shift([bx0, by0]);
+                let [hx, hy] = shift([bx1, by1]);
+                let span_x = (bx1 - bx0) * view.scale_denominator;
+                let span_y = (by1 - by0) * view.scale_denominator;
+                let off = cfg.auto_dims.offset_mm.max(6.0)
+                    + if cfg.show_grids {
+                        cfg.grid_extension_mm + 4.0
+                    } else {
+                        0.0
+                    };
+                if span_x >= 10.0 {
+                    let y = ly - off;
+                    let la = [lx, y];
+                    let lb = [hx, y];
+                    let w0 = witness_segment([lx, ly], la);
+                    let w1 = witness_segment([hx, ly], lb);
+                    painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], auto_dim_stroke);
+                    painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], auto_dim_stroke);
+                    painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
+                    paint_dim_terminators_2d(
+                        &painter,
+                        la,
+                        lb,
+                        cfg.auto_dims.arrow_style,
+                        &to_screen,
+                        zoom,
+                        auto_dim_color,
+                    );
+                    painter.text(
+                        to_screen([0.5 * (lx + hx), y + 1.2]),
+                        egui::Align2::CENTER_BOTTOM,
+                        format!("{span_x:.0}"),
+                        auto_dim_font.clone(),
+                        auto_dim_color,
+                    );
+                }
+                if span_y >= 10.0 {
+                    let x = hx + off;
+                    let la = [x, ly];
+                    let lb = [x, hy];
+                    let w0 = witness_segment([hx, ly], la);
+                    let w1 = witness_segment([hx, hy], lb);
+                    painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], auto_dim_stroke);
+                    painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], auto_dim_stroke);
+                    painter.line_segment([to_screen(la), to_screen(lb)], auto_dim_stroke);
+                    paint_dim_terminators_2d(
+                        &painter,
+                        la,
+                        lb,
+                        cfg.auto_dims.arrow_style,
+                        &to_screen,
+                        zoom,
+                        auto_dim_color,
+                    );
+                    painter.text(
+                        to_screen([x + 1.5, 0.5 * (ly + hy)]),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{span_y:.0}"),
+                        auto_dim_font.clone(),
+                        auto_dim_color,
+                    );
+                }
+            }
+
+            // 3d. Automatic part marks (composable elements + frame).
+            if canvas.extras.show_auto_marks && cfg.auto_marks.enabled {
+                let mark_color = ink(Color32::from_rgb(15, 118, 110));
+                let mh = cfg.auto_marks.text_height_mm.clamp(1.8, 8.0);
+                let mark_font = FontId::proportional((mh as f32 * zoom).clamp(7.5, 14.0));
                 let mut seen_el = std::collections::BTreeSet::new();
                 for part in &canvas.parts {
-                    let Some(mark) = &part.mark else { continue };
                     if !seen_el.insert(part.id) {
+                        continue;
+                    }
+                    let label = format_part_mark_elements(part, &cfg.auto_marks.elements);
+                    if label.is_empty() {
                         continue;
                     }
                     let mut lo = [f64::INFINITY; 2];
@@ -2596,19 +4000,61 @@ impl App {
                         }
                     }
                     if lo[0].is_finite() {
+                        let tx = lo[0];
+                        let ty = hi[1] + 2.0;
+                        let est_w = (label.chars().count() as f64 * mh * 0.7 + 2.0).max(6.0);
+                        match cfg.auto_marks.frame {
+                            MarkFrame::Box => {
+                                let r = Rect::from_min_max(
+                                    to_screen([tx - 1.0, ty + mh + 1.0]),
+                                    to_screen([tx + est_w, ty - 0.6]),
+                                );
+                                painter.rect_filled(r, 0.0, Color32::WHITE);
+                                painter.rect_stroke(
+                                    r,
+                                    0.0,
+                                    Stroke::new(0.8, mark_color),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            MarkFrame::Circle => {
+                                let r = (est_w * 0.45).max(mh * 0.85);
+                                let c = to_screen([tx + est_w * 0.4, ty + mh * 0.5]);
+                                painter.circle_filled(c, (r as f32) * zoom, Color32::WHITE);
+                                painter.circle_stroke(
+                                    c,
+                                    (r as f32) * zoom,
+                                    Stroke::new(0.8, mark_color),
+                                );
+                            }
+                            MarkFrame::Underline => {
+                                painter.line_segment(
+                                    [to_screen([tx, ty - 0.4]), to_screen([tx + est_w, ty - 0.4])],
+                                    Stroke::new(0.8, mark_color),
+                                );
+                            }
+                            MarkFrame::None => {}
+                        }
                         painter.text(
-                            to_screen([lo[0], hi[1] + 2.0]),
+                            to_screen([tx, ty]),
                             egui::Align2::LEFT_BOTTOM,
-                            mark,
-                            FontId::proportional((3.2 * zoom).clamp(8.0, 14.0)),
-                            Color32::from_rgb(15, 118, 110),
+                            label,
+                            mark_font.clone(),
+                            mark_color,
                         );
                     }
                 }
             }
 
+            let title_drop = if cfg.show_grids {
+                cfg.grid_extension_mm + 12.0
+            } else if cfg.auto_dims.overall_dimensions {
+                cfg.auto_dims.offset_mm + 9.0
+            } else {
+                6.0
+            };
             let title_pos = match view.bounds_mm {
-                Some([lx, ly, hx, _]) => shift([0.5 * (lx + hx), ly - 6.0]),
+                Some([lx, ly, hx, _]) => shift([0.5 * (lx + hx), ly - title_drop]),
                 None => orig,
             };
             let title_text = match &view.title {
@@ -2624,9 +4070,12 @@ impl App {
             );
         }
 
-        // 4. Primary associative dimension.
-        if let Some(dim) = &canvas.primary_dimension {
-            let dim_stroke = Stroke::new(1.0, Color32::from_rgb(0, 100, 160));
+        // 4. Primary associative dimension (suppressed on GA & Assembly sheets when hidden).
+        if !canvas.extras.hide_primary_dim
+            && let Some(dim) = &canvas.primary_dimension
+        {
+            let dim_color = ink(Color32::from_rgb(0, 100, 160));
+            let dim_stroke = Stroke::new(1.0, dim_color);
             painter.line_segment(
                 [
                     to_screen(dim.anchors_paper_mm[0]),
@@ -2657,7 +4106,7 @@ impl App {
                 egui::Align2::CENTER_BOTTOM,
                 &dim.label_mm,
                 FontId::proportional((3.0 * zoom).clamp(8.0, 14.0)),
-                Color32::from_rgb(0, 90, 150),
+                dim_color,
             );
         }
 
@@ -2678,8 +4127,9 @@ impl App {
                 let sign = if callout.arrow_side >= 0.0 { 1.0 } else { -1.0 };
                 let nx = -uy * sign;
                 let ny = ux * sign;
-                let stroke = Stroke::new(1.5, Color32::from_rgb(185, 28, 28));
-                painter.line_segment([to_screen(a), to_screen(b)], stroke);
+                let sec_col = ink(Color32::from_rgb(185, 28, 28));
+                let stroke = Stroke::new(1.5, sec_col);
+                paint_dash_dot_line(&painter, to_screen(a), to_screen(b), stroke);
                 for pt in [a, b] {
                     let tip = [pt[0] + nx * 6.0, pt[1] + ny * 6.0];
                     painter.line_segment([to_screen(pt), to_screen(tip)], stroke);
@@ -2688,13 +4138,13 @@ impl App {
                         egui::Align2::CENTER_CENTER,
                         &callout.label,
                         FontId::proportional((3.6 * zoom).clamp(9.0, 16.0)),
-                        Color32::from_rgb(185, 28, 28),
+                        sec_col,
                     );
                 }
             }
         }
 
-        // 6. User-placed model-scale dimensions (with live drag offset preview!).
+        // 6. User-placed model-scale dimensions (with terminators, units & live drag preview!).
         for dim in &canvas.extras.dimensions {
             let Some(view) = canvas.views.iter().find(|v| v.id == dim.view_id) else {
                 continue;
@@ -2719,32 +4169,35 @@ impl App {
             let color = if is_sel {
                 theme::BRAND
             } else {
-                Color32::from_rgb(3, 105, 161)
+                ink(Color32::from_rgb(3, 105, 161))
             };
             let stroke = Stroke::new(if is_sel { 1.7 } else { 1.0 }, color);
-            painter.line_segment([to_screen(a), to_screen(la)], stroke);
-            painter.line_segment([to_screen(b), to_screen(lb)], stroke);
+            let w0 = witness_segment(a, la);
+            let w1 = witness_segment(b, lb);
+            painter.line_segment([to_screen(w0[0]), to_screen(w0[1])], stroke);
+            painter.line_segment([to_screen(w1[0]), to_screen(w1[1])], stroke);
             painter.line_segment([to_screen(la), to_screen(lb)], stroke);
-            painter.circle_filled(to_screen(la), 2.2, color);
-            painter.circle_filled(to_screen(lb), 2.2, color);
-            let label = format!(
-                "{}{:.*}{}",
-                dim.prefix,
-                usize::from(dim.decimal_places.min(3)),
-                model_mm,
-                dim.suffix
-            );
-            let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
-            painter.text(
-                to_screen([mid[0], mid[1] + 1.4]),
-                egui::Align2::CENTER_BOTTOM,
-                label,
-                FontId::proportional((2.9 * zoom).clamp(8.0, 14.0)),
-                color,
-            );
+            paint_dim_terminators_2d(&painter, la, lb, dim.arrow_style, &to_screen, zoom, color);
+            let label = dim.format_label(model_mm);
+            if !label.is_empty() {
+                let mid = [0.5 * (la[0] + lb[0]), 0.5 * (la[1] + lb[1])];
+                let (pos, align) = match dim.text_placement {
+                    DimTextPlacement::Above => {
+                        ([mid[0], mid[1] + 1.4], egui::Align2::CENTER_BOTTOM)
+                    }
+                    DimTextPlacement::Centered => (mid, egui::Align2::CENTER_CENTER),
+                };
+                painter.text(
+                    to_screen(pos),
+                    align,
+                    label,
+                    FontId::proportional((dim.text_height_mm as f32 * zoom).clamp(7.5, 15.0)),
+                    color,
+                );
+            }
         }
 
-        // 7. User-placed Part Marks with Leaders (with live drag preview!).
+        // 7. User-placed Part Marks with Leaders, frames & opaque masks.
         for mark in &canvas.extras.marks {
             let Some(view) = canvas.views.iter().find(|v| v.id == mark.view_id) else {
                 continue;
@@ -2767,37 +4220,55 @@ impl App {
             let color = if is_sel {
                 theme::BRAND
             } else {
-                Color32::from_rgb(15, 118, 110)
+                ink(Color32::from_rgb(15, 118, 110))
             };
             let stroke = Stroke::new(if is_sel { 1.7 } else { 1.1 }, color);
-            let est_w = (mark.text.chars().count().max(1) as f64 * mark.text_height_mm * 0.72
-                + 2.5)
-                .max(10.0);
+            let h = mark.text_height_mm.clamp(1.8, 10.0);
+            let est_w = (mark.text.chars().count().max(1) as f64 * h * 0.72 + 2.5).max(10.0);
             let dir = if pos[0] >= anchor[0] { 1.0 } else { -1.0 };
             let shelf_end = [pos[0] + dir * est_w, pos[1]];
-            painter.line_segment([to_screen(anchor), to_screen(pos)], stroke);
-            painter.circle_filled(to_screen(anchor), 2.5, color);
+            if mark.leader == LeaderMode::Always {
+                painter.line_segment([to_screen(anchor), to_screen(pos)], stroke);
+                painter.circle_filled(to_screen(anchor), 2.5, color);
+            }
+            let x0 = pos[0].min(shelf_end[0]);
+            let x1 = pos[0].max(shelf_end[0]);
+            let y0 = pos[1];
+            let y1 = pos[1] + h + 2.2;
+            let text_box = Rect::from_min_max(to_screen([x0, y1]), to_screen([x1, y0]));
             match mark.frame {
                 MarkFrame::Underline => {
+                    if mark.background_opaque {
+                        painter.rect_filled(text_box, 0.0, Color32::WHITE);
+                    }
                     painter.line_segment([to_screen(pos), to_screen(shelf_end)], stroke);
                 }
                 MarkFrame::Box => {
-                    let x0 = pos[0].min(shelf_end[0]);
-                    let x1 = pos[0].max(shelf_end[0]);
-                    let y0 = pos[1];
-                    let y1 = pos[1] + mark.text_height_mm + 2.2;
-                    let box_r = Rect::from_min_max(to_screen([x0, y1]), to_screen([x1, y0]));
-                    painter.rect_filled(box_r, 0.0, Color32::WHITE);
-                    painter.rect_stroke(box_r, 0.0, stroke, StrokeKind::Inside);
+                    if mark.background_opaque {
+                        painter.rect_filled(text_box, 0.0, Color32::WHITE);
+                    }
+                    painter.rect_stroke(text_box, 0.0, stroke, StrokeKind::Inside);
                 }
-                MarkFrame::None => {}
+                MarkFrame::Circle => {
+                    let r = (est_w * 0.5).max(h * 0.9);
+                    let c = to_screen([pos[0] + dir * r, pos[1] + h * 0.5]);
+                    if mark.background_opaque {
+                        painter.circle_filled(c, (r as f32) * zoom, Color32::WHITE);
+                    }
+                    painter.circle_stroke(c, (r as f32) * zoom, stroke);
+                }
+                MarkFrame::None => {
+                    if mark.background_opaque {
+                        painter.rect_filled(text_box, 0.0, Color32::WHITE);
+                    }
+                }
             }
-            let tx = pos[0].min(shelf_end[0]) + 1.2;
+            let tx = x0 + 1.2;
             painter.text(
                 to_screen([tx, pos[1] + 1.0]),
                 egui::Align2::LEFT_BOTTOM,
                 &mark.text,
-                FontId::proportional((mark.text_height_mm as f32 * zoom).clamp(8.0, 15.0)),
+                FontId::proportional((h as f32 * zoom).clamp(8.0, 15.0)),
                 color,
             );
         }
@@ -2891,15 +4362,119 @@ impl App {
         });
 
         if let Some((_, cur_paper)) = snapped_hover {
-            let preview_stroke = Stroke::new(1.3, theme::BRAND);
+            let preview_stroke = Stroke::new(1.4, theme::BRAND);
             match (&self.drawing_workspace.tool, &self.drawing_workspace.step) {
+                (DrawTool::AddView, _) => {
+                    let ghost = Rect::from_center_size(
+                        to_screen(cur_paper),
+                        vec2(
+                            (60.0 * zoom).clamp(48.0, 180.0),
+                            (45.0 * zoom).clamp(36.0, 130.0),
+                        ),
+                    );
+                    painter.rect_stroke(ghost, 2.0, preview_stroke, StrokeKind::Inside);
+                    painter.text(
+                        ghost.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!(
+                            "{}\n1:{}",
+                            self.drawing_workspace.new_view_title,
+                            self.drawing_workspace.new_view_scale
+                        ),
+                        FontId::proportional(11.5),
+                        theme::BRAND,
+                    );
+                }
                 (DrawTool::AddSection, ToolStep::Point1 { paper_mm, .. }) => {
-                    painter
-                        .line_segment([to_screen(*paper_mm), to_screen(cur_paper)], preview_stroke);
+                    let sec_stroke = Stroke::new(1.8, Color32::from_rgb(220, 38, 38));
+                    paint_dash_dot_line(
+                        &painter,
+                        to_screen(*paper_mm),
+                        to_screen(cur_paper),
+                        sec_stroke,
+                    );
+                }
+                (
+                    DrawTool::AddSection,
+                    ToolStep::SectionPlace {
+                        a_paper_mm,
+                        b_paper_mm,
+                        arrow_side,
+                        ..
+                    },
+                ) => {
+                    let sec_col = Color32::from_rgb(220, 38, 38);
+                    let sec_stroke = Stroke::new(1.8, sec_col);
+                    paint_dash_dot_line(
+                        &painter,
+                        to_screen(*a_paper_mm),
+                        to_screen(*b_paper_mm),
+                        sec_stroke,
+                    );
+                    let dx = b_paper_mm[0] - a_paper_mm[0];
+                    let dy = b_paper_mm[1] - a_paper_mm[1];
+                    let len = dx.hypot(dy);
+                    if len > 0.5 {
+                        let nx = -(dy / len) * arrow_side.signum();
+                        let ny = (dx / len) * arrow_side.signum();
+                        for pt in [*a_paper_mm, *b_paper_mm] {
+                            let tip = [pt[0] + nx * 6.0, pt[1] + ny * 6.0];
+                            painter.line_segment([to_screen(pt), to_screen(tip)], sec_stroke);
+                            painter.text(
+                                to_screen([tip[0] + nx * 2.5, tip[1] + ny * 2.5]),
+                                egui::Align2::CENTER_CENTER,
+                                &self.drawing_workspace.section_label,
+                                FontId::proportional(12.0),
+                                sec_col,
+                            );
+                        }
+                    }
+                    let ghost = Rect::from_center_size(
+                        to_screen(cur_paper),
+                        vec2(
+                            (55.0 * zoom).clamp(44.0, 160.0),
+                            (42.0 * zoom).clamp(36.0, 120.0),
+                        ),
+                    );
+                    painter.rect_stroke(ghost, 2.0, preview_stroke, StrokeKind::Inside);
+                    painter.text(
+                        ghost.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!(
+                            "SECTION {0}-{0}\n1:{1}",
+                            self.drawing_workspace.section_label,
+                            self.drawing_workspace.section_scale
+                        ),
+                        FontId::proportional(11.5),
+                        theme::BRAND,
+                    );
                 }
                 (DrawTool::AddDetail, ToolStep::Point1 { paper_mm, .. }) => {
                     let r = (cur_paper[0] - paper_mm[0]).hypot(cur_paper[1] - paper_mm[1]);
                     painter.circle_stroke(to_screen(*paper_mm), (r as f32) * zoom, preview_stroke);
+                }
+                (
+                    DrawTool::AddDetail,
+                    ToolStep::DetailPlace {
+                        center_paper_mm,
+                        radius_mm,
+                        ..
+                    },
+                ) => {
+                    painter.circle_stroke(
+                        to_screen(*center_paper_mm),
+                        (*radius_mm as f32) * zoom,
+                        Stroke::new(1.5, Color32::from_rgb(180, 83, 9)),
+                    );
+                    let r_px = (*radius_mm as f32 * zoom * 1.6).clamp(24.0, 90.0);
+                    painter.circle_stroke(to_screen(cur_paper), r_px, preview_stroke);
+                    painter.text(
+                        to_screen(cur_paper),
+                        egui::Align2::CENTER_CENTER,
+                        &self.drawing_workspace.detail_label,
+                        FontId::proportional(11.5),
+                        theme::BRAND,
+                    );
                 }
                 (
                     DrawTool::DimHorizontal | DrawTool::DimVertical | DrawTool::DimAligned,
@@ -2964,6 +4539,36 @@ impl App {
             }
         }
 
+        // 10b. Floating HUD prompt banner when an interactive creation tool is active.
+        if self.drawing_workspace.tool != DrawTool::Select {
+            let msg = format!(
+                "{}   [Esc to cancel]",
+                self.drawing_workspace
+                    .tool
+                    .prompt(&self.drawing_workspace.step)
+            );
+            let font = FontId::proportional(12.0);
+            let galley = painter.layout_no_wrap(msg, font, Color32::WHITE);
+            let pad = vec2(12.0, 6.0);
+            let banner_size = galley.size() + pad * 2.0;
+            let banner_rect = Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + banner_size.y * 0.5 + 10.0),
+                banner_size,
+            );
+            painter.rect_filled(
+                banner_rect,
+                6.0,
+                Color32::from_rgba_unmultiplied(15, 23, 42, 225),
+            );
+            painter.rect_stroke(
+                banner_rect,
+                6.0,
+                Stroke::new(1.0, theme::BRAND),
+                StrokeKind::Inside,
+            );
+            painter.galley(banner_rect.min + pad, galley, Color32::WHITE);
+        }
+
         // 11. Direct manipulation drag: Pan, Table, Dimension offset, Mark label, or View!
         let pan_button = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down());
         if response.drag_started() {
@@ -3004,7 +4609,7 @@ impl App {
                         });
                     } else if let Some(v) = hit_test_view(canvas, p, &view_origin) {
                         self.drawing_workspace.selected = Some(SheetSelection::View(v.id));
-                        if v.kind != CanvasViewKind::Primary {
+                        if !canvas.extras.status.locked {
                             self.drawing_workspace.drag = Some(CanvasDrag::MoveView {
                                 id: v.id,
                                 grab_paper: p,
@@ -3176,6 +4781,7 @@ impl App {
                         (click_paper[1] * 10.0).round() / 10.0,
                     ],
                     title: ws.new_view_title.clone(),
+                    model_view_id: ws.new_view_model_view,
                 });
                 ws.tool = DrawTool::Select;
             }
@@ -3499,10 +5105,451 @@ impl App {
             (views, sections, details)
         };
 
+        // Guard against edits when the drawing is locked (still allow unlock, export & colour view).
+        let allowed_when_locked = matches!(
+            action,
+            EditorAction::Export(_)
+                | EditorAction::CycleColorMode
+                | EditorAction::SetColorMode(_)
+                | EditorAction::SetStatusFlags(_)
+        );
+        if canvas.extras.status.locked && !allowed_when_locked {
+            self.drawing_workspace.note = Some(Err(
+                "Drawing is locked — clear the Locked flag in Status flags to edit.".into(),
+            ));
+            return;
+        }
+
         match action {
             EditorAction::Refresh => self.refresh_open_drawing(dir, expected),
             EditorAction::Publish => self.commit_publish(dir, expected),
             EditorAction::Export(fmt) => self.export_open_drawing(fmt),
+            EditorAction::ToggleLandscape(landscape) => {
+                let mut extras = canvas.extras.clone();
+                extras.landscape = landscape;
+                self.drawing_workspace.sheet_landscape = landscape;
+                self.drawing_workspace.fit_next = true;
+                self.commit_extras(
+                    dir,
+                    extras,
+                    false,
+                    if landscape {
+                        "Sheet orientation: Landscape."
+                    } else {
+                        "Sheet orientation: Portrait."
+                    },
+                );
+            }
+            EditorAction::CycleColorMode => {
+                let mut extras = canvas.extras.clone();
+                extras.color_mode = extras.color_mode.next();
+                self.commit_extras(dir, extras, false, "Drawing colour mode updated.");
+            }
+            EditorAction::SetColorMode(mode) => {
+                let mut extras = canvas.extras.clone();
+                extras.color_mode = mode;
+                self.commit_extras(dir, extras, false, "Drawing colour mode updated.");
+            }
+            EditorAction::ToggleViewFrames(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.show_view_frames = show;
+                self.commit_extras(dir, extras, false, "View frames updated.");
+            }
+            EditorAction::ToggleHidePrimaryDim(hide) => {
+                let mut extras = canvas.extras.clone();
+                extras.hide_primary_dim = hide;
+                self.commit_extras(dir, extras, false, "Base dimension visibility updated.");
+            }
+            EditorAction::SetStatusFlags(flags) => {
+                let mut extras = canvas.extras.clone();
+                extras.status = flags;
+                self.commit_extras(dir, extras, false, "Drawing status flags saved.");
+            }
+            EditorAction::ToggleDefaultGrids(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings.show_grids = show;
+                for cfg in extras.view_settings.values_mut() {
+                    cfg.show_grids = show;
+                }
+                self.commit_extras(dir, extras, false, "Grid visibility updated.");
+            }
+            EditorAction::ToggleDefaultGridDims(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings.auto_dims.grid_dimensions = show;
+                for cfg in extras.view_settings.values_mut() {
+                    cfg.auto_dims.grid_dimensions = show;
+                }
+                self.commit_extras(dir, extras, false, "Grid dimensions updated.");
+            }
+            EditorAction::ToggleDefaultOverallDims(show) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings.auto_dims.overall_dimensions = show;
+                for cfg in extras.view_settings.values_mut() {
+                    cfg.auto_dims.overall_dimensions = show;
+                }
+                self.commit_extras(dir, extras, false, "Overall dimensions updated.");
+            }
+            EditorAction::ApplyDefaultViewSettings(clear_overrides) => {
+                let mut extras = canvas.extras.clone();
+                extras.default_view_settings = self.drawing_workspace.default_view_edit.clone();
+                extras.show_auto_marks = extras.default_view_settings.auto_marks.enabled;
+                if clear_overrides {
+                    extras.view_settings.clear();
+                }
+                self.commit_extras(
+                    dir,
+                    extras,
+                    false,
+                    if clear_overrides {
+                        "View defaults applied to all views."
+                    } else {
+                        "Drawing view defaults saved."
+                    },
+                );
+            }
+            EditorAction::AddRevision => {
+                let mut extras = canvas.extras.clone();
+                let mark = self.drawing_workspace.rev_mark.trim().to_owned();
+                let desc = self.drawing_workspace.rev_desc.trim().to_owned();
+                if mark.is_empty() && desc.is_empty() {
+                    return;
+                }
+                extras.revisions.push(DrawingRevision {
+                    mark: if mark.is_empty() {
+                        extras.revisions.len().to_string()
+                    } else {
+                        mark
+                    },
+                    date: self.drawing_workspace.rev_date.trim().to_owned(),
+                    author: self.drawing_workspace.rev_author.trim().to_owned(),
+                    description: desc,
+                });
+                self.commit_extras(dir, extras, false, "Revision added.");
+            }
+            EditorAction::DeleteRevision(idx) => {
+                let mut extras = canvas.extras.clone();
+                if idx < extras.revisions.len() {
+                    extras.revisions.remove(idx);
+                    self.commit_extras(dir, extras, false, "Revision removed.");
+                }
+            }
+            EditorAction::ArrangeViews => {
+                let ([sheet_w, sheet_h], inset) = sheet_dims(&canvas);
+                let table_reserve = canvas
+                    .extras
+                    .tables
+                    .iter()
+                    .filter(|t| t.origin_mm[0] > sheet_w * 0.45)
+                    .map(|t| t.total_width_mm() + 6.0)
+                    .fold(0.0_f64, f64::max);
+                let free_left = inset + 12.0;
+                let free_right = (sheet_w - inset - table_reserve - 10.0).max(free_left + 40.0);
+                let free_bottom = inset + TITLE_BLOCK_HEIGHT_MM + 12.0;
+                let free_top = (sheet_h - inset - 12.0).max(free_bottom + 40.0);
+
+                let free_views: Vec<&CanvasView> = canvas
+                    .views
+                    .iter()
+                    .filter(|v| !canvas.extras.settings_for_view(v.id).place_fixed)
+                    .collect();
+                if free_views.is_empty() {
+                    self.drawing_workspace.note =
+                        Some(Ok("All views are fixed; nothing to arrange.".into()));
+                    return;
+                }
+                let cols = if free_views.len() <= 1 {
+                    1
+                } else if free_views.len() <= 4 {
+                    2
+                } else {
+                    3
+                };
+                let rows = free_views.len().div_ceil(cols);
+                let cell_w = (free_right - free_left) / cols as f64;
+                let cell_h = (free_top - free_bottom) / rows as f64;
+
+                let mut extras = canvas.extras.clone();
+                let (mut placed_views, mut sections, mut details) = current_views();
+                let mut touched_doc_views = false;
+
+                for (i, view) in free_views.iter().enumerate() {
+                    let col = i % cols;
+                    let row = i / cols;
+                    let cx = free_left + (col as f64 + 0.5) * cell_w;
+                    let cy = free_top - (row as f64 + 0.5) * cell_h;
+                    let new_origin = match view.bounds_mm {
+                        Some([lx, ly, hx, hy]) => {
+                            let cur_mid = [0.5 * (lx + hx), 0.5 * (ly + hy)];
+                            [
+                                ((view.origin[0] + cx - cur_mid[0]) * 10.0).round() / 10.0,
+                                ((view.origin[1] + cy - cur_mid[1]) * 10.0).round() / 10.0,
+                            ]
+                        }
+                        None => [(cx * 10.0).round() / 10.0, (cy * 10.0).round() / 10.0],
+                    };
+                    if view.kind == CanvasViewKind::Primary {
+                        extras.primary_origin_override = Some(new_origin);
+                    } else {
+                        touched_doc_views = true;
+                        for v in &mut placed_views {
+                            if v.id == Some(view.id) {
+                                v.origin = new_origin;
+                            }
+                        }
+                        for s in &mut sections {
+                            if s.id == Some(view.id) {
+                                s.origin = new_origin;
+                            }
+                        }
+                        for d in &mut details {
+                            if d.id == Some(view.id) {
+                                d.origin = new_origin;
+                            }
+                        }
+                    }
+                }
+                if touched_doc_views {
+                    self.commit_views_and_extras(
+                        dir,
+                        expected,
+                        placed_views,
+                        sections,
+                        details,
+                        Some(extras),
+                        "Views arranged.",
+                    );
+                } else {
+                    self.commit_extras(dir, extras, false, "Primary view centred on sheet.");
+                }
+            }
+            EditorAction::ApplyViewSettings(view_id) => {
+                let Some(view) = canvas.views.iter().find(|v| v.id == view_id) else {
+                    return;
+                };
+                let scale = self
+                    .drawing_workspace
+                    .view_edit_scale
+                    .trim()
+                    .trim_start_matches("1:")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|s| s.is_finite() && *s >= 1.0 && *s <= 10_000.0)
+                    .unwrap_or(view.scale_denominator);
+                let ox = self
+                    .drawing_workspace
+                    .view_edit_ox
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(view.origin[0]);
+                let oy = self
+                    .drawing_workspace
+                    .view_edit_oy
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(view.origin[1]);
+                let title = self.drawing_workspace.view_edit_title.trim().to_owned();
+                let plane = self.drawing_workspace.view_edit_plane.clone();
+                let cfg = self.drawing_workspace.view_edit_cfg.clone();
+
+                let mut extras = canvas.extras.clone();
+                extras.set_view_settings(view_id, cfg);
+
+                if view.kind == CanvasViewKind::Primary {
+                    extras.primary_origin_override = Some([ox, oy]);
+                    extras.primary_scale_override = Some(scale);
+                    extras.primary_plane_override = Some(plane);
+                    extras.primary_title_override = (!title.is_empty()).then_some(title);
+                    self.commit_extras(dir, extras, false, "Primary view properties applied.");
+                } else {
+                    let (mut views, mut sections, mut details) = current_views();
+                    for v in &mut views {
+                        if v.id == Some(view_id) {
+                            v.plane = plane.clone();
+                            v.scale_denominator = scale;
+                            v.origin = [ox, oy];
+                            v.title = (!title.is_empty()).then_some(title.clone());
+                        }
+                    }
+                    for s in &mut sections {
+                        if s.id == Some(view_id) {
+                            s.scale_denominator = scale;
+                            s.origin = [ox, oy];
+                            s.title = (!title.is_empty()).then_some(title.clone());
+                        }
+                    }
+                    for d in &mut details {
+                        if d.id == Some(view_id) {
+                            d.scale_denominator = scale;
+                            d.origin = [ox, oy];
+                            d.title = (!title.is_empty()).then_some(title.clone());
+                        }
+                    }
+                    self.commit_views_and_extras(
+                        dir,
+                        expected,
+                        views,
+                        sections,
+                        details,
+                        Some(extras),
+                        "View properties applied.",
+                    );
+                }
+            }
+            EditorAction::ResetViewDefaults(view_id) => {
+                let mut extras = canvas.extras.clone();
+                extras.view_settings.remove(&view_id.to_string());
+                self.drawing_workspace.view_edit_id = None;
+                self.commit_extras(dir, extras, false, "View reset to drawing defaults.");
+            }
+            EditorAction::AddAllMarks(target_view) => {
+                let view = target_view
+                    .and_then(|vid| canvas.views.iter().find(|v| v.id == vid))
+                    .or_else(|| match self.drawing_workspace.selected {
+                        Some(SheetSelection::View(vid)) => {
+                            canvas.views.iter().find(|v| v.id == vid)
+                        }
+                        _ => canvas.views.first(),
+                    });
+                let Some(view) = view else {
+                    return;
+                };
+                let cfg = canvas.extras.settings_for_view(view.id);
+                let mut extras = canvas.extras.clone();
+                let mut added = 0usize;
+                for part in &canvas.parts {
+                    let already = extras
+                        .marks
+                        .iter()
+                        .any(|m| m.view_id == view.id && m.element_id == Some(part.id));
+                    if already {
+                        continue;
+                    }
+                    let mut lo = [f64::INFINITY; 2];
+                    let mut hi = [f64::NEG_INFINITY; 2];
+                    for edge in &view.edges {
+                        if edge.element_id == part.id {
+                            for p in edge.paper_mm {
+                                lo[0] = lo[0].min(p[0]);
+                                lo[1] = lo[1].min(p[1]);
+                                hi[0] = hi[0].max(p[0]);
+                                hi[1] = hi[1].max(p[1]);
+                            }
+                        }
+                    }
+                    if !lo[0].is_finite() {
+                        continue;
+                    }
+                    let anchor = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+                    let text_pos = [anchor[0] + 6.0, hi[1] + 5.0 + (added % 3) as f64 * 4.5];
+                    let text = format_part_mark_elements(part, &cfg.auto_marks.elements);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    extras.marks.push(DrawingMark {
+                        id: format!("mrk-{}", extras.marks.len() + 1),
+                        view_id: view.id,
+                        element_id: Some(part.id),
+                        anchor_rel_mm: [anchor[0] - view.origin[0], anchor[1] - view.origin[1]],
+                        text_rel_mm: [text_pos[0] - view.origin[0], text_pos[1] - view.origin[1]],
+                        text,
+                        text_height_mm: cfg.auto_marks.text_height_mm.clamp(2.0, 6.0),
+                        frame: self.drawing_workspace.mark_frame,
+                        leader: self.drawing_workspace.mark_leader,
+                        background_opaque: true,
+                    });
+                    added += 1;
+                    if extras.marks.len() >= 250 {
+                        break;
+                    }
+                }
+                if added > 0 {
+                    self.commit_extras(dir, extras, false, "Part marks created for view.");
+                } else {
+                    self.drawing_workspace.note = Some(Ok(
+                        "All parts in this view already have leader marks.".into(),
+                    ));
+                }
+            }
+            EditorAction::ApplyDimensionProps(dim_id) => {
+                let mut extras = canvas.extras.clone();
+                if let Some(dim) = extras.dimensions.iter_mut().find(|d| d.id == dim_id) {
+                    dim.orientation = self.drawing_workspace.dim_edit_orient;
+                    dim.arrow_style = self.drawing_workspace.dim_edit_arrow;
+                    dim.units = self.drawing_workspace.dim_edit_units;
+                    dim.decimal_places = self.drawing_workspace.dim_edit_decimals;
+                    if let Ok(h) = self.drawing_workspace.dim_edit_text_h.trim().parse::<f64>()
+                        && h.is_finite()
+                    {
+                        dim.text_height_mm = h.clamp(1.6, 8.0);
+                    }
+                    dim.text_placement = self.drawing_workspace.dim_edit_placement;
+                    dim.show_value = self.drawing_workspace.dim_edit_show_val;
+                    dim.prefix = self.drawing_workspace.dim_edit_prefix.clone();
+                    dim.suffix = self.drawing_workspace.dim_edit_suffix.clone();
+                    dim.override_text = self.drawing_workspace.dim_edit_override.clone();
+                    if let Ok(off) = self.drawing_workspace.dim_edit_offset.trim().parse::<f64>()
+                        && off.is_finite()
+                    {
+                        dim.offset_mm = off;
+                    }
+                    dim.fixed = self.drawing_workspace.dim_edit_fixed;
+                    self.commit_extras(dir, extras, false, "Dimension properties updated.");
+                }
+            }
+            EditorAction::ApplyMarkProps(mark_id) => {
+                let mut extras = canvas.extras.clone();
+                if let Some(mark) = extras.marks.iter_mut().find(|m| m.id == mark_id) {
+                    mark.text = self.drawing_workspace.mark_edit_text.clone();
+                    mark.frame = self.drawing_workspace.mark_edit_frame;
+                    mark.leader = self.drawing_workspace.mark_edit_leader;
+                    if let Ok(h) = self
+                        .drawing_workspace
+                        .mark_edit_text_h
+                        .trim()
+                        .parse::<f64>()
+                        && h.is_finite()
+                    {
+                        mark.text_height_mm = h.clamp(1.8, 10.0);
+                    }
+                    mark.background_opaque = self.drawing_workspace.mark_edit_opaque;
+                    self.commit_extras(dir, extras, false, "Part mark updated.");
+                }
+            }
+            EditorAction::ApplyTableProps(table_id) => {
+                let mut extras = canvas.extras.clone();
+                let mut refresh = false;
+                if let Some(tbl) = extras.tables.iter_mut().find(|t| t.id == table_id) {
+                    tbl.title = self.drawing_workspace.table_edit_title.clone();
+                    if tbl.scope != self.drawing_workspace.table_edit_scope {
+                        tbl.scope = self.drawing_workspace.table_edit_scope;
+                        refresh = true;
+                    }
+                    if let Ok(h) = self
+                        .drawing_workspace
+                        .table_edit_text_h
+                        .trim()
+                        .parse::<f64>()
+                        && h.is_finite()
+                    {
+                        tbl.text_height_mm = h.clamp(1.6, 6.0);
+                    }
+                    if let Ok(rh) = self
+                        .drawing_workspace
+                        .table_edit_row_h
+                        .trim()
+                        .parse::<f64>()
+                        && rh.is_finite()
+                    {
+                        tbl.row_height_mm = rh.clamp(3.0, 14.0);
+                    }
+                    tbl.show_title = self.drawing_workspace.table_edit_show_title;
+                    self.commit_extras(dir, extras, refresh, "Table properties updated.");
+                }
+            }
             EditorAction::DeleteSelected => match self.drawing_workspace.selected.clone() {
                 Some(SheetSelection::View(id)) => {
                     if canvas
@@ -3526,14 +5573,20 @@ impl App {
                 None => {}
             },
             EditorAction::MoveView(id, origin) => {
-                self.commit_view_origins(
-                    dir,
-                    expected,
-                    vec![ViewOrigin {
-                        id,
-                        paper_origin_mm: origin,
-                    }],
-                );
+                if id == canvas.head.primary.id {
+                    let mut extras = canvas.extras.clone();
+                    extras.primary_origin_override = Some(origin);
+                    self.commit_extras(dir, extras, false, "Primary view moved.");
+                } else {
+                    self.commit_view_origins(
+                        dir,
+                        expected,
+                        vec![ViewOrigin {
+                            id,
+                            paper_origin_mm: origin,
+                        }],
+                    );
+                }
             }
             EditorAction::MoveTable(id, origin) => {
                 let mut extras = canvas.extras.clone();
@@ -3543,23 +5596,19 @@ impl App {
                 }
             }
             EditorAction::AlignTable(id, anchor) => {
-                let [sheet_w, sheet_h] = canvas
-                    .head
-                    .furniture
-                    .as_ref()
-                    .map_or([297.0, 420.0], |f| f.size.size_mm());
-                let inset = canvas
-                    .head
-                    .furniture
-                    .as_ref()
-                    .map_or(DEFAULT_FRAME_INSET_MM, |f| f.frame_inset_mm);
+                let ([sheet_w, sheet_h], inset) = sheet_dims(&canvas);
                 let mut extras = canvas.extras.clone();
                 if let Some(tbl) = extras.tables.iter_mut().find(|t| t.id == id) {
                     let tw = tbl.total_width_mm();
                     let th = tbl.total_height_mm();
-                    let x = (sheet_w - inset - tw - 2.0).max(inset + 2.0);
+                    let x = match anchor {
+                        TableAnchor::TopLeft => inset + 2.0,
+                        TableAnchor::TopRight | TableAnchor::AboveTitleBlock => {
+                            (sheet_w - inset - tw - 2.0).max(inset + 2.0)
+                        }
+                    };
                     let y = match anchor {
-                        TableAnchor::TopRight => sheet_h - inset - 2.0,
+                        TableAnchor::TopRight | TableAnchor::TopLeft => sheet_h - inset - 2.0,
                         TableAnchor::AboveTitleBlock => {
                             (inset + TITLE_BLOCK_HEIGHT_MM + th + 2.0).min(sheet_h - inset - 2.0)
                         }
@@ -3587,23 +5636,48 @@ impl App {
                 scale,
                 origin,
                 title,
+                model_view_id,
             } => {
                 let (mut views, sections, details) = current_views();
+                let Ok(new_uid) = beamcraft_host::ids::IdSource::system().next_id() else {
+                    return;
+                };
+                let Ok(new_view_id) = DrawingViewId::parse(&new_uid.to_string()) else {
+                    return;
+                };
                 views.push(EditableView {
-                    id: None,
+                    id: Some(new_view_id),
                     plane,
                     scale_denominator: scale,
                     origin,
                     title: (!title.trim().is_empty()).then_some(title),
                 });
+                let extras_opt = if let Some(mv_id) = model_view_id {
+                    let visible = self.visible_elements_for_view(Some(mv_id));
+                    if visible.is_empty() {
+                        self.drawing_workspace.note = Some(Err(
+                            "Selected 3D model view has no visible steel parts (check its filters)."
+                                .into(),
+                        ));
+                        return;
+                    }
+                    let mut extras = canvas.extras.clone();
+                    let mut cfg = extras.default_view_settings.clone();
+                    cfg.filter_element_ids = visible;
+                    extras.set_view_settings(new_view_id, cfg);
+                    Some(extras)
+                } else {
+                    None
+                };
+                self.drawing_workspace.selected = Some(SheetSelection::View(new_view_id));
                 self.commit_views_and_extras(
                     dir,
                     expected,
                     views,
                     sections,
                     details,
-                    None,
-                    "View added.",
+                    extras_opt,
+                    "View added to sheet.",
                 );
             }
             EditorAction::AddSection {
@@ -3639,6 +5713,13 @@ impl App {
                     title: Some(format!("SECTION {label}-{label}")),
                 });
                 let mut extras = canvas.extras.clone();
+                // Inherit parent view's per-view filter elements on the new section view.
+                let parent_cfg = extras.settings_for_view(parent_view_id);
+                if !parent_cfg.filter_element_ids.is_empty() {
+                    let mut sec_cfg = extras.default_view_settings.clone();
+                    sec_cfg.filter_element_ids = parent_cfg.filter_element_ids;
+                    extras.set_view_settings(section_id, sec_cfg);
+                }
                 if let Some(parent) = canvas.views.iter().find(|v| v.id == parent_view_id) {
                     extras.section_callouts.push(SectionCallout {
                         id: format!("sec-{}", extras.section_callouts.len() + 1),
@@ -3693,33 +5774,6 @@ impl App {
                     "Detail view created.",
                 );
             }
-            EditorAction::RescaleView(id, new_scale) => {
-                let (mut views, mut sections, mut details) = current_views();
-                for v in &mut views {
-                    if v.id == Some(id) {
-                        v.scale_denominator = new_scale;
-                    }
-                }
-                for s in &mut sections {
-                    if s.id == Some(id) {
-                        s.scale_denominator = new_scale;
-                    }
-                }
-                for d in &mut details {
-                    if d.id == Some(id) {
-                        d.scale_denominator = new_scale;
-                    }
-                }
-                self.commit_views_and_extras(
-                    dir,
-                    expected,
-                    views,
-                    sections,
-                    details,
-                    None,
-                    "View scale updated.",
-                );
-            }
             EditorAction::DeleteView(id) => {
                 let (mut views, mut sections, mut details) = current_views();
                 views.retain(|v| v.id != Some(id));
@@ -3768,6 +5822,13 @@ impl App {
                         decimal_places: self.drawing_workspace.dim_decimals,
                         prefix: self.drawing_workspace.dim_prefix.clone(),
                         suffix: String::new(),
+                        units: self.drawing_workspace.dim_units,
+                        arrow_style: self.drawing_workspace.dim_arrow,
+                        text_height_mm: 2.8,
+                        text_placement: DimTextPlacement::Above,
+                        show_value: true,
+                        override_text: String::new(),
+                        fixed: false,
                     });
                     self.commit_extras(dir, extras, false, "Dimension added.");
                 }
@@ -3803,6 +5864,8 @@ impl App {
                         text,
                         text_height_mm: 3.0,
                         frame: self.drawing_workspace.mark_frame,
+                        leader: self.drawing_workspace.mark_leader,
+                        background_opaque: true,
                     });
                     self.commit_extras(dir, extras, false, "Part mark added.");
                 }
@@ -3814,16 +5877,7 @@ impl App {
                 self.commit_extras(dir, extras, false, "Part mark deleted.");
             }
             EditorAction::PlaceTableTopRight => {
-                let [sheet_w, sheet_h] = canvas
-                    .head
-                    .furniture
-                    .as_ref()
-                    .map_or([297.0, 420.0], |f| f.size.size_mm());
-                let inset = canvas
-                    .head
-                    .furniture
-                    .as_ref()
-                    .map_or(DEFAULT_FRAME_INSET_MM, |f| f.frame_inset_mm);
+                let ([sheet_w, sheet_h], inset) = sheet_dims(&canvas);
                 let origin = [
                     (sheet_w - inset - 140.0).max(inset + 2.0),
                     sheet_h - inset - 2.0,
@@ -3853,6 +5907,7 @@ impl App {
             EditorAction::ToggleAutoMarks(show) => {
                 let mut extras = canvas.extras.clone();
                 extras.show_auto_marks = show;
+                extras.default_view_settings.auto_marks.enabled = show;
                 self.commit_extras(dir, extras, false, "Mark display updated.");
             }
             EditorAction::ApplySheet => {
@@ -3868,6 +5923,15 @@ impl App {
                     project: self.drawing_workspace.sheet_project.clone(),
                     author: self.drawing_workspace.sheet_author.clone(),
                 };
+                // Save landscape, titles and sheet number in extras alongside the sheet furniture.
+                let mut extras = canvas.extras.clone();
+                extras.landscape = self.drawing_workspace.sheet_landscape;
+                extras.title_1 = self.drawing_workspace.title_1.clone();
+                extras.title_2 = self.drawing_workspace.title_2.clone();
+                extras.title_3 = self.drawing_workspace.title_3.clone();
+                extras.sheet_number = self.drawing_workspace.sheet_number.clone();
+                let _ = extras.save(&dir);
+                self.drawing_workspace.fit_next = true;
                 self.commit_sheet_spec(dir, expected, paper);
             }
             EditorAction::AddDrafting { tool, a, b } => {
@@ -4006,12 +6070,32 @@ impl App {
 enum TableAnchor {
     TopRight,
     AboveTitleBlock,
+    TopLeft,
 }
 
 enum EditorAction {
     Refresh,
     Publish,
     Export(Format),
+    ToggleLandscape(bool),
+    CycleColorMode,
+    SetColorMode(DrawingColorMode),
+    ToggleViewFrames(bool),
+    ToggleHidePrimaryDim(bool),
+    SetStatusFlags(beamcraft_commands::drawing::extras::DrawingStatusFlags),
+    ToggleDefaultGrids(bool),
+    ToggleDefaultGridDims(bool),
+    ToggleDefaultOverallDims(bool),
+    ApplyDefaultViewSettings(bool),
+    AddRevision,
+    DeleteRevision(usize),
+    ArrangeViews,
+    ApplyViewSettings(DrawingViewId),
+    ResetViewDefaults(DrawingViewId),
+    AddAllMarks(Option<DrawingViewId>),
+    ApplyDimensionProps(String),
+    ApplyMarkProps(String),
+    ApplyTableProps(String),
     DeleteSelected,
     MoveView(DrawingViewId, [f64; 2]),
     MoveTable(String, [f64; 2]),
@@ -4023,6 +6107,7 @@ enum EditorAction {
         scale: f64,
         origin: [f64; 2],
         title: String,
+        model_view_id: Option<beamcraft_model::id::Uuid7>,
     },
     AddSection {
         parent_view_id: DrawingViewId,
@@ -4040,7 +6125,6 @@ enum EditorAction {
         radius_mm: f64,
         origin: [f64; 2],
     },
-    RescaleView(DrawingViewId, f64),
     DeleteView(DrawingViewId),
     AddDimension {
         view_id: DrawingViewId,
@@ -4070,6 +6154,239 @@ enum EditorAction {
         a: [f64; 2],
         b: [f64; 2],
     },
+}
+
+fn sheet_dims(canvas: &DrawingCanvas) -> ([f64; 2], f64) {
+    let size = canvas.head.furniture.as_ref().map_or(Sheet::A3, |f| f.size);
+    let inset = canvas
+        .head
+        .furniture
+        .as_ref()
+        .map_or(DEFAULT_FRAME_INSET_MM, |f| f.frame_inset_mm);
+    (canvas.extras.sheet_dimensions_mm(size), inset)
+}
+
+fn color_for_mode(mode: DrawingColorMode, color: Color32) -> Color32 {
+    match mode {
+        DrawingColorMode::Color => color,
+        DrawingColorMode::Grayscale => {
+            let l = (0.299 * f32::from(color.r())
+                + 0.587 * f32::from(color.g())
+                + 0.114 * f32::from(color.b()))
+            .round() as u8;
+            Color32::from_rgba_unmultiplied(l, l, l, color.a())
+        }
+        DrawingColorMode::BlackAndWhite => Color32::from_rgba_unmultiplied(0, 0, 0, color.a()),
+    }
+}
+
+fn edit_view_display_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplaySettings) {
+    kit::prop_row(ui, "Grids", |ui| {
+        ui.checkbox(&mut cfg.show_grids, "Show grid axes");
+    });
+    if cfg.show_grids {
+        kit::prop_row(ui, "Bubbles", |ui| {
+            egui::ComboBox::from_id_salt((id_prefix, "grid-bub"))
+                .width(ui.available_width())
+                .selected_text(cfg.grid_bubbles.label())
+                .show_ui(ui, |ui| {
+                    for b in [
+                        GridBubbleMode::Both,
+                        GridBubbleMode::Start,
+                        GridBubbleMode::End,
+                        GridBubbleMode::None,
+                    ] {
+                        ui.selectable_value(&mut cfg.grid_bubbles, b, b.label());
+                    }
+                });
+        });
+        kit::prop_row(ui, "Grid ext", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut cfg.grid_extension_mm)
+                    .range(2.0..=30.0)
+                    .speed(0.5)
+                    .suffix(" mm"),
+            );
+        });
+    }
+    kit::prop_row(ui, "Parts", |ui| {
+        egui::ComboBox::from_id_salt((id_prefix, "part-rep"))
+            .width(ui.available_width())
+            .selected_text(cfg.representation.label())
+            .show_ui(ui, |ui| {
+                for r in [
+                    PartRepresentation::Exact,
+                    PartRepresentation::Outline,
+                    PartRepresentation::Symbol,
+                ] {
+                    ui.selectable_value(&mut cfg.representation, r, r.label());
+                }
+            });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut cfg.show_center_lines, "Center lines");
+        ui.checkbox(&mut cfg.show_bolts, "Bolts");
+        ui.checkbox(&mut cfg.show_welds, "Welds");
+        ui.checkbox(&mut cfg.show_hidden_lines, "Hidden lines");
+    });
+}
+
+fn edit_auto_dim_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplaySettings) {
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut cfg.auto_dims.grid_dimensions, "Grid dims");
+        ui.checkbox(&mut cfg.auto_dims.overall_dimensions, "Overall dims");
+    });
+    kit::prop_row(ui, "Offset", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut cfg.auto_dims.offset_mm)
+                .range(4.0..=30.0)
+                .speed(0.5)
+                .suffix(" mm"),
+        );
+    });
+    kit::prop_row(ui, "Arrows", |ui| {
+        egui::ComboBox::from_id_salt((id_prefix, "adim-arr"))
+            .width(ui.available_width())
+            .selected_text(cfg.auto_dims.arrow_style.label())
+            .show_ui(ui, |ui| {
+                for st in [
+                    DimArrowStyle::Tick,
+                    DimArrowStyle::FilledArrow,
+                    DimArrowStyle::Dot,
+                ] {
+                    ui.selectable_value(&mut cfg.auto_dims.arrow_style, st, st.label());
+                }
+            });
+    });
+}
+
+fn edit_auto_mark_fields(ui: &mut Ui, id_prefix: &str, cfg: &mut ViewDisplaySettings) {
+    kit::prop_row(ui, "Auto marks", |ui| {
+        ui.checkbox(&mut cfg.auto_marks.enabled, "Show on parts");
+    });
+    if cfg.auto_marks.enabled {
+        kit::prop_row(ui, "Elements", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for elem in MarkElement::ALL {
+                    let mut present = cfg.auto_marks.elements.contains(&elem);
+                    if ui.checkbox(&mut present, elem.label()).changed() {
+                        if present {
+                            cfg.auto_marks.elements.push(elem);
+                        } else {
+                            cfg.auto_marks.elements.retain(|e| *e != elem);
+                        }
+                    }
+                }
+            });
+        });
+        kit::prop_row(ui, "Frame", |ui| {
+            egui::ComboBox::from_id_salt((id_prefix, "amrk-frm"))
+                .width(ui.available_width())
+                .selected_text(cfg.auto_marks.frame.label())
+                .show_ui(ui, |ui| {
+                    for f in [
+                        MarkFrame::None,
+                        MarkFrame::Box,
+                        MarkFrame::Circle,
+                        MarkFrame::Underline,
+                    ] {
+                        ui.selectable_value(&mut cfg.auto_marks.frame, f, f.label());
+                    }
+                });
+        });
+        kit::prop_row(ui, "Text, mm", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut cfg.auto_marks.text_height_mm)
+                    .range(1.8..=8.0)
+                    .speed(0.2)
+                    .suffix(" mm"),
+            );
+        });
+    }
+}
+
+fn paint_dash_dot_line(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1.0 {
+        return;
+    }
+    let dir = d / len;
+    let pattern = [14.0_f32, 4.0, 2.5, 4.0];
+    let mut t = 0.0_f32;
+    let mut idx = 0usize;
+    while t < len {
+        let seg = pattern.get(idx % pattern.len()).copied().unwrap_or(4.0);
+        let next = (t + seg).min(len);
+        if idx.is_multiple_of(2) {
+            painter.line_segment([a + dir * t, a + dir * next], stroke);
+        }
+        t = next;
+        idx += 1;
+    }
+}
+
+fn paint_dim_terminators_2d(
+    painter: &egui::Painter,
+    la: [f64; 2],
+    lb: [f64; 2],
+    style: DimArrowStyle,
+    to_screen: &dyn Fn([f64; 2]) -> Pos2,
+    zoom: f32,
+    color: Color32,
+) {
+    let dx = lb[0] - la[0];
+    let dy = lb[1] - la[1];
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 0.1 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    let st = Stroke::new((0.35 * zoom).clamp(1.1, 2.0), color);
+    match style {
+        DimArrowStyle::Tick => {
+            let t = 1.6_f64.min(len * 0.35);
+            let tx = (ux + nx) * (t * 0.707);
+            let ty = (uy + ny) * (t * 0.707);
+            for pt in [la, lb] {
+                painter.line_segment(
+                    [
+                        to_screen([pt[0] - tx, pt[1] - ty]),
+                        to_screen([pt[0] + tx, pt[1] + ty]),
+                    ],
+                    st,
+                );
+            }
+        }
+        DimArrowStyle::FilledArrow => {
+            let head = 2.6_f64.min(len * 0.4);
+            let wing = head * 0.34;
+            for (pt, sign) in [(la, 1.0), (lb, -1.0)] {
+                let p0 = to_screen(pt);
+                let p1 = to_screen([
+                    pt[0] + sign * ux * head + nx * wing,
+                    pt[1] + sign * uy * head + ny * wing,
+                ]);
+                let p2 = to_screen([
+                    pt[0] + sign * ux * head - nx * wing,
+                    pt[1] + sign * uy * head - ny * wing,
+                ]);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![p0, p1, p2],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        DimArrowStyle::Dot => {
+            let r = (0.9 * zoom).clamp(2.0, 4.0);
+            painter.circle_filled(to_screen(la), r, color);
+            painter.circle_filled(to_screen(lb), r, color);
+        }
+    }
 }
 
 /// Shared native ribbon icon button for Drawing Mode.

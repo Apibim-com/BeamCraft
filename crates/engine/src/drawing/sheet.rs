@@ -1208,8 +1208,10 @@ pub fn export_pdf_with_overlays(
 /// to deterministic vector SVG or PDF. Used by the interactive drawing workspace so
 /// single-part plate drawings, mixed assemblies and large GA sheets export identically to
 /// what is shown on screen.
+#[allow(clippy::too_many_arguments)]
 pub fn export_interactive_sheet(
     sheet: &SheetSpec,
+    landscape: bool,
     drawing_name: &str,
     primary_scale: f64,
     metadata: &str,
@@ -1217,7 +1219,12 @@ pub fn export_interactive_sheet(
     as_pdf: bool,
     font: DrawingFont,
 ) -> Result<Vec<u8>, CommandError> {
-    let [width_mm, height_mm] = sheet.size.size_mm();
+    let [raw_w, raw_h] = sheet.size.size_mm();
+    let [width_mm, height_mm] = if landscape {
+        [raw_w.max(raw_h), raw_w.min(raw_h)]
+    } else {
+        [raw_w.min(raw_h), raw_w.max(raw_h)]
+    };
     let inset = sheet.frame.inset_mm;
     let [inner_x, inner_y] = [width_mm - inset, height_mm - inset];
     let frame = normalized(vec![

@@ -1559,8 +1559,10 @@ impl App {
     pub(crate) fn view_browser(&mut self, ui: &mut egui::Ui) {
         use crate::views::BrowserTab;
         let palette = theme::Palette::current(ui);
-        // Every tab keeps the panel as wide as the Views tab has made it.
-        ui.set_min_width(ui.available_width());
+        // Every tab keeps the exact width chosen by the user — never grows or jumps on tab switch.
+        let panel_width = ui.available_width();
+        ui.set_min_width(panel_width);
+        ui.set_max_width(panel_width);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, icon, label) in [
