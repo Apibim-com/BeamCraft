@@ -127,7 +127,7 @@ exception and its provenance. Non-Cargo SDK components require their own recorde
 
 **Scoped exception: IFClite for read-only IFC4 reference conversion.** The owner permits
 `MPL-2.0` for the official crates.io packages `ifc-lite-core`, `ifc-lite-export`,
-`ifc-lite-geometry` and `ifc-lite-processing`, each at exactly `33.0.0`, for conversion from
+`ifc-lite-geometry` and `ifc-lite-processing`, each at exactly `39.1.1`, for conversion from
 IFC4 to USD in E04/X05. Record their provenance in `ATTRIBUTION.md` and keep the exact
 package/version exceptions in `deny.toml`. Before integration, validate the conversion and
 audit the dependency graph. Meet MPL-2.0 notice and source availability obligations when

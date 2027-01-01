@@ -6,13 +6,13 @@
 //! One IFC4 delivery becomes one read-only USD layer and one report of the loaded and skipped
 //! content. The conversion is [`convert`]: it pins the input facts with the same bounded
 //! scanner [`crate::read`] uses, refuses anything outside the owner-approved IFC4 subset, hands
-//! the bytes to the admitted IFClite exporter (`ifc-lite-export` 33.0.0, the MPL-2.0 exception
+//! the bytes to the admitted IFClite exporter (`ifc-lite-export` 39.1.1, the MPL-2.0 exception
 //! in `AGENTS.md` §5 and `ATTRIBUTION.md`), and scans the emitted layer with bounded budgets so
 //! the report can say what was loaded and what of the input never appeared in it.
 //!
 //! Budgets: the input is capped at [`MAX_CONVERSION_BYTES`] (500 MiB, owner decision of
 //! 2026-12-12) before any read; the converted layer is capped at the same value, checked
-//! after the exporter has emitted it — the 33.0.0 exporter builds the complete layer as
+//! after the exporter has emitted it — the 39.1.1 exporter builds the complete layer as
 //! one string, so peak memory scales with the emitted layer, and a layer over the ceiling
 //! is refused and dropped only after that. The workflow's ceilings are met; the tighter
 //! resource bound (emission that stops at the ceiling) is follow-up work for the
@@ -157,7 +157,7 @@ pub struct Conversion {
 /// The same bytes answer with the same layer and the same report. Linear in the input and
 /// output sizes. The input side is capped before any read; the output side is checked
 /// *after* the exporter has built the whole layer, so peak memory scales with the emitted
-/// layer, not only with [`MAX_CONVERSION_BYTES`] — the exporter of 33.0.0 meshes the model
+/// layer, not only with [`MAX_CONVERSION_BYTES`] — the exporter of 39.1.1 meshes the model
 /// and serializes the complete layer before returning it. The stored-reference slice owes
 /// a tighter bound (a pre-flight size projection or an upstream writer that stops at the
 /// ceiling); recorded in the study note.
@@ -184,7 +184,7 @@ pub fn convert_within(
     let digest = input.digest;
     let source_bytes = input.bytes;
     let layer = export(bytes)?;
-    // The output ceiling is enforced after emission: the exporter of 33.0.0 returns the
+    // The output ceiling is enforced after emission: the exporter of 39.1.1 returns the
     // complete layer as one string, so an oversized delivery is fully meshed and
     // serialized here before it is refused and dropped (peak memory scales with the
     // emitted layer; the study note records the follow-up that closes this gap).

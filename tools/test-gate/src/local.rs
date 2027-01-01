@@ -297,7 +297,7 @@ pub fn junit(text: &str) -> Result<TestResult> {
     let mut closed = false;
     loop {
         match reader.read_event()? {
-            Event::Start(e) if e.name().as_ref() == b"testsuites" => {
+            Event::Start(e) if e.name().as_ref() == "testsuites" => {
                 if root.is_some() {
                     return fail("repeated JUnit root");
                 }
@@ -308,13 +308,13 @@ pub fn junit(text: &str) -> Result<TestResult> {
                 let mut time = None;
                 for attr in e.attributes() {
                     let a = attr?;
-                    let value = std::str::from_utf8(a.value.as_ref())?;
+                    let value: &str = a.value.as_ref();
                     match a.key.as_ref() {
-                        b"tests" => tests = Some(value.parse::<u64>()?),
-                        b"skipped" => skipped = Some(value.parse::<u64>()?),
-                        b"errors" => errors = Some(value.parse::<u64>()?),
-                        b"failures" => failures = Some(value.parse::<u64>()?),
-                        b"time" => time = Some(Duration::try_from_secs_f64(value.parse()?)?),
+                        "tests" => tests = Some(value.parse::<u64>()?),
+                        "skipped" => skipped = Some(value.parse::<u64>()?),
+                        "errors" => errors = Some(value.parse::<u64>()?),
+                        "failures" => failures = Some(value.parse::<u64>()?),
+                        "time" => time = Some(Duration::try_from_secs_f64(value.parse()?)?),
                         _ => {}
                     }
                 }
@@ -326,10 +326,10 @@ pub fn junit(text: &str) -> Result<TestResult> {
                     time.ok_or("missing runtime")?,
                 ));
             }
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
                 entries = entries.checked_add(1).ok_or("too many JUnit cases")?;
             }
-            Event::End(e) if e.name().as_ref() == b"testsuites" => closed = true,
+            Event::End(e) if e.name().as_ref() == "testsuites" => closed = true,
             Event::Eof => break,
             _ => {}
         }

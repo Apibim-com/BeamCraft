@@ -4,6 +4,13 @@ Decisions that shape the plan, newest first. Each names its date and, where one 
 document that records it in detail. A later decision overrides an earlier one where they differ.
 Open questions are at the end.
 
+## 2027-01-01
+
+- **The IFClite licence exception moves to version `39.1.1`.** The `MPL-2.0` exception of
+  2026-12-12 now covers the same four official packages at exactly `39.1.1` instead of `33.0.0`;
+  the licence text is unchanged, and so are the scope (IFC4 reference conversion) and the ceilings.
+  The provenance is in [`ATTRIBUTION.md`](../../ATTRIBUTION.md#ifclite-licence-exception).
+
 ## 2026-12-28
 
 - **Deleting a workshop weld takes the part out of the assembly

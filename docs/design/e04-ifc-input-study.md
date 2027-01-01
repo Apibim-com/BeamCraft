@@ -46,12 +46,12 @@ study records upstream.
 
 The owner decisions of 2026-12-12 (recorded upstream through PR #956) answer the open
 questions: the MVP reference workflow supports **IFC4**, the admitted converter is the Rust
-**IFClite** exporter (`ifc-lite-export` 33.0.0 with its three required packages
-`ifc-lite-core`, `ifc-lite-geometry`, `ifc-lite-processing`, each exactly 33.0.0) under the
+**IFClite** exporter (`ifc-lite-export` 39.1.1 with its three required packages
+`ifc-lite-core`, `ifc-lite-geometry`, `ifc-lite-processing`, each exactly 39.1.1) under the
 approved **MPL-2.0 exception**, the input IFC and the converted USD reference are each capped
 at **500 MiB** (524,288,000 bytes, measured separately), and the workflow keeps **one
 read-only reference and a report of the loaded and skipped content**. The licence text,
-provenance (upstream commit `ad49ff8642c1193f70b7fe87448de6afe6ded2a3`, verified archive
+provenance (upstream commit `8e6963dfde1876d1611a31138c402cf1a035c59a`, verified archive
 checksums) and the exact `deny.toml` exceptions are in `ATTRIBUTION.md` and `AGENTS.md` §5;
 every other new package the graph pulls in is MIT/Apache-2.0/BSD/ISC/Zlib/0BSD/CC0-class and
 passes the unchanged global allowlist.
@@ -80,7 +80,7 @@ Facts the layer and report pin:
   against the emitted text.
 - **Budgets and their present shape.** The input is capped at 500 MiB before any read.
   The converted layer is capped at the same 500 MiB, checked after the exporter has
-  emitted it: the 33.0.0 exporter builds the complete layer as one string, so peak memory
+  emitted it: the 39.1.1 exporter builds the complete layer as one string, so peak memory
   scales with the emitted layer and an oversized delivery is fully meshed and serialized
   before it is refused and dropped. The ceilings of the owner decision are enforced; the
   tighter resource bound — an emission that stops at the ceiling, by a pre-flight size
