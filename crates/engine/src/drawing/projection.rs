@@ -399,6 +399,545 @@ fn body_edges(
     })
 }
 
+/// Projects any supported steel part (beam, column, or plate) into `view`'s paper space
+/// using its evaluated face boundaries (showing plate contours, holes, and cut members).
+/// Unlike [`resolve_members`], this helper does not enforce the frozen member-only D04
+/// contract and returns an empty edge list when `element` is absent or unsupported.
+pub fn resolve_part_view(
+    element: ElementId,
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<ProjectedEdge>, CommandError> {
+    let Some(world) = any_part_world_edges(element, snapshot) else {
+        return Ok(Vec::new());
+    };
+    let mut edges = Vec::with_capacity(world.len());
+    for (id, ends) in world {
+        let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
+        let [[ax, ay], [bx, by]] = paper_mm;
+        if (ax - bx).hypot(ay - by) >= ABSOLUTE_FLOOR_MM {
+            edges.push(ProjectedEdge {
+                feature: id,
+                paper_mm,
+            });
+        }
+    }
+    Ok(edges)
+}
+
+/// Engineering line category for an edge projected into an orthographic drawing view
+/// (matching Tekla's part line classification plus smooth fillet / inner-contour lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeCategory {
+    /// Sharp visible outer/front edge (or curved silhouette).
+    Visible,
+    /// Sharp edge occluded behind another part in the same view.
+    Hidden,
+    /// Sharp edge occluded behind the part's own nearer face (e.g. I-beam web behind flange).
+    OwnHidden,
+    /// Smooth fillet / inner-contour tessellation line (dihedral < 32°, non-silhouette).
+    Fillet,
+}
+
+impl EdgeCategory {
+    /// Priority when two projected 2D edges coincide (`Visible` always wins).
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Visible => 3,
+            Self::Hidden => 2,
+            Self::OwnHidden => 1,
+            Self::Fillet => 0,
+        }
+    }
+}
+
+/// Projects all `elements` in `view` and classifies every edge into one of the four CAD
+/// line categories (`Visible`, `Hidden`, `OwnHidden`, `Fillet`), checking both self-occlusion
+/// and occlusion by other parts in the same view while filtering smooth fillet tessellation
+/// seams (`dihedral < 32°`, non-silhouette) into `EdgeCategory::Fillet`.
+pub fn resolve_parts_view_classified(
+    elements: &[ElementId],
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<(ElementId, ProjectedEdge, EdgeCategory)>, CommandError> {
+    struct ElemProj {
+        id: ElementId,
+        bbox2d: [f64; 4],
+        max_depth: f64,
+        tris: Vec<[[f64; 3]; 3]>,
+        normals: Vec<[f64; 3]>,
+        world_tris: Vec<[[f64; 3]; 3]>,
+        world_edges: MemberEdges,
+    }
+
+    let view_dir = view_direction(view.plane);
+    let mut prepared: Vec<ElemProj> = Vec::with_capacity(elements.len());
+    for &id in elements {
+        let Some(owner) = snapshot.element(&id) else {
+            continue;
+        };
+        let Some(world_edges) = any_part_world_edges(id, snapshot) else {
+            continue;
+        };
+        let world_tris = element_world_triangles(snapshot, owner);
+        let mut proj_tris = Vec::with_capacity(world_tris.len());
+        let mut normals = Vec::with_capacity(world_tris.len());
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut max_d = f64::NEG_INFINITY;
+        for tri in &world_tris {
+            let n = triangle_normal(*tri);
+            normals.push(n);
+            let t0 = projected_with_depth(view.plane, tri[0]);
+            let t1 = projected_with_depth(view.plane, tri[1]);
+            let t2 = projected_with_depth(view.plane, tri[2]);
+            for p in [t0, t1, t2] {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+                max_d = max_d.max(p[2]);
+            }
+            let area2 = (t1[0] - t0[0]) * (t2[1] - t0[1]) - (t1[1] - t0[1]) * (t2[0] - t0[0]);
+            if area2.abs() > 1e-4 {
+                proj_tris.push([t0, t1, t2]);
+            }
+        }
+        prepared.push(ElemProj {
+            id,
+            bbox2d: [min_x, min_y, max_x, max_y],
+            max_depth: max_d,
+            tris: proj_tris,
+            normals,
+            world_tris,
+            world_edges,
+        });
+    }
+
+    // Cosine of 32° (~0.848): adjacent faces smoother than 32° are fillet/cylinder tessellation seams.
+    const FILLET_COS_THRESHOLD: f64 = 0.848;
+    let mut all_out: Vec<(ElementId, ProjectedEdge, EdgeCategory)> = Vec::new();
+
+    for (idx, elem) in prepared.iter().enumerate() {
+        let mut per_elem: Vec<(ProjectedEdge, EdgeCategory)> =
+            Vec::with_capacity(elem.world_edges.len());
+        for (fid, ends) in &elem.world_edges {
+            let paper_mm = [paper(view, ends[0])?, paper(view, ends[1])?];
+            let [[ax, ay], [bx, by]] = paper_mm;
+            if (ax - bx).hypot(ay - by) < ABSOLUTE_FLOOR_MM {
+                continue;
+            }
+            let mid = [
+                0.5 * (ends[0][0] + ends[1][0]),
+                0.5 * (ends[0][1] + ends[1][1]),
+                0.5 * (ends[0][2] + ends[1][2]),
+            ];
+            let pm = projected_with_depth(view.plane, mid);
+
+            // Detect smooth fillet / cylinder tessellation edges via adjacent triangle normals.
+            let mut is_fillet = false;
+            let mut adj_normals: Vec<[f64; 3]> = Vec::new();
+            for (ti, tri) in elem.world_tris.iter().enumerate() {
+                if triangle_contains_edge(*tri, *ends, 0.25)
+                    && let Some(&n) = elem.normals.get(ti)
+                    && (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) > 0.5
+                {
+                    adj_normals.push(n);
+                }
+            }
+            if adj_normals.len() >= 2 {
+                let mut min_dot = 1.0_f64;
+                let mut has_pos = false;
+                let mut has_neg = false;
+                let mut has_grazing = false;
+                let mut has_steep = false;
+                for &n in &adj_normals {
+                    let vd = n[0] * view_dir[0] + n[1] * view_dir[1] + n[2] * view_dir[2];
+                    if vd > 0.02 {
+                        has_pos = true;
+                    } else if vd < -0.02 {
+                        has_neg = true;
+                    }
+                    if vd.abs() <= 0.05 {
+                        has_grazing = true;
+                    } else if vd.abs() > 0.15 {
+                        has_steep = true;
+                    }
+                }
+                for i in 0..adj_normals.len() {
+                    for j in (i + 1)..adj_normals.len() {
+                        if let (Some(&ni), Some(&nj)) = (adj_normals.get(i), adj_normals.get(j)) {
+                            let d = ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2];
+                            min_dot = min_dot.min(d);
+                        }
+                    }
+                }
+                let is_silhouette = (has_pos && has_neg) || (has_grazing && has_steep);
+                if min_dot > FILLET_COS_THRESHOLD && !is_silhouette {
+                    is_fillet = true;
+                }
+            }
+
+            let category = if is_fillet {
+                EdgeCategory::Fillet
+            } else if is_occluded_by_triangles(pm, &elem.tris) {
+                EdgeCategory::OwnHidden
+            } else {
+                let mut occluded_by_other = false;
+                for (oidx, other) in prepared.iter().enumerate() {
+                    if oidx == idx {
+                        continue;
+                    }
+                    if pm[2] + 0.5 >= other.max_depth {
+                        continue;
+                    }
+                    let [ox0, oy0, ox1, oy1] = other.bbox2d;
+                    if pm[0] < ox0 - 0.1
+                        || pm[0] > ox1 + 0.1
+                        || pm[1] < oy0 - 0.1
+                        || pm[1] > oy1 + 0.1
+                    {
+                        continue;
+                    }
+                    if is_occluded_by_triangles(pm, &other.tris) {
+                        occluded_by_other = true;
+                        break;
+                    }
+                }
+                if occluded_by_other {
+                    EdgeCategory::Hidden
+                } else {
+                    EdgeCategory::Visible
+                }
+            };
+
+            let edge = ProjectedEdge {
+                feature: fid.clone(),
+                paper_mm,
+            };
+            let mut merged = false;
+            for (existing, existing_cat) in &mut per_elem {
+                if segments_coincide_2d(existing.paper_mm, edge.paper_mm, 0.05) {
+                    if category.rank() > existing_cat.rank() {
+                        *existing_cat = category;
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                per_elem.push((edge, category));
+            }
+        }
+        for (edge, cat) in per_elem {
+            all_out.push((elem.id, edge, cat));
+        }
+    }
+    Ok(all_out)
+}
+
+fn view_direction(plane: Plane) -> [f64; 3] {
+    match plane {
+        Plane::Top => [0.0, 0.0, 1.0],
+        Plane::Front => [0.0, -1.0, 0.0],
+        Plane::Right => [1.0, 0.0, 0.0],
+    }
+}
+
+fn triangle_normal(tri: [[f64; 3]; 3]) -> [f64; 3] {
+    let ab = [
+        tri[1][0] - tri[0][0],
+        tri[1][1] - tri[0][1],
+        tri[1][2] - tri[0][2],
+    ];
+    let ac = [
+        tri[2][0] - tri[0][0],
+        tri[2][1] - tri[0][1],
+        tri[2][2] - tri[0][2],
+    ];
+    let nx = ab[1] * ac[2] - ab[2] * ac[1];
+    let ny = ab[2] * ac[0] - ab[0] * ac[2];
+    let nz = ab[0] * ac[1] - ab[1] * ac[0];
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len > 1e-9 {
+        [nx / len, ny / len, nz / len]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+fn point_on_segment_3d(p: [f64; 3], seg: [[f64; 3]; 2], tol: f64) -> bool {
+    let dx = seg[1][0] - seg[0][0];
+    let dy = seg[1][1] - seg[0][1];
+    let dz = seg[1][2] - seg[0][2];
+    let len_sq = dx * dx + dy * dy + dz * dz;
+    if len_sq < 1e-9 {
+        return false;
+    }
+    let t = ((p[0] - seg[0][0]) * dx + (p[1] - seg[0][1]) * dy + (p[2] - seg[0][2]) * dz) / len_sq;
+    if !(-0.02..=1.02).contains(&t) {
+        return false;
+    }
+    let cx = seg[0][0] + t * dx - p[0];
+    let cy = seg[0][1] + t * dy - p[1];
+    let cz = seg[0][2] + t * dz - p[2];
+    (cx * cx + cy * cy + cz * cz) <= tol * tol
+}
+
+fn triangle_contains_edge(tri: [[f64; 3]; 3], edge: [[f64; 3]; 2], tol: f64) -> bool {
+    let mut hits = 0u8;
+    for v in tri {
+        if point_on_segment_3d(v, edge, tol) {
+            hits += 1;
+        }
+    }
+    hits >= 2
+}
+
+/// Projects any supported steel part into `view`'s paper space and classifies each edge as
+/// `hidden = true` (internal or occluded behind a nearer face of the same part) or
+/// `hidden = false` (visible outer contour / front edge).
+pub fn resolve_part_view_classified(
+    element: ElementId,
+    view: &ViewSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<(ProjectedEdge, bool)>, CommandError> {
+    let classified = resolve_parts_view_classified(&[element], view, snapshot)?;
+    Ok(classified
+        .into_iter()
+        .filter(|(_, _, cat)| *cat != EdgeCategory::Fillet)
+        .map(|(_, edge, cat)| (edge, cat != EdgeCategory::Visible))
+        .collect())
+}
+
+fn projected_with_depth(plane: Plane, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    match plane {
+        Plane::Top => [x, y, z],
+        Plane::Front => [x, z, -y],
+        Plane::Right => [y, z, x],
+    }
+}
+
+fn is_occluded_by_triangles(pt: [f64; 3], tris: &[[[f64; 3]; 3]]) -> bool {
+    let [px, py, pd] = pt;
+    for &[a, b, c] in tris {
+        let min_x = a[0].min(b[0]).min(c[0]) - 0.1;
+        let max_x = a[0].max(b[0]).max(c[0]) + 0.1;
+        if px < min_x || px > max_x {
+            continue;
+        }
+        let min_y = a[1].min(b[1]).min(c[1]) - 0.1;
+        let max_y = a[1].max(b[1]).max(c[1]) + 0.1;
+        if py < min_y || py > max_y {
+            continue;
+        }
+        let denom = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+        if denom.abs() < 1e-6 {
+            continue;
+        }
+        let w0 = ((b[1] - c[1]) * (px - c[0]) + (c[0] - b[0]) * (py - c[1])) / denom;
+        let w1 = ((c[1] - a[1]) * (px - c[0]) + (a[0] - c[0]) * (py - c[1])) / denom;
+        let w2 = 1.0 - w0 - w1;
+        if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+            let tri_d = w0 * a[2] + w1 * b[2] + w2 * c[2];
+            if tri_d > pd + 0.5 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segments_coincide_2d(a: [[f64; 2]; 2], b: [[f64; 2]; 2], tol: f64) -> bool {
+    let same_dir = (a[0][0] - b[0][0]).hypot(a[0][1] - b[0][1]) <= tol
+        && (a[1][0] - b[1][0]).hypot(a[1][1] - b[1][1]) <= tol;
+    let rev_dir = (a[0][0] - b[1][0]).hypot(a[0][1] - b[1][1]) <= tol
+        && (a[1][0] - b[0][0]).hypot(a[1][1] - b[0][1]) <= tol;
+    same_dir || rev_dir
+}
+
+fn element_world_triangles(
+    snapshot: &ViewSnapshot,
+    entry: &crate::query::snapshot::ElementEntry,
+) -> Vec<[[f64; 3]; 3]> {
+    let Some(mesh) = snapshot.mesh_at(entry.full.mesh_slot) else {
+        return Vec::new();
+    };
+    let bytes = mesh.bytes();
+    let Ok(v) = usize::try_from(mesh.vertex_count()) else {
+        return Vec::new();
+    };
+    let Ok(t) = usize::try_from(mesh.triangle_count()) else {
+        return Vec::new();
+    };
+    let Some(v_bytes) = v.checked_mul(24) else {
+        return Vec::new();
+    };
+    let Some(indices_at) = 32usize.checked_add(v_bytes) else {
+        return Vec::new();
+    };
+    let mut positions = Vec::with_capacity(v);
+    for i in 0..v {
+        let mut p = [0.0; 3];
+        for (axis, coord) in p.iter_mut().enumerate() {
+            let at = 32 + i * 24 + axis * 8;
+            let Some(slice) = bytes.get(at..at + 8) else {
+                return Vec::new();
+            };
+            let Ok(arr) = slice.try_into() else {
+                return Vec::new();
+            };
+            *coord = f64::from_le_bytes(arr);
+        }
+        let r = rotate_quat(p, entry.orientation_xyzw);
+        positions.push([
+            r[0] + entry.placement_mm[0],
+            r[1] + entry.placement_mm[1],
+            r[2] + entry.placement_mm[2],
+        ]);
+    }
+    let mut tris = Vec::with_capacity(t);
+    for i in 0..t {
+        let at = indices_at + i * 12;
+        let Some(sa) = bytes.get(at..at + 4).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let Some(sb) = bytes.get(at + 4..at + 8).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let Some(sc) = bytes.get(at + 8..at + 12).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let ia = u32::from_le_bytes(sa) as usize;
+        let ib = u32::from_le_bytes(sb) as usize;
+        let ic = u32::from_le_bytes(sc) as usize;
+        if let (Some(&pa), Some(&pb), Some(&pc)) =
+            (positions.get(ia), positions.get(ib), positions.get(ic))
+        {
+            tris.push([pa, pb, pc]);
+        }
+    }
+    tris
+}
+
+fn rotate_quat(v: [f64; 3], q: [f64; 4]) -> [f64; 3] {
+    let [qx, qy, qz, qw] = q;
+    let tx = 2.0 * (qy * v[2] - qz * v[1]);
+    let ty = 2.0 * (qz * v[0] - qx * v[2]);
+    let tz = 2.0 * (qx * v[1] - qy * v[0]);
+    [
+        v[0] + qw * tx + (qy * tz - qz * ty),
+        v[1] + qw * ty + (qz * tx - qx * tz),
+        v[2] + qw * tz + (qx * ty - qy * tx),
+    ]
+}
+
+/// Clips any supported steel part (beam, column, or plate) against `section`'s cut plane,
+/// returning its visible edges and closed cut contour in paper millimetres.
+pub fn resolve_part_section(
+    element: ElementId,
+    section: &SectionSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    resolve_part_section_with_depth(element, section, None, 0.0, snapshot)
+}
+
+/// Clips any supported steel part against `section`'s cut plane and Tekla-style depth slab
+/// `[-depth_behind_mm, +depth_forward_mm]` (model millimetres along the viewing direction;
+/// `None` forward depth means unlimited).
+pub fn resolve_part_section_with_depth(
+    element: ElementId,
+    section: &SectionSpec,
+    depth_forward_mm: Option<f64>,
+    depth_behind_mm: f64,
+    snapshot: &ViewSnapshot,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    let Some(world) = any_part_world_edges(element, snapshot) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let min_d = -depth_behind_mm.max(0.0);
+    let max_d = depth_forward_mm
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(f64::INFINITY);
+    let (edges, crossings) = section_member_slab(section, world, min_d, max_d)?;
+    Ok((edges, cut_contour(crossings)))
+}
+
+/// Magnifies any supported steel part from `parent` inside `detail`'s circular region.
+pub fn resolve_part_detail(
+    element: ElementId,
+    parent: &ViewSpec,
+    detail: &DetailSpec,
+    snapshot: &ViewSnapshot,
+) -> Result<Vec<ProjectedEdge>, CommandError> {
+    let parent_edges = resolve_part_view(element, parent, snapshot)?;
+    let ratio = parent.scale_denominator / detail.scale_denominator;
+    let [cx, cy] = detail.center_paper_mm;
+    let [ox, oy] = detail.paper_origin_mm;
+    let mut mapped = Vec::new();
+    for edge in parent_edges {
+        let Some([a, b]) = clip_disk_segment(
+            edge.paper_mm[0],
+            edge.paper_mm[1],
+            detail.center_paper_mm,
+            detail.radius_mm,
+        ) else {
+            continue;
+        };
+        let to_detail = |[x, y]: [f64; 2]| bounded([ox + (x - cx) * ratio, oy + (y - cy) * ratio]);
+        mapped.push(ProjectedEdge {
+            feature: edge.feature,
+            paper_mm: [to_detail(a)?, to_detail(b)?],
+        });
+    }
+    Ok(mapped)
+}
+
+/// Interactive drawing views (plates with bolt holes, fitted members) admit up to 512 boundary edges
+/// while frozen D01–D05 `member_edges` keeps `BOUNDARY_WIREFRAME_BUDGET = 64`.
+const INTERACTIVE_BOUNDARY_BUDGET: usize = 512;
+
+fn any_part_world_edges(element: ElementId, snapshot: &ViewSnapshot) -> Option<MemberEdges> {
+    let owner = snapshot.element(&element)?;
+    match BodyKind::of(owner.kind)? {
+        BodyKind::Member => {
+            if BoxFeatures::world(snapshot, owner).is_none()
+                && let Ok(boundary) = face_boundary_edges(owner, snapshot)
+                && boundary.len() <= INTERACTIVE_BOUNDARY_BUDGET
+            {
+                return Some(boundary);
+            }
+            match member_edges(element, snapshot).ok()? {
+                MemberWireframe::Box(edges) | MemberWireframe::Boundary(edges) => Some(edges),
+            }
+        }
+        BodyKind::Plate => {
+            if BoxFeatures::world(snapshot, owner).is_none()
+                && let Ok(boundary) = face_boundary_edges(owner, snapshot)
+                && boundary.len() <= INTERACTIVE_BOUNDARY_BUDGET
+            {
+                return Some(boundary);
+            }
+            let features = list_features(snapshot, &element).ok()?;
+            let mut edges = Vec::with_capacity(12);
+            for id in features
+                .into_iter()
+                .filter(|id| id.kind() == FeatureKind::Edge)
+            {
+                let found = lookup_feature(snapshot, &id.to_string()).ok()?;
+                let FeatureGeometry::Edge { ends, .. } = found.world else {
+                    continue;
+                };
+                edges.push((id, ends));
+            }
+            (!edges.is_empty()).then_some(edges)
+        }
+        _ => None,
+    }
+}
+
 /// Resolves one placed or primary view of an admitted document from its exact pinned snapshot:
 /// the view shows exactly what its basis shows over the captured source, nothing more. A view
 /// outside the document refuses; a stale snapshot refuses before geometry; missing or
@@ -651,6 +1190,51 @@ fn cut_contour(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
             .then(p[1].total_cmp(&q[1]))
     });
     points
+}
+
+/// Clips one member wireframe against a section depth slab `[min_depth, max_depth]` along the
+/// viewing direction while collecting cut-plane (`depth == 0`) crossings.
+fn section_member_slab(
+    section: &SectionSpec,
+    world: MemberEdges,
+    min_depth: f64,
+    max_depth: f64,
+) -> Result<(Vec<ProjectedEdge>, Vec<[f64; 2]>), CommandError> {
+    let mut edges = Vec::with_capacity(world.len());
+    let mut crossings = Vec::new();
+    for (id, ends) in world {
+        let [a, b] = ends;
+        let (da, db) = (section_depth(section, a), section_depth(section, b));
+        if da < 0.0 && db >= 0.0 || da >= 0.0 && db < 0.0 {
+            let t = da / (da - db);
+            let crossing = world_lerp(a, b, t);
+            crossings.push(paper_section(section, crossing)?);
+        }
+        // Clip 1D interval `d(t) = da + t * (db - da)` against `[min_depth, max_depth]`.
+        let dd = db - da;
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        if dd.abs() < 1e-12 {
+            if da < min_depth || da > max_depth {
+                continue;
+            }
+        } else {
+            let ta = (min_depth - da) / dd;
+            let tb = (max_depth - da) / dd;
+            let (lo, hi) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            t0 = t0.max(lo);
+            t1 = t1.min(hi);
+            if t0 > t1 {
+                continue;
+            }
+        }
+        let from = world_lerp(a, b, t0);
+        let to = world_lerp(a, b, t1);
+        edges.push(ProjectedEdge {
+            feature: id,
+            paper_mm: [paper_section(section, from)?, paper_section(section, to)?],
+        });
+    }
+    Ok((edges, crossings))
 }
 
 /// One member's visible-half edges and cut-contour crossings under one section: the same

@@ -149,6 +149,31 @@ pub(super) fn write_page(
     title: &str,
     keywords: &str,
 ) -> Result<Vec<u8>, CommandError> {
+    write_page_capped(
+        width_mm,
+        height_mm,
+        paths,
+        fills,
+        origin_mm,
+        title,
+        keywords,
+        MAX_PDF_BYTES,
+    )
+}
+
+/// Same as [`write_page`] with a caller-supplied byte ceiling for extended sheets that
+/// carry dense vector tables or annotations.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_page_capped(
+    width_mm: f64,
+    height_mm: f64,
+    paths: &[PagePath],
+    fills: &[PageFill],
+    origin_mm: [f64; 2],
+    title: &str,
+    keywords: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CommandError> {
     let content = content_stream(paths, fills, origin_mm);
     let objects = [
         String::from("<< /Type /Catalog /Pages 2 0 R >>"),
@@ -184,7 +209,7 @@ pub(super) fn write_page(
     pdf.push_str(&format!(
         "trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n{start_xref}\n%%EOF\n"
     ));
-    if pdf.len() > MAX_PDF_BYTES {
+    if pdf.len() > max_bytes {
         return Err(CommandError::new(
             ErrorCode::LimitExceeded,
             "drawing_pdf",

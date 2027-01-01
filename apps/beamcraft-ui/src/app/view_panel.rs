@@ -528,6 +528,7 @@ impl App {
     /// view opened before comes back as the user left it; its render mode, grid guides, hidden
     /// kinds and, for a plan or an elevation, plane (the input frame) come from the view.
     pub(crate) fn activate_view(&mut self, id: Option<Uuid7>) {
+        self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
         let default = self.default_view_id();
         let id = id.or(default);
         if self.views.active_pane().is_some_and(|p| p.view == id) {
@@ -1558,8 +1559,10 @@ impl App {
     pub(crate) fn view_browser(&mut self, ui: &mut egui::Ui) {
         use crate::views::BrowserTab;
         let palette = theme::Palette::current(ui);
-        // Every tab keeps the panel as wide as the Views tab has made it.
-        ui.set_min_width(ui.available_width());
+        // Every tab keeps the exact width chosen by the user — never grows or jumps on tab switch.
+        let panel_width = ui.available_width();
+        ui.set_min_width(panel_width);
+        ui.set_max_width(panel_width);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, icon, label) in [
@@ -1573,13 +1576,16 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        if self.views.tab != BrowserTab::Views {
-            ui.label(
-                egui::RichText::new("Not listed in this browser yet.")
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-            return;
+        match self.views.tab {
+            BrowserTab::Views => {}
+            BrowserTab::Drawings => {
+                self.drawings_browser_tab(ui);
+                return;
+            }
+            BrowserTab::Schedules => {
+                self.schedules_browser_tab(ui);
+                return;
+            }
         }
         // One row: the search field, then the new-folder button and the filter menu. A filter
         // that is on lights the funnel, so a short list never looks like a missing view.

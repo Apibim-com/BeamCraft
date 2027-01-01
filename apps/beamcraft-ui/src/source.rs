@@ -218,6 +218,7 @@ pub fn reload_source(
         scene,
         definitions: Ok(Definitions::default()),
         grids: Ok(crate::grid::GridScene::default()),
+        part_details: Vec::new(),
         foreign,
         timing: RefreshTiming {
             processes: 1,
@@ -278,6 +279,8 @@ pub struct Reloaded {
     pub definitions: Result<Definitions, ToolError>,
     /// Grid guides from the same pinned revision as the snapshot.
     pub grids: Result<crate::grid::GridScene, ToolError>,
+    /// Pre-read part details of the same pinned revision for instant 3D selection.
+    pub part_details: Vec<crate::props::Details>,
     /// The body facts of a received IFC file (`None`: nothing new — a store refresh, or the
     /// same source snapshot again). `Err`: the facts could not be read; the window keeps its
     /// picture and says why.
@@ -318,7 +321,7 @@ fn refresh(
         let control = view_control()?;
         Ok::<_, Error>((executable, control))
     };
-    let (scene, definitions, grids) = match worker() {
+    let (scene, definitions, grids, part_details) = match worker() {
         Ok((executable, control)) => match beamcraft_commands::worker::refresh_store_at(
             &executable,
             &store.to_string_lossy(),
@@ -333,6 +336,11 @@ fn refresh(
                     overlay,
                     grids.iter().flat_map(|g| g.bolt_faults.keys().copied()),
                 );
+                let part_details = refresh
+                    .part_details
+                    .into_iter()
+                    .map(crate::props::Details::from)
+                    .collect();
                 (
                     refresh
                         .snapshot
@@ -343,6 +351,7 @@ fn refresh(
                         .map(Definitions::from_catalog)
                         .map_err(ToolError::from),
                     grids,
+                    part_details,
                 )
             }
             Ok(None) => (
@@ -352,6 +361,7 @@ fn refresh(
                     "the store has no revision yet",
                 )),
                 Ok(crate::grid::GridScene::default()),
+                Vec::new(),
             ),
             Err(failure) => {
                 let definitions = ToolError::local(failure.code.as_str(), failure.message.clone());
@@ -359,6 +369,7 @@ fn refresh(
                     Err(worker_error(failure)),
                     Err(definitions),
                     Ok(crate::grid::GridScene::default()),
+                    Vec::new(),
                 )
             }
         },
@@ -368,6 +379,7 @@ fn refresh(
                 Err(error),
                 Err(definitions),
                 Ok(crate::grid::GridScene::default()),
+                Vec::new(),
             )
         }
     };
@@ -375,6 +387,7 @@ fn refresh(
         scene,
         definitions,
         grids,
+        part_details,
         foreign: None,
         timing: RefreshTiming {
             processes: 1,

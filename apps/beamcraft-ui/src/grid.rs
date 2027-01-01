@@ -814,6 +814,8 @@ pub struct GridScene {
     pub part_classes: std::collections::BTreeMap<ElementId, i32>,
     /// What is wrong with each bolt group whose bolts are too short for their pack.
     pub bolt_faults: std::collections::BTreeMap<ElementId, String>,
+    /// Approved numbering marks (A09) per part or assembly from the same inspection (#846).
+    pub part_marks: std::collections::BTreeMap<ElementId, String>,
 }
 
 pub(crate) struct GridDisplay {
@@ -889,6 +891,11 @@ impl GridScene {
                     );
                     (short.id, text)
                 })
+                .collect(),
+            part_marks: guides
+                .marks
+                .into_iter()
+                .map(|entry| (entry.id, entry.mark))
                 .collect(),
             ..Self::default()
         };

@@ -83,6 +83,9 @@ pub struct AssemblyView {
     pub main: Option<ElementId>,
     /// Its own numbering series, as prefix and start number.
     pub series: Option<(String, u32)>,
+    /// Approved assembly mark from numbering (A09), when stored on the assembly.
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 /// One assembly editing operation accepted by both front ends.
@@ -284,6 +287,8 @@ struct Model {
     names: BTreeMap<ElementId, String>,
     /// The assemblies with a numbering series of their own.
     series: BTreeMap<ElementId, (String, u32)>,
+    /// Approved assembly marks from numbering (A09).
+    marks: BTreeMap<ElementId, String>,
     /// Every element identity, whatever its kind.
     ids: Vec<ElementId>,
 }
@@ -320,10 +325,22 @@ fn model_of(request: &OpenRequest, control: &Control) -> Result<Model, Refusal> 
             Some((p.path.as_str(), id))
         })
         .collect();
+    let marks = crate::numbering_approval::marks_of_prims(&prims)?
+        .into_iter()
+        .map(|stored| {
+            (
+                stored.id,
+                stored
+                    .mark
+                    .text(beamcraft_engine::numbering::GroupKind::Assembly),
+            )
+        })
+        .collect();
     let mut model = Model {
         membership: Membership::default(),
         names: BTreeMap::new(),
         series: BTreeMap::new(),
+        marks,
         ids: by_path.values().copied().collect(),
     };
     for prim in &prims {
@@ -394,6 +411,7 @@ fn views(model: &Model) -> Vec<AssemblyView> {
             parts: model.membership.parts(&id),
             main: model.membership.main_part(&id),
             series: model.series.get(&id).cloned(),
+            mark: model.marks.get(&id).cloned(),
         })
         .collect()
 }

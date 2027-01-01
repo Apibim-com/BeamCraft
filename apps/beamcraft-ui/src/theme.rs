@@ -524,6 +524,46 @@ pub enum Icon {
     Reference,
     /// A repeated 2x2 grid of parts: linear and polar arrays.
     Array,
+    /// Smart aligned / continuous chain dimension with witness lines and ticks.
+    DimAligned,
+    /// Horizontal linear dimension with vertical witness lines and ticks.
+    DimHorizontal,
+    /// Vertical linear dimension with horizontal witness lines and ticks.
+    DimVertical,
+    /// Angular dimension between two intersecting rays with an arc.
+    DimAngular,
+    /// Radial / diameter dimension on a circular hole or arc.
+    DimRadial,
+    /// Grid-to-grid dimension chain spanning structural grid axes.
+    DimGrid,
+    /// Overall exterior dimension brackets around a view.
+    DimOverall,
+    /// Cutting plane dash-dot line with two directional arrows: section view.
+    SectionCut,
+    /// Dashed detail callout circle linked to a magnified bubble.
+    DetailCallout,
+    /// Steel profile elevation with dashed interior hidden lines.
+    HiddenLines,
+    /// Rolled-section flange-to-web fillet radius curve.
+    FilletLines,
+    /// Half-shaded contrast circle: color / grayscale / black-and-white mode.
+    ColorMode,
+    /// Horizontal landscape drawing sheet with inner border and title block.
+    LandscapeSheet,
+    /// Vertical portrait drawing sheet with inner border and title block.
+    PortraitSheet,
+    /// Multiple fanned-out leader tags: automatic / batch part marks.
+    AutoMarks,
+    /// Summary bill-of-materials table with highlighted total row.
+    BomTable,
+    /// Compact table grid with top-left placement crosshair.
+    PlaceTable,
+    /// Sheet containing a single steel member outline (W drawing).
+    SinglePartDrawing,
+    /// Sheet containing a multi-part bolted assembly outline (A drawing).
+    AssemblyDrawing,
+    /// Sheet containing a structural grid plan (GA drawing).
+    GaDrawing,
 }
 
 #[derive(Clone, Copy)]
@@ -1257,6 +1297,286 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, line: Color32) {
                 [16.4, 18.0],
             ]);
             polyline(&[[19.0, 5.0], [19.0, 11.0], [13.0, 11.0]]);
+        }
+        Icon::DimAligned => {
+            // Inclined measured bar + parallel witness lines + continuous dimension line with 3 ticks.
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            polyline(&[[8.0, 20.0], [20.0, 8.0]]);
+            // Witness lines perpendicular to the diagonal.
+            painter.line_segment([at([8.5, 19.5]), at([4.0, 15.0])], thin);
+            painter.line_segment([at([14.0, 14.0]), at([9.5, 9.5])], thin);
+            painter.line_segment([at([19.5, 8.5]), at([15.0, 4.0])], thin);
+            // Dimension chain line.
+            polyline(&[[3.5, 16.5], [16.5, 3.5]]);
+            // Crisp vertical/horizontal ticks at the 3 chain stations.
+            for p in [[5.0, 15.0], [10.5, 9.5], [15.5, 4.5]] {
+                polyline(&[[p[0], p[1] - 2.0], [p[0], p[1] + 2.0]]);
+            }
+        }
+        Icon::DimHorizontal => {
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            // Base part strip.
+            shade(
+                &[[4.5, 16.0], [19.5, 16.0], [19.5, 19.5], [4.5, 19.5]],
+                0.25,
+            );
+            // Witness lines.
+            painter.line_segment([at([4.5, 15.0]), at([4.5, 6.0])], thin);
+            painter.line_segment([at([19.5, 15.0]), at([19.5, 6.0])], thin);
+            // Dimension line + 45-degree ticks.
+            polyline(&[[2.5, 8.5], [21.5, 8.5]]);
+            polyline(&[[3.0, 10.5], [6.0, 6.5]]);
+            polyline(&[[18.0, 10.5], [21.0, 6.5]]);
+        }
+        Icon::DimVertical => {
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            // Side part strip.
+            shade(
+                &[[16.0, 4.5], [19.5, 4.5], [19.5, 19.5], [16.0, 19.5]],
+                0.25,
+            );
+            // Witness lines.
+            painter.line_segment([at([15.0, 4.5]), at([6.0, 4.5])], thin);
+            painter.line_segment([at([15.0, 19.5]), at([6.0, 19.5])], thin);
+            // Dimension line + 45-degree ticks.
+            polyline(&[[8.5, 2.5], [8.5, 21.5]]);
+            polyline(&[[6.5, 6.0], [10.5, 3.0]]);
+            polyline(&[[6.5, 21.0], [10.5, 18.0]]);
+        }
+        Icon::DimAngular => {
+            // Two rays meeting at lower-left vertex + circular dimension arc.
+            polyline(&[[20.0, 19.0], [4.5, 19.0], [15.0, 4.5]]);
+            let mut arc = Vec::with_capacity(9);
+            let r = 9.5_f32;
+            for i in 0..=8 {
+                let t = i as f32 / 8.0;
+                let ang = -t * 0.94;
+                arc.push([4.5 + r * ang.cos(), 19.0 + r * ang.sin()]);
+            }
+            polyline(&arc);
+            painter.circle_filled(at([14.0, 19.0]), 1.3 * scale, line);
+            painter.circle_filled(at([10.1, 11.3]), 1.3 * scale, line);
+        }
+        Icon::DimRadial => {
+            // Circle with centre crosshair + radius arrow extending to a short shelf.
+            painter.circle_stroke(at([10.5, 13.5]), 6.5 * scale, stroke);
+            painter.circle_filled(at([10.5, 13.5]), 1.2 * scale, line);
+            polyline(&[[10.5, 13.5], [18.5, 5.5], [21.5, 5.5]]);
+            polyline(&[[12.8, 8.8], [15.1, 8.9], [15.0, 11.2]]);
+        }
+        Icon::DimGrid => {
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            // Two structural grid bubbles + vertical axes + dimension string at top.
+            painter.circle_stroke(at([7.0, 18.5]), 2.5 * scale, stroke);
+            painter.circle_stroke(at([17.0, 18.5]), 2.5 * scale, stroke);
+            painter.line_segment([at([7.0, 16.0]), at([7.0, 4.5])], thin);
+            painter.line_segment([at([17.0, 16.0]), at([17.0, 4.5])], thin);
+            polyline(&[[4.0, 7.0], [20.0, 7.0]]);
+            polyline(&[[5.5, 8.5], [8.5, 5.5]]);
+            polyline(&[[15.5, 8.5], [18.5, 5.5]]);
+        }
+        Icon::DimOverall => {
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            shade(&[[4.5, 9.5], [14.5, 9.5], [14.5, 19.5], [4.5, 19.5]], 0.2);
+            // Top overall dim.
+            painter.line_segment([at([4.5, 9.0]), at([4.5, 4.0])], thin);
+            painter.line_segment([at([14.5, 9.0]), at([14.5, 4.0])], thin);
+            polyline(&[[3.5, 5.5], [15.5, 5.5]]);
+            // Right overall dim.
+            painter.line_segment([at([15.0, 9.5]), at([20.0, 9.5])], thin);
+            painter.line_segment([at([15.0, 19.5]), at([20.0, 19.5])], thin);
+            polyline(&[[18.5, 8.5], [18.5, 20.5]]);
+        }
+        Icon::SectionCut => {
+            // Vertical cutting plane dash-dot line with two crisp viewing arrows.
+            painter.extend(egui::Shape::dashed_line(
+                &[at([10.0, 3.5]), at([10.0, 20.5])],
+                stroke,
+                3.2 * scale,
+                1.8 * scale,
+            ));
+            // Top arrow pointing right.
+            polyline(&[[10.0, 5.0], [18.5, 5.0]]);
+            polyline(&[[15.5, 3.0], [18.5, 5.0], [15.5, 7.0]]);
+            // Bottom arrow pointing right.
+            polyline(&[[10.0, 19.0], [18.5, 19.0]]);
+            polyline(&[[15.5, 17.0], [18.5, 19.0], [15.5, 21.0]]);
+        }
+        Icon::DetailCallout => {
+            // Dashed detail circle + leader to solid magnified callout bubble.
+            let n = 16usize;
+            for i in (0..n).step_by(2) {
+                let a0 = (i as f32 / n as f32) * std::f32::consts::TAU;
+                let a1 = ((i + 1) as f32 / n as f32) * std::f32::consts::TAU;
+                polyline(&[
+                    [9.5 + 5.2 * a0.cos(), 14.5 + 5.2 * a0.sin()],
+                    [9.5 + 5.2 * a1.cos(), 14.5 + 5.2 * a1.sin()],
+                ]);
+            }
+            polyline(&[[13.2, 10.8], [16.0, 8.0]]);
+            painter.circle_stroke(at([18.2, 5.8]), 3.0 * scale, stroke);
+        }
+        Icon::HiddenLines => {
+            // 2D member elevation with dashed interior web / hidden lines.
+            painter.rect_stroke(
+                Rect::from_min_max(at([3.5, 6.0]), at([20.5, 18.0])),
+                0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let dash = Stroke::new((1.15 * scale).max(1.0), line.gamma_multiply(0.85));
+            painter.extend(egui::Shape::dashed_line(
+                &[at([4.5, 10.2]), at([19.5, 10.2])],
+                dash,
+                2.5 * scale,
+                1.8 * scale,
+            ));
+            painter.extend(egui::Shape::dashed_line(
+                &[at([4.5, 13.8]), at([19.5, 13.8])],
+                dash,
+                2.5 * scale,
+                1.8 * scale,
+            ));
+        }
+        Icon::FilletLines => {
+            // Rolled flange-web L-corner with concave fillet arc and radius indicator.
+            polyline(&[[4.5, 4.5], [19.5, 4.5]]);
+            polyline(&[[4.5, 4.5], [4.5, 19.5]]);
+            // Inner contour with smooth concave fillet curve.
+            polyline(&[
+                [19.5, 8.5],
+                [14.5, 8.5],
+                [11.8, 9.2],
+                [9.8, 10.8],
+                [8.9, 13.0],
+                [8.5, 15.0],
+                [8.5, 19.5],
+            ]);
+            // Radius tick pointing to arc.
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            painter.line_segment([at([16.5, 16.5]), at([10.5, 10.5])], thin);
+            painter.circle_filled(at([16.5, 16.5]), 1.2 * scale, line);
+        }
+        Icon::ColorMode => {
+            // Contrast circle: left half filled, right half open.
+            painter.circle_stroke(at([12.0, 12.0]), 7.5 * scale, stroke);
+            let mut half = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let a = std::f32::consts::FRAC_PI_2 + (i as f32 / 10.0) * std::f32::consts::PI;
+                half.push([12.0 + 7.2 * a.cos(), 12.0 + 7.2 * a.sin()]);
+            }
+            shade(&half, 0.55);
+        }
+        Icon::LandscapeSheet => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([2.5, 5.5]), at([21.5, 18.5])),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            shade(
+                &[[13.5, 14.0], [20.5, 14.0], [20.5, 17.5], [13.5, 17.5]],
+                0.35,
+            );
+            polyline(&[[5.0, 10.0], [12.0, 10.0]]);
+        }
+        Icon::PortraitSheet => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([5.5, 2.5]), at([18.5, 21.5])),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            shade(
+                &[[11.0, 17.0], [17.5, 17.0], [17.5, 20.5], [11.0, 20.5]],
+                0.35,
+            );
+            polyline(&[[8.0, 8.0], [15.5, 8.0]]);
+        }
+        Icon::AutoMarks => {
+            // Two fanned-out part marks with tag boxes.
+            painter.circle_filled(at([5.0, 18.5]), 1.4 * scale, line);
+            polyline(&[[5.0, 18.5], [9.0, 10.5], [19.5, 10.5]]);
+            shade(
+                &[[11.0, 6.0], [19.5, 6.0], [19.5, 10.5], [11.0, 10.5]],
+                0.25,
+            );
+            painter.circle_filled(at([7.5, 19.5]), 1.4 * scale, line);
+            polyline(&[[7.5, 19.5], [11.5, 15.5], [20.5, 15.5]]);
+            shade(
+                &[[13.0, 12.5], [20.5, 12.5], [20.5, 15.5], [13.0, 15.5]],
+                0.2,
+            );
+        }
+        Icon::BomTable => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([3.5, 4.0]), at([20.5, 20.0])),
+                0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            shade(&[[3.5, 4.0], [20.5, 4.0], [20.5, 8.0], [3.5, 8.0]], 0.35);
+            shade(&[[3.5, 16.0], [20.5, 16.0], [20.5, 20.0], [3.5, 20.0]], 0.2);
+            polyline(&[[3.5, 12.0], [20.5, 12.0]]);
+            polyline(&[[11.0, 4.0], [11.0, 20.0]]);
+        }
+        Icon::PlaceTable => {
+            // Compact table with placement crosshair at upper-left.
+            polyline(&[[6.0, 3.5], [6.0, 9.5]]);
+            polyline(&[[3.0, 6.5], [9.0, 6.5]]);
+            painter.rect_stroke(
+                Rect::from_min_max(at([8.5, 8.5]), at([20.5, 19.5])),
+                0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            polyline(&[[8.5, 12.5], [20.5, 12.5]]);
+            polyline(&[[8.5, 16.0], [20.5, 16.0]]);
+            polyline(&[[14.5, 8.5], [14.5, 19.5]]);
+        }
+        Icon::SinglePartDrawing => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([2.5, 4.5]), at([21.5, 19.5])),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            // Single steel beam silhouette inside sheet.
+            shade(&[[5.5, 9.5], [18.5, 9.5], [18.5, 14.5], [5.5, 14.5]], 0.3);
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            painter.line_segment([at([5.5, 12.0]), at([18.5, 12.0])], thin);
+        }
+        Icon::AssemblyDrawing => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([2.5, 4.5]), at([21.5, 19.5])),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            // Bolted column + beam + gusset inside sheet.
+            shade(&[[6.5, 7.0], [9.5, 7.0], [9.5, 17.0], [6.5, 17.0]], 0.45);
+            shade(
+                &[[9.5, 10.0], [18.0, 10.0], [18.0, 13.0], [9.5, 13.0]],
+                0.25,
+            );
+            shade(&[[9.5, 13.0], [13.5, 13.0], [9.5, 16.5]], 0.55);
+        }
+        Icon::GaDrawing => {
+            painter.rect_stroke(
+                Rect::from_min_max(at([2.5, 4.5]), at([21.5, 19.5])),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let thin = Stroke::new((1.0 * scale).max(0.9), line.gamma_multiply(0.75));
+            // 2x2 structural grid plan inside sheet.
+            painter.line_segment([at([7.5, 6.5]), at([7.5, 17.5])], thin);
+            painter.line_segment([at([16.5, 6.5]), at([16.5, 17.5])], thin);
+            painter.line_segment([at([4.5, 9.0]), at([19.5, 9.0])], thin);
+            painter.line_segment([at([4.5, 15.0]), at([19.5, 15.0])], thin);
+            for p in [[7.5, 9.0], [16.5, 9.0], [7.5, 15.0], [16.5, 15.0]] {
+                painter.circle_filled(at(p), 1.4 * scale, line);
+            }
         }
     }
 }

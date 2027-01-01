@@ -147,6 +147,8 @@ pub struct Details {
     pub quantities: Quantities,
     /// The part's cuts, fittings, chamfers and holes, from the worker's reading (#851).
     pub fabrication: Vec<part_view::Fabrication>,
+    /// Approved numbering mark stored on the part (A09), when numbered (#846).
+    pub mark: Option<String>,
 }
 
 impl From<part_view::Part> for Details {
@@ -157,6 +159,7 @@ impl From<part_view::Part> for Details {
         let quantities = part.quantities;
         let mut details = Self {
             fabrication: part.fabrication,
+            mark: part.mark,
             id: part.id.to_string(),
             kind: String::new(),
             revision: part.revision.into(),
@@ -400,6 +403,7 @@ fn parse_details(id: &str, exit_code: Option<i32>, stdout: &[u8]) -> Result<Deta
         }
         return Ok(Details {
             fabrication: Vec::new(),
+            mark: None,
             id: id.to_owned(),
             kind,
             revision,

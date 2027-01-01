@@ -71,6 +71,97 @@ fn tab_width(ui: &egui::Ui, title: &str) -> f32 {
     (galley.size().x + 44.0).clamp(96.0, 200.0)
 }
 
+/// Draws one native document tab identically to 3D view tabs (`group_window`).
+/// Returns `(clicked, closed)`.
+fn paint_native_doc_tab(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    id_salt: &str,
+    title: &str,
+    x: &mut f32,
+    title_bar: egui::Rect,
+    active: bool,
+) -> (bool, bool) {
+    let palette = theme::Palette::current(ui);
+    let width = tab_width(ui, title);
+    let tab = egui::Rect::from_min_size(
+        pos2(*x, title_bar.min.y + 2.0),
+        vec2(width, (title_bar.height() - 2.0).max(16.0)),
+    );
+    *x += width + 2.0;
+    let close_x = if theme::TAB_CLOSE_LEADING {
+        tab.min.x + 12.0
+    } else {
+        tab.max.x - 12.0
+    };
+    let close_rect = egui::Rect::from_center_size(pos2(close_x, tab.center().y), vec2(16.0, 16.0));
+    let response = ui.interact(tab, egui::Id::unique(id_salt), egui::Sense::click());
+    let close = ui.interact(
+        close_rect,
+        egui::Id::unique((id_salt, "close")),
+        egui::Sense::click(),
+    );
+    let fill = if active {
+        palette.select
+    } else if response.hovered() {
+        palette.rule
+    } else {
+        palette.head
+    };
+    painter.rect_filled(
+        tab,
+        CornerRadius {
+            nw: 4,
+            ne: 4,
+            sw: 0,
+            se: 0,
+        },
+        fill,
+    );
+    if active {
+        painter.line_segment(
+            [
+                tab.left_top() + vec2(3.0, 0.5),
+                tab.right_top() + vec2(-3.0, 0.5),
+            ],
+            Stroke::new(2.0, palette.link),
+        );
+    }
+    let (text_rect, text_inset) = if theme::TAB_CLOSE_LEADING {
+        (
+            egui::Rect::from_min_max(pos2(close_rect.max.x + 2.0, tab.min.y), tab.max),
+            24.0,
+        )
+    } else {
+        (
+            egui::Rect::from_min_max(tab.min, pos2(close_rect.min.x - 2.0, tab.max.y)),
+            8.0,
+        )
+    };
+    let text = painter.with_clip_rect(text_rect.intersect(painter.clip_rect()));
+    text.text(
+        tab.left_center() + vec2(text_inset, 0.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(12.0),
+        if active { palette.text } else { palette.muted },
+    );
+    if close.hovered() {
+        painter.rect_filled(close_rect, 3, palette.rule);
+    }
+    let glyph = !theme::TAB_CLOSE_LEADING || response.hovered() || close.hovered();
+    if glyph {
+        let line = Stroke::new(1.0, palette.text);
+        let c = close_rect.center();
+        painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], line);
+        painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], line);
+    }
+    let closed = close.clicked() || response.middle_clicked();
+    let clicked = !closed && response.clicked();
+    response.on_hover_text(title);
+    (clicked, closed)
+}
+
 /// The twelve edges of an axis-aligned box: the selection outline of a body whose snapshot
 /// entry carries no semantic features, such as a bolt group's merged mesh (issue 584 item 9).
 /// Display bounds only, like any outline — never a quantity.
@@ -732,6 +823,7 @@ impl App {
     /// Opens view `id` where `drop` says: its open tab moves there, otherwise a new tab opens
     /// there (`None`: in the active group).
     pub(crate) fn open_view_at(&mut self, id: Uuid7, drop: Option<crate::dock::Drop>) {
+        self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
         let existing = self
             .views
             .panes
@@ -918,6 +1010,57 @@ impl App {
             }
             response.on_hover_text(&title);
         }
+        // Append open Drawing / Schedule tabs in the exact same native tab strip of the active
+        // group (Revit-style unified document tabs: zero duplicate or differently-styled tab bars).
+        if holds_active {
+            let mut open_drawing = false;
+            let mut close_drawing = false;
+            let mut open_schedule = false;
+            let mut close_schedule = false;
+            if let Some(canvas) = &self.drawing_workspace.canvas {
+                let label = format!("{} · {}", canvas.extras.kind.badge(), canvas.head.name);
+                let (clicked, closed) = paint_native_doc_tab(
+                    &mut child,
+                    &painter,
+                    "doc-tab-drawing-3d",
+                    &label,
+                    &mut x,
+                    chrome.title,
+                    false,
+                );
+                open_drawing = clicked;
+                close_drawing = closed;
+            }
+            if self.tables.has_open_tab {
+                let label = self
+                    .tables
+                    .data
+                    .as_ref()
+                    .map_or("Schedule", |d| d.title.as_str())
+                    .to_owned();
+                let (clicked, closed) = paint_native_doc_tab(
+                    &mut child,
+                    &painter,
+                    "doc-tab-schedule-3d",
+                    &label,
+                    &mut x,
+                    chrome.title,
+                    false,
+                );
+                open_schedule = clicked;
+                close_schedule = closed;
+            }
+            if close_drawing {
+                self.drawing_workspace.canvas = None;
+            } else if open_drawing {
+                self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Drawing;
+            }
+            if close_schedule {
+                self.tables.has_open_tab = false;
+            } else if open_schedule {
+                self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Schedule;
+            }
+        }
         let stroke = if holds_active {
             Stroke::new(2.0, palette.link)
         } else {
@@ -927,6 +1070,131 @@ impl App {
         // the tabs sit above the view as a CAD window's do.
         painter.rect_stroke(chrome.body, 0, stroke, StrokeKind::Inside);
         Some(out)
+    }
+
+    /// Unified native document tab strip shown above Drawing and Schedule workspaces using the
+    /// exact same geometry, colours, top accent and close glyph as the 3D view pane tabs.
+    pub(super) fn unified_document_tab_bar(&mut self, ui: &mut egui::Ui) {
+        let palette = theme::Palette::current(ui);
+        let (title_bar, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), panes::TITLE_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter().clone();
+        painter.rect_filled(title_bar, 0, palette.head);
+
+        let mut x = title_bar.min.x + 2.0;
+        let pane_tabs: Vec<(u64, String)> = self
+            .views
+            .panes
+            .iter()
+            .map(|p| (p.key, p.title.clone()))
+            .collect();
+        let mut focus_3d: Option<u64> = None;
+        let mut close_3d: Option<u64> = None;
+        for (key, title) in &pane_tabs {
+            let (clicked, closed) = paint_native_doc_tab(
+                ui,
+                &painter,
+                &format!("doc-tab-3d-{key}"),
+                title,
+                &mut x,
+                title_bar,
+                false,
+            );
+            if closed {
+                close_3d = Some(*key);
+            } else if clicked {
+                focus_3d = Some(*key);
+            }
+        }
+        if pane_tabs.is_empty() {
+            let (clicked, _) = paint_native_doc_tab(
+                ui,
+                &painter,
+                "doc-tab-3d-empty",
+                "3D View",
+                &mut x,
+                title_bar,
+                false,
+            );
+            if clicked {
+                self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
+            }
+        }
+
+        let mut next_mode = self.drawing_workspace.mode;
+        let mut close_drawing = false;
+        let mut close_schedule = false;
+        if let Some(canvas) = &self.drawing_workspace.canvas {
+            let label = format!("{} · {}", canvas.extras.kind.badge(), canvas.head.name);
+            let active =
+                self.drawing_workspace.mode == super::drawing_workspace::WorkspaceMode::Drawing;
+            let (clicked, closed) = paint_native_doc_tab(
+                ui,
+                &painter,
+                "doc-tab-drawing",
+                &label,
+                &mut x,
+                title_bar,
+                active,
+            );
+            if closed {
+                close_drawing = true;
+            } else if clicked {
+                next_mode = super::drawing_workspace::WorkspaceMode::Drawing;
+            }
+        }
+        if self.tables.has_open_tab {
+            let label = self
+                .tables
+                .data
+                .as_ref()
+                .map_or("Schedule", |d| d.title.as_str())
+                .to_owned();
+            let active =
+                self.drawing_workspace.mode == super::drawing_workspace::WorkspaceMode::Schedule;
+            let (clicked, closed) = paint_native_doc_tab(
+                ui,
+                &painter,
+                "doc-tab-schedule",
+                &label,
+                &mut x,
+                title_bar,
+                active,
+            );
+            if closed {
+                close_schedule = true;
+            } else if clicked {
+                next_mode = super::drawing_workspace::WorkspaceMode::Schedule;
+            }
+        }
+
+        self.drawing_workspace.mode = next_mode;
+        if let Some(key) = close_3d {
+            self.close_pane(key);
+        }
+        if let Some(key) = focus_3d {
+            self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
+            self.focus_pane(key);
+            self.views.dock.select(key);
+        }
+        if close_drawing {
+            self.drawing_workspace.canvas = None;
+            if self.drawing_workspace.mode == super::drawing_workspace::WorkspaceMode::Drawing {
+                self.drawing_workspace.mode = super::drawing_workspace::WorkspaceMode::Model3D;
+            }
+        }
+        if close_schedule {
+            self.tables.has_open_tab = false;
+            if self.drawing_workspace.mode == super::drawing_workspace::WorkspaceMode::Schedule {
+                self.drawing_workspace.mode = if self.drawing_workspace.canvas.is_some() {
+                    super::drawing_workspace::WorkspaceMode::Drawing
+                } else {
+                    super::drawing_workspace::WorkspaceMode::Model3D
+                };
+            }
+        }
     }
 
     /// Draws pane `key` over `body` (points): resizes its target, navigates its camera from
@@ -1400,6 +1668,40 @@ impl App {
                     Some(Some(_)) => &selected_rows,
                 };
                 annotation_panel::paint(ui, response.rect, &view, l.summary.origin_mm, rows, keep);
+            }
+            if self.show_marks && !self.grid_scene.part_marks.is_empty() {
+                let mut asm_by_part: std::collections::BTreeMap<
+                    beamcraft_model::id::ElementId,
+                    String,
+                > = std::collections::BTreeMap::new();
+                for row in &self.assembly.list {
+                    if let Some(mark) = &row.mark {
+                        for part_id in &row.parts {
+                            if let Ok(pid) = beamcraft_model::id::ElementId::parse(part_id) {
+                                asm_by_part.insert(pid, mark.clone());
+                            }
+                        }
+                    }
+                }
+                let selected_id = (pane.mode == RenderMode::SelectedOnly)
+                    .then(|| self.editor.selected().map(|s| s.id.clone()));
+                let keep_mark = |id: &beamcraft_model::id::ElementId| {
+                    if let Some(sel) = &selected_id {
+                        sel.as_deref() == Some(id.to_string().as_str())
+                    } else {
+                        true
+                    }
+                };
+                super::numbering_panel::paint_marks_3d(
+                    ui,
+                    response.rect,
+                    &view,
+                    l.summary.origin_mm,
+                    &l.snapshot,
+                    &self.grid_scene.part_marks,
+                    &asm_by_part,
+                    &keep_mark,
+                );
             }
             // The rest of an area selection, outlined like the primary element.
             let ids = self.selection_ids();

@@ -17,8 +17,9 @@ use session::pipeline::integrity;
 pub const DERIVED_LAYER: &str = "drawing-derived.usda";
 /// Root composes only the document's two USD layers, never the source archive/provenance.
 pub const ROOT_LAYER: &str = "root.usda";
-/// Tight derived-layer cap, including exact double coordinates and bounded labels.
-pub const MAX_DERIVED_BYTES: usize = 16_384;
+/// Derived-layer cap, large enough for detailed rolled/hollow section wireframes
+/// within `BOUNDARY_WIREFRAME_BUDGET` while remaining strictly bounded.
+pub const MAX_DERIVED_BYTES: usize = 524_288;
 /// Closed encoding contract, independent of the source engineering schema.
 pub const SCHEMA_DESCRIPTOR: &str = "beamcraft-drawing-derived/1;linear-BasisCurves;paper-mm-XY;display-points=point3f;exact-points=double3[];dimension=projected-model-mm-double;resolved-or-unresolved;recompute-before-verify;view=primary-member";
 

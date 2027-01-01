@@ -13,7 +13,7 @@
 //! document without a sheet keeps the earlier loose-paper export, and content that does not
 //! fit the frame refuses instead of being rescaled or clipped.
 
-use super::font::{DrawingFont, TEXT_HEIGHT_MM, draws, text_fills, text_width};
+use super::font::{DrawingFont, TEXT_HEIGHT_MM, draws, text_fills, text_width, transformed_fills};
 use super::svg::{
     MAX_EXPORT_BYTES, StrokeGroups, TextFills, circle_strokes, contour_strokes, dash_array,
     drafting_layers, escape, fill_element, flipped_about, normalized, path, path_element,
@@ -976,6 +976,399 @@ pub fn export_pdf(
         &drawing.spec().name,
         &layout.metadata,
     )
+}
+
+/// One text run placed on an extended drawing sheet overlay (dimensions, marks, tables).
+#[derive(Debug, Clone)]
+pub struct SheetOverlayText {
+    /// Display text; characters outside the drawing font's admitted set are mapped to safe
+    /// ASCII equivalents before vector outlining.
+    pub text: String,
+    /// Bottom-left baseline origin in paper millimetres (Y-up).
+    pub origin_mm: [f64; 2],
+    /// Cap height in paper millimetres.
+    pub height_mm: f64,
+}
+
+/// One extra vector layer (table grid, leader mark, model-scale dimension, section trace)
+/// rendered on top of the sheet in SVG and PDF exports.
+#[derive(Debug, Clone)]
+pub struct SheetOverlayLayer {
+    /// SVG CSS class name.
+    pub class: &'static str,
+    /// Optional dash pattern in paper millimetres.
+    pub dash: Option<&'static [f64]>,
+    /// Line segments in paper millimetres (Y-up).
+    pub strokes: Vec<[[f64; 2]; 2]>,
+    /// Vector text runs rendered as filled glyph outlines.
+    pub texts: Vec<SheetOverlayText>,
+}
+
+/// Maps overlay text (such as table cells or material labels) onto the drawing font's
+/// admitted glyph set so no character silently blanks or aborts a sheet export.
+pub fn sanitize_overlay_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '—' | '–' | '−' => '-',
+            '×' => 'X',
+            '·' | '•' => '.',
+            '[' => '(',
+            ']' => ')',
+            '°' => ' ',
+            other => other,
+        };
+        if draws(mapped) {
+            out.push(mapped);
+        } else if mapped.is_whitespace() {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+fn overlay_to_layers(
+    overlays: &[SheetOverlayLayer],
+    font: DrawingFont,
+) -> Result<Vec<SheetLayer>, CommandError> {
+    let mut out = Vec::with_capacity(overlays.len());
+    for layer in overlays {
+        let strokes = normalized(layer.strokes.clone())?;
+        let mut fills = TextFills::new();
+        for run in &layer.texts {
+            let clean = sanitize_overlay_text(&run.text);
+            if clean.is_empty() || !run.height_mm.is_finite() || run.height_mm <= 0.0 {
+                continue;
+            }
+            let scale = (run.height_mm / TEXT_HEIGHT_MM).clamp(0.1, 20.0);
+            fills.extend(transformed_fills(font, &clean, run.origin_mm, scale, 0.0)?);
+        }
+        out.push(SheetLayer {
+            class: layer.class,
+            data_view: None,
+            data_drafting: None,
+            dash: layer.dash,
+            strokes,
+            fills,
+        });
+    }
+    Ok(out)
+}
+
+/// Renders an extended sheet (base sheet + extra overlay layers such as tables, leader
+/// marks, section callouts and model-scale dimensions) to deterministic vector SVG.
+#[allow(clippy::too_many_arguments)]
+pub fn export_svg_with_overlays(
+    drawing: &Drawing,
+    version: DocumentVersionId,
+    primary: &Projection,
+    primary_members: &MembersProjection,
+    placed_members: &[MembersProjection],
+    section_members: &[MembersSectionProjection],
+    detail_members: &[MembersDetailProjection],
+    marks: &BTreeMap<ElementId, String>,
+    overlays: &[SheetOverlayLayer],
+    font: DrawingFont,
+) -> Result<Vec<u8>, CommandError> {
+    drawing.ensure_drawable_text()?;
+    let mut layout = layout(
+        drawing,
+        version,
+        primary,
+        primary_members,
+        placed_members,
+        section_members,
+        detail_members,
+        marks,
+        font,
+    )?;
+    layout.layers.extend(overlay_to_layers(overlays, font)?);
+    let spec = drawing.spec();
+    let mut text = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{:.2}mm\" \
+         height=\"{:.2}mm\" viewBox=\"0 0 {:.2} {:.2}\">\n\
+         <title>{}</title>\n<metadata>{}</metadata>\n\
+         <g fill=\"none\" stroke=\"#000000\" stroke-width=\"0.25\" stroke-linecap=\"round\">\n",
+        layout.width_mm,
+        layout.height_mm,
+        layout.width_mm,
+        layout.height_mm,
+        escape(&spec.name),
+        layout.metadata,
+    );
+    for layer in &layout.layers {
+        if !layer.strokes.is_empty() {
+            text.push_str(&path_element(
+                layer.class,
+                layer_key(layer),
+                layer.dash,
+                &layer.strokes,
+                layout.height_mm,
+            ));
+        }
+        if !layer.fills.is_empty() {
+            text.push_str(&fill_element(
+                layer.class,
+                layer_key(layer),
+                &layer.fills,
+                layout.height_mm,
+            ));
+        }
+    }
+    let [body, extension, line, arrows] = layout.primary;
+    let top = layout.height_mm;
+    text.push_str(&format!(
+        "<path class=\"body\" d=\"{}\"/>\n<path class=\"extension\" d=\"{}\"/>\n\
+         <path class=\"dimension\" d=\"{}\"/>\n<path class=\"arrow\" d=\"{}\"/>\n",
+        path(&flipped_about(body, top)),
+        path(&flipped_about(extension, top)),
+        path(&flipped_about(line, top)),
+        path(&flipped_about(arrows, top)),
+    ));
+    text.push_str(&fill_element("label", None, &layout.label_fills, top));
+    text.push_str("</g>\n</svg>\n");
+    if text.len() > MAX_EXPORT_BYTES {
+        return Err(CommandError::new(
+            ErrorCode::LimitExceeded,
+            "drawing_sheet",
+            "the exported sheet exceeds its byte cap",
+        ));
+    }
+    Ok(text.into_bytes())
+}
+
+/// Renders an extended sheet (base sheet + extra overlay layers) to deterministic vector
+/// PDF using a raised cap suitable for tables and dense annotations.
+#[allow(clippy::too_many_arguments)]
+pub fn export_pdf_with_overlays(
+    drawing: &Drawing,
+    version: DocumentVersionId,
+    primary: &Projection,
+    primary_members: &MembersProjection,
+    placed_members: &[MembersProjection],
+    section_members: &[MembersSectionProjection],
+    detail_members: &[MembersDetailProjection],
+    marks: &BTreeMap<ElementId, String>,
+    overlays: &[SheetOverlayLayer],
+    font: DrawingFont,
+) -> Result<Vec<u8>, CommandError> {
+    drawing.ensure_drawable_text()?;
+    let mut layout = layout(
+        drawing,
+        version,
+        primary,
+        primary_members,
+        placed_members,
+        section_members,
+        detail_members,
+        marks,
+        font,
+    )?;
+    layout.layers.extend(overlay_to_layers(overlays, font)?);
+    let mut paths: Vec<PagePath> = layout
+        .layers
+        .iter()
+        .map(|layer| PagePath {
+            strokes: layer.strokes.clone(),
+            dash_mm: layer.dash,
+        })
+        .collect();
+    paths.extend(layout.primary.iter().map(|group| PagePath {
+        strokes: group.clone(),
+        dash_mm: None,
+    }));
+    let mut fill_runs: Vec<TextFills> = layout
+        .layers
+        .iter()
+        .map(|layer| layer.fills.clone())
+        .chain(std::iter::once(layout.label_fills.clone()))
+        .collect();
+    fill_runs.retain(|run| !run.is_empty());
+    let fills: Vec<PageFill> = fill_runs
+        .iter()
+        .map(|run| PageFill {
+            contours: run.clone(),
+        })
+        .collect();
+    pdf::write_page_capped(
+        layout.width_mm,
+        layout.height_mm,
+        &paths,
+        &fills,
+        [0.0, 0.0],
+        &drawing.spec().name,
+        &layout.metadata,
+        16 * 1024 * 1024,
+    )
+}
+
+/// Renders a complete interactive sheet (frame, title block, and arbitrary pre-resolved
+/// layers for members, plates, sections, details, dimensions, marks, drafting and tables)
+/// to deterministic vector SVG or PDF. Used by the interactive drawing workspace so
+/// single-part plate drawings, mixed assemblies and large GA sheets export identically to
+/// what is shown on screen.
+#[allow(clippy::too_many_arguments)]
+pub fn export_interactive_sheet(
+    sheet: &SheetSpec,
+    landscape: bool,
+    drawing_name: &str,
+    primary_scale: f64,
+    metadata: &str,
+    overlays: &[SheetOverlayLayer],
+    as_pdf: bool,
+    font: DrawingFont,
+) -> Result<Vec<u8>, CommandError> {
+    let [raw_w, raw_h] = sheet.size.size_mm();
+    let [width_mm, height_mm] = if landscape {
+        [raw_w.max(raw_h), raw_w.min(raw_h)]
+    } else {
+        [raw_w.min(raw_h), raw_w.max(raw_h)]
+    };
+    let inset = sheet.frame.inset_mm;
+    let [inner_x, inner_y] = [width_mm - inset, height_mm - inset];
+    let frame = normalized(vec![
+        [[inset, inset], [inner_x, inset]],
+        [[inner_x, inset], [inner_x, inner_y]],
+        [[inner_x, inner_y], [inset, inner_y]],
+        [[inset, inner_y], [inset, inset]],
+    ])?;
+    let block_x = inner_x - TITLE_BLOCK_WIDTH_MM;
+    let row_height = TITLE_BLOCK_HEIGHT_MM / TITLE_BLOCK_ROWS as f64;
+    let mut block = Vec::new();
+    for row in 1..TITLE_BLOCK_ROWS {
+        let y = inset + row as f64 * row_height;
+        block.push([[block_x, y], [inner_x, y]]);
+    }
+    block.push([
+        [block_x, inset + TITLE_BLOCK_HEIGHT_MM],
+        [inner_x, inset + TITLE_BLOCK_HEIGHT_MM],
+    ]);
+    block.push([[block_x, inset], [block_x, inset + TITLE_BLOCK_HEIGHT_MM]]);
+    block.push([
+        [block_x + TITLE_BLOCK_LABEL_MM, inset],
+        [
+            block_x + TITLE_BLOCK_LABEL_MM,
+            inset + TITLE_BLOCK_HEIGHT_MM,
+        ],
+    ]);
+    let rows = title_rows(
+        sheet,
+        &sanitize_overlay_text(drawing_name),
+        format!("{primary_scale}"),
+    );
+    let mut block_text: TextFills = TextFills::new();
+    for (index, (label, value)) in rows.iter().enumerate() {
+        let baseline = inset + index as f64 * row_height + (row_height - TEXT_HEIGHT_MM) / 2.0;
+        let clean_label = sanitize_overlay_text(label);
+        let clean_value = sanitize_overlay_text(value);
+        if !clean_label.is_empty() {
+            block_text.extend(text_fills(
+                font,
+                &clean_label,
+                [block_x + TITLE_BLOCK_PAD_MM, baseline],
+            )?);
+        }
+        if !clean_value.is_empty() {
+            block_text.extend(text_fills(
+                font,
+                &clean_value,
+                [
+                    block_x + TITLE_BLOCK_LABEL_MM + TITLE_BLOCK_PAD_MM,
+                    baseline,
+                ],
+            )?);
+        }
+    }
+    let mut layers = vec![
+        SheetLayer {
+            class: "frame",
+            data_view: None,
+            data_drafting: None,
+            dash: None,
+            strokes: frame,
+            fills: TextFills::new(),
+        },
+        SheetLayer {
+            class: "titleblock",
+            data_view: None,
+            data_drafting: None,
+            dash: None,
+            strokes: normalized(block)?,
+            fills: block_text,
+        },
+    ];
+    layers.extend(overlay_to_layers(overlays, font)?);
+
+    if as_pdf {
+        let paths: Vec<PagePath> = layers
+            .iter()
+            .filter(|l| !l.strokes.is_empty())
+            .map(|l| PagePath {
+                strokes: l.strokes.clone(),
+                dash_mm: l.dash,
+            })
+            .collect();
+        let fills: Vec<PageFill> = layers
+            .iter()
+            .filter(|l| !l.fills.is_empty())
+            .map(|l| PageFill {
+                contours: l.fills.clone(),
+            })
+            .collect();
+        return pdf::write_page_capped(
+            width_mm,
+            height_mm,
+            &paths,
+            &fills,
+            [0.0, 0.0],
+            drawing_name,
+            metadata,
+            16 * 1024 * 1024,
+        );
+    }
+
+    let mut text = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{:.2}mm\" \
+         height=\"{:.2}mm\" viewBox=\"0 0 {:.2} {:.2}\">\n\
+         <title>{}</title>\n<metadata>{}</metadata>\n\
+         <g fill=\"none\" stroke=\"#000000\" stroke-width=\"0.25\" stroke-linecap=\"round\">\n",
+        width_mm,
+        height_mm,
+        width_mm,
+        height_mm,
+        escape(drawing_name),
+        escape(metadata),
+    );
+    for layer in &layers {
+        if !layer.strokes.is_empty() {
+            text.push_str(&path_element(
+                layer.class,
+                layer_key(layer),
+                layer.dash,
+                &layer.strokes,
+                height_mm,
+            ));
+        }
+        if !layer.fills.is_empty() {
+            text.push_str(&fill_element(
+                layer.class,
+                layer_key(layer),
+                &layer.fills,
+                height_mm,
+            ));
+        }
+    }
+    text.push_str("</g>\n</svg>\n");
+    if text.len() > MAX_EXPORT_BYTES {
+        return Err(CommandError::new(
+            ErrorCode::LimitExceeded,
+            "drawing_sheet",
+            "the exported sheet exceeds its byte cap",
+        ));
+    }
+    Ok(text.into_bytes())
 }
 
 /// Whether the segment passes through the open interior of the axis-aligned box `[min, max]`

@@ -246,6 +246,9 @@ pub struct Part {
     pub quantities: Quantities,
     /// The part's cuts, fittings, chamfers and holes, in record order.
     pub fabrication: Vec<Fabrication>,
+    /// Approved part mark from numbering (A09), when stored on the part.
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 /// A mass at the shared display precision of the properties panel and CLI reports.
@@ -397,6 +400,17 @@ pub fn read(inspection: &Inspection, id: ElementId) -> Result<Part, Refusal> {
         ));
     }
     let report = inspection.quantities.get(&id);
+    let mark = inspection
+        .marks
+        .iter()
+        .find(|stored| stored.id == id)
+        .map(|stored| {
+            stored
+                .mark
+                .text(beamcraft_engine::numbering::GroupKind::Part(
+                    beamcraft_engine::numbering::PartKind::Beam,
+                ))
+        });
     Ok(Part {
         id,
         revision: (&inspection.revision).into(),
@@ -413,6 +427,7 @@ pub fn read(inspection: &Inspection, id: ElementId) -> Result<Part, Refusal> {
         shared_definition: shared_definition(inspection, id)?,
         geometry,
         fabrication,
+        mark,
         quantities: Quantities {
             volume_mm3: quantities.volume_mm3,
             volume_status: quantities.volume_status.as_str().into(),
