@@ -272,7 +272,7 @@ name = "beamcraft-test-gate"
 version = "0.0.1"
 dependencies = [
  "ctrlc",
- "quick-xml",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
 ]
@@ -544,15 +544,6 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
-dependencies = [
- "rustversion",
-]
 
 [[package]]
 name = "core-foundation"
@@ -1147,10 +1138,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 6.0.0",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1430,9 +1419,9 @@ checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
 
 [[package]]
 name = "ifc-lite-core"
-version = "33.0.0"
+version = "39.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7caaa4967986dec8cf48f3d9608ff6c668c214cb668f2e794435497b37f54ae"
+checksum = "a4c32547578d1ab64b49c6f8a8d11b0267fb334aca0ad2e7f8f8826b65ccb487"
 dependencies = [
  "bytemuck",
  "fast-float2",
@@ -1447,9 +1436,9 @@ dependencies = [
 
 [[package]]
 name = "ifc-lite-export"
-version = "33.0.0"
+version = "39.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acae31f4ec9535320681c98dc3c0037f289d6ad988b63a413b2c0b8cd1324798"
+checksum = "738ec0d140f03d7ee3255e7d681efe64e74a88883427b88bd9be75e606813910"
 dependencies = [
  "bytemuck",
  "geometry-predicates",
@@ -1457,6 +1446,7 @@ dependencies = [
  "ifc-lite-geometry",
  "ifc-lite-processing",
  "nalgebra",
+ "num-bigint",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
@@ -1464,9 +1454,9 @@ dependencies = [
 
 [[package]]
 name = "ifc-lite-geometry"
-version = "33.0.0"
+version = "39.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "850ac3717ca1a8e0131b3613e73b5d42c2fbc7058c2e0edb0dfdf1291eed2d61"
+checksum = "a0763d41964e42a7eeae35aeb4520e67f79d1685aa97dd1cddc9bc623149d6e4"
 dependencies = [
  "bnum",
  "earcutr",
@@ -1487,13 +1477,12 @@ dependencies = [
 
 [[package]]
 name = "ifc-lite-processing"
-version = "33.0.0"
+version = "39.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7921f84e4df5f68fc9fe3466e746859fcd5c7d9788a0688beda2d5ee7f42816"
+checksum = "c85ae13c39f054ad78e7fb7f5af6a77392b31333640e740340cc56d8a57b1576"
 dependencies = [
  "ifc-lite-core",
  "ifc-lite-geometry",
- "libc",
  "nalgebra",
  "png",
  "rayon",
@@ -1502,7 +1491,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tracing",
- "zip 9.9.0",
 ]
 
 [[package]]
@@ -2396,7 +2384,7 @@ dependencies = [
  "strum",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
- "zip 8.6.0",
+ "zip",
 ]
 
 [[package]]
@@ -2519,9 +2507,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2639,6 +2627,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
@@ -3363,12 +3360,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
 
 [[package]]
-name = "typed-path"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3653,7 +3644,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
@@ -4333,26 +4324,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeroize"
-version = "1.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "zip"
 version = "8.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4362,27 +4333,7 @@ dependencies = [
  "flate2",
  "indexmap",
  "memchr",
- "typed-path 0.12.3",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
-version = "9.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
-dependencies = [
- "constant_time_eq",
- "crc32fast",
- "flate2",
- "getrandom 0.4.3",
- "indexmap",
- "libc",
- "memchr",
- "nix",
- "typed-path 0.13.0",
- "windows-sys 0.61.2",
- "zeroize",
+ "typed-path",
  "zopfli",
 ]
 

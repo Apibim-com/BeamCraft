@@ -118,22 +118,22 @@ allow = ["MPL-2.0"]
 # E04/X05: IFClite Rust USD export and its three required IFClite crates.
 [[licenses.exceptions]]
 name = "ifc-lite-core"
-version = "=33.0.0"
+version = "=39.1.1"
 allow = ["MPL-2.0"]
 
 [[licenses.exceptions]]
 name = "ifc-lite-export"
-version = "=33.0.0"
+version = "=39.1.1"
 allow = ["MPL-2.0"]
 
 [[licenses.exceptions]]
 name = "ifc-lite-geometry"
-version = "=33.0.0"
+version = "=39.1.1"
 allow = ["MPL-2.0"]
 
 [[licenses.exceptions]]
 name = "ifc-lite-processing"
-version = "=33.0.0"
+version = "=39.1.1"
 allow = ["MPL-2.0"]
 
 [bans]

@@ -64,17 +64,17 @@ dependency exceptions are documented here.
 
 The official IFClite Rust packages below are published by LTplus AG and contributors under
 `MPL-2.0`. Their archives identify [upstream commit
-`ad49ff8642c1193f70b7fe87448de6afe6ded2a3`](https://github.com/LTplus-AG/ifc-lite/commit/ad49ff8642c1193f70b7fe87448de6afe6ded2a3)
+`8e6963dfde1876d1611a31138c402cf1a035c59a`](https://github.com/LTplus-AG/ifc-lite/commit/8e6963dfde1876d1611a31138c402cf1a035c59a)
 and include a `LICENSE` file. Archive checksums were verified against the crates.io index.
 The exception is for conversion from IFC4 to read-only USD references in E04/X05. Integration
 and redistribution are pending.
 
 | Package and version | Use |
 |---------------------|-----|
-| [`ifc-lite-core` 33.0.0](https://crates.io/crates/ifc-lite-core/33.0.0) | IFC/STEP parsing |
-| [`ifc-lite-export` 33.0.0](https://crates.io/crates/ifc-lite-export/33.0.0) | USD export through the Rust `export_usd` API |
-| [`ifc-lite-geometry` 33.0.0](https://crates.io/crates/ifc-lite-geometry/33.0.0) | IFC geometry tessellation for conversion |
-| [`ifc-lite-processing` 33.0.0](https://crates.io/crates/ifc-lite-processing/33.0.0) | Shared IFC processing used by the exporter |
+| [`ifc-lite-core` 39.1.1](https://crates.io/crates/ifc-lite-core/39.1.1) | IFC/STEP parsing |
+| [`ifc-lite-export` 39.1.1](https://crates.io/crates/ifc-lite-export/39.1.1) | USD export through the Rust `export_usd` API |
+| [`ifc-lite-geometry` 39.1.1](https://crates.io/crates/ifc-lite-geometry/39.1.1) | IFC geometry tessellation for conversion |
+| [`ifc-lite-processing` 39.1.1](https://crates.io/crates/ifc-lite-processing/39.1.1) | Shared IFC processing used by the exporter |
 
 ## P15 class colour preset
 
