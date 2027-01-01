@@ -405,9 +405,11 @@ pub fn read(inspection: &Inspection, id: ElementId) -> Result<Part, Refusal> {
         .iter()
         .find(|stored| stored.id == id)
         .map(|stored| {
-            stored.mark.text(beamcraft_engine::numbering::GroupKind::Part(
-                beamcraft_engine::numbering::PartKind::Beam,
-            ))
+            stored
+                .mark
+                .text(beamcraft_engine::numbering::GroupKind::Part(
+                    beamcraft_engine::numbering::PartKind::Beam,
+                ))
         });
     Ok(Part {
         id,
